@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from typing import Optional
 
 from src.core.utils import AppEnvironment, clean_unicode_path
@@ -31,14 +32,24 @@ def file_signature(path: str, nanos: bool = False) -> Optional[list]:
         return None
 
 
-def write_json_atomic(path: str, payload: dict) -> bool:
-    """Ghi ra .tmp rồi os.replace: tệp cũ không bị cắt nửa chừng nếu tiến trình chết giữa lúc ghi."""
+def write_json_atomic(path: str, payload: dict) -> Optional[str]:
+    """
+    Ghi ra tệp tạm rồi os.replace: tệp cũ không bị cắt nửa chừng nếu tiến trình chết giữa lúc ghi.
+
+    Tên tệp tạm có pid + thread id vì hai luồng có thể ghi cùng một key (worker trích xuất và UI rechunk dùng chung
+    cache); nếu dùng chung một tên ".tmp" thì hai luồng sẽ giẫm lên nhau và os.replace có thể nhận tệp dở.
+    Trả None nếu thành công, hoặc chuỗi lỗi để caller log kèm ngữ cảnh của mình.
+    """
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, path)
-        return True
-    except OSError:
-        return False
+        return None
+    except OSError as err:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return str(err)

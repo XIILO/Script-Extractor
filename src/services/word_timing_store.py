@@ -46,8 +46,9 @@ def save(audio_path: str, chunks: List[dict]) -> None:
     if not words or signature is None:
         return
     payload = {"version": STORE_VERSION, "audio": canon_path(audio_path), "signature": signature, "words": words}
-    if not write_json_atomic(_store_path(audio_path), payload):
-        logger.warning(f"[WordTimings] Không lưu được mốc từng từ cho '{audio_path}'")
+    err = write_json_atomic(_store_path(audio_path), payload)
+    if err:
+        logger.warning(f"[WordTimings] Không lưu được mốc từng từ cho '{audio_path}': {err}")
 
 
 def load(audio_path: str) -> List[Word]:

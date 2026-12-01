@@ -85,8 +85,9 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    if not write_json_atomic(_store_path(), data):
-        logger.warning("[ScriptSources] Không ghi được sổ liên kết")
+    err = write_json_atomic(_store_path(), data)
+    if err:
+        logger.warning(f"[ScriptSources] Không ghi được sổ liên kết: {err}")
 
 
 # ----------------------------------------------------------------------

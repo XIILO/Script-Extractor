@@ -151,3 +151,37 @@ def media_export_jobs(
                      "s": s_ms, "e": e_ms, "g1": int(g1), "g2": int(g2), "c_start": c_start, "clip_in": clip_in,
                      "speed": sp, "probe": info})
     return jobs, skipped_disabled, has_speed_change
+
+
+def video_export_spans(clips: Iterable[dict], in_ms: Optional[int], out_ms: Optional[int]) -> list[tuple[str, int, int]]:
+    """
+    Các đoạn media CÓ video cần cắt cho vùng [in,out) (None,None = cả clip), đã khử trùng clip V1+A1 liên kết.
+
+    Dùng chung cho menu ("Xuất toàn bộ: Video + SRT") và handler xuất. Trước đây menu đếm theo id() của clip còn
+    handler đếm job sau khử trùng, nên có vùng menu bật mà handler từ chối (vùng chạm thêm clip audio-only) và
+    ngược lại (2 clip liên kết cùng media thì handler gộp còn menu tắt).
+    """
+    has_range = in_ms is not None and out_ms is not None
+    spans: list[tuple[str, int, int]] = []
+    seen: set[tuple[str, int, int]] = set()
+    seen_clip_ids: set[int] = set()
+    for c in clips:
+        if id(c) in seen_clip_ids:
+            continue
+        seen_clip_ids.add(id(c))
+        if c.get("disabled", False) or not c.get("has_video"):
+            continue
+        c_start, c_end = int(c.get("start_ms", 0)), int(c.get("end_ms", 0))
+        g1, g2 = (max(in_ms, c_start), min(out_ms, c_end)) if has_range else (c_start, c_end)
+        if g2 <= g1:
+            continue
+        sp = clip_speed(c)
+        clip_in = _clip_in(c)
+        s_ms = max(0, clip_in + int(round((g1 - c_start) * sp)))
+        e_ms = max(s_ms + 1, clip_in + int(round((g2 - c_start) * sp)))
+        key = (media_key(c.get("path") or ""), s_ms, e_ms)
+        if key in seen:
+            continue
+        seen.add(key)
+        spans.append(key)
+    return spans

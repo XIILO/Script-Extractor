@@ -3515,13 +3515,22 @@ class VisualTimelineCanvas(QWidget):
         # Toàn bộ = video cắt đúng vùng + .srt đã dời mốc về 0 để khớp đoạn cắt ra.
         # Stream Copy chỉ cắt được trong 1 clip video liên tục nên phải giới hạn như vậy.
         if include_captions and include_media:
-            single = len(active_clips) == 1 or len({id(c) for c in active_clips if c.get("has_video")}) == 1
-            can_all = can_media and cap_cnt > 0 and single and has_video
+            from src.services.timeline_mapping import video_export_spans
+
+            # Cùng một quy tắc với handler xuất: đếm đoạn media CÓ video sau khi khử trùng clip V1+A1 liên kết.
+            spans = video_export_spans(active_clips, in_ms, out_ms)
+            single = len(spans) == 1
+            can_all = can_media and cap_cnt > 0 and single
             exp_menu.addSeparator()
+            if single or not active_clips:
+                all_lbl = "Xuất toàn bộ (Video + SRT khớp)..."
+            elif not spans:
+                all_lbl = "Xuất toàn bộ (vùng không có video)"
+            else:
+                all_lbl = "Xuất toàn bộ (chỉ khi vùng nằm trong 1 clip)"
             act_all = exp_menu.addAction(
                 get_icon("scissors", "primary" if can_all else "#48484a"),
-                "Xuất toàn bộ (Video + SRT khớp)..." if (single or not active_clips)
-                else "Xuất toàn bộ (chỉ khi vùng nằm trong 1 clip)",
+                all_lbl,
                 lambda: self.export_clip_with_captions_requested.emit(in_ms, out_ms, clips),
             )
             act_all.setEnabled(can_all)

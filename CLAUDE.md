@@ -49,3 +49,10 @@ Snapshot nằm ở `tools/regression/chunk_builder.json` (đầu vào cố đị
 `chunk_builder`, `acoustic_aligner`, `subtitle_formatter`… thì phải chạy lệnh này trước khi báo xong. Nếu diff là chủ ý,
 ghi lý do vào commit message rồi `--record` lại.
 
+Các bất biến thuần (quy tắc "1 clip video" dùng chung giữa menu và handler, ghi cache nguyên tử, khoá/khử trùng) nằm ở:
+
+```powershell
+.venv\Scripts\python.exe tools\selfcheck.py            # ~1 giây, phải in "TẤT CẢ OK"
+```
+
+

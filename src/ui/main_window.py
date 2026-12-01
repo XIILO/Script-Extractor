@@ -2337,6 +2337,13 @@ class AppWindow(QMainWindow):
         raw_clips = list(target_clips) if target_clips is not None else self.media_studio.timeline_sequence.all_clips()
         planned_jobs, skipped_disabled, has_speed_change = timeline_mapping.media_export_jobs(
             raw_clips, mode, in_ms, out_ms, media_io.resolve_media_path, media_io.probe_media_streams)
+        if with_captions:
+            # Chỉ giữ job CÓ video: clip audio-only nằm cùng vùng không được làm hỏng việc ghép SRT.
+            # Menu cũng dùng đúng quy tắc này (timeline_mapping.video_export_spans) nên không còn lệch bật/tắt.
+            planned_jobs = [j for j in planned_jobs if (j.get("probe") or {}).get("has_video")]
+            if not planned_jobs:
+                event_bus.notify.emit("warning", "Vùng đã chọn không có clip video để ghép phụ đề.", 3000)
+                return
         jobs = [(j["path"], j["s"], j["e"], j["name"], j["probe"]) for j in planned_jobs]
         job_maps = [(j["g1"], j["g2"], j["c_start"], j["clip_in"], j["speed"]) for j in planned_jobs]
 

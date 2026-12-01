@@ -51,5 +51,6 @@ def save(audio_path: str, model_path: str, detected: list) -> None:
     path = os.path.join(cache_dir("language_probe"), f"{key}.json")
     payload = {"version": STORE_VERSION, "audio": canon, "signature": signature,
                "detected": [[round(s, 3), round(e, 3), lg, round(p, 4)] for s, e, lg, p in detected]}
-    if not write_json_atomic(path, payload):
-        logger.warning(f"[Probe-Lang] Không lưu được cache dò ngôn ngữ cho '{audio_path}'")
+    err = write_json_atomic(path, payload)
+    if err:
+        logger.warning(f"[Probe-Lang] Không lưu được cache dò ngôn ngữ cho '{audio_path}': {err}")
