@@ -3373,49 +3373,68 @@ class VisualTimelineCanvas(QWidget):
         include_captions: bool = True,
         include_media: bool = True,
     ):
-        """Tạo nhánh menu con 'Xuất' thống nhất (Phụ đề, Video+Audio, Audio riêng, Video riêng)."""
+        """Tạo nhánh menu con 'Xuất'. Mọi menu xuất tài nguyên đều đi qua đây để không lệch nhau."""
         from PySide6.QtWidgets import QMenu
         from src.ui.icons import get_icon
 
         exp_menu = QMenu(title, parent_menu)
         exp_menu.setIcon(get_icon("save", "primary"))
         parent_menu.addMenu(exp_menu)
+        self._fill_export_menu(
+            exp_menu,
+            in_ms=in_ms,
+            out_ms=out_ms,
+            clips=clips,
+            block_indices=block_indices,
+            include_captions=include_captions,
+            include_media=include_media,
+        )
+        return exp_menu
 
+    def _fill_export_menu(
+        self,
+        exp_menu,
+        *,
+        in_ms=None,
+        out_ms=None,
+        clips=None,
+        block_indices=None,
+        include_captions: bool = True,
+        include_media: bool = True,
+    ):
+        """Đổ đúng 4 lựa chọn: Phụ đề (SRT) · Video · Audio (cascade) · Toàn bộ (Video + SRT khớp)."""
+        from PySide6.QtWidgets import QMenu
+        from src.ui.icons import get_icon
+
+        cap_cnt = 0
         if include_captions:
             cap_cnt = self._active_caption_count(in_ms=in_ms, out_ms=out_ms, block_indices=block_indices)
             has_disabled_caps = (cap_cnt == 0) and self._has_any_captions_in_scope(
                 in_ms=in_ms, out_ms=out_ms, block_indices=block_indices
             )
-            can_export_cap = cap_cnt > 0
-            cap_suffix = (
-                f" ({cap_cnt} câu)" if can_export_cap
-                else " (đang tắt)" if has_disabled_caps
-                else " (trống)"
-            )
+            can_cap = cap_cnt > 0
+            cap_state = f" ({cap_cnt} câu)" if can_cap else (" (đang tắt)" if has_disabled_caps else " (trống)")
+
+            def emit_srt(rebase: bool):
+                self._caption_rebase_pref = rebase
+                if block_indices is not None:
+                    self.export_blocks_requested.emit(set(block_indices), "srt", rebase)
+                else:
+                    self.export_requested.emit(in_ms, out_ms, "srt", rebase)
+
             # Xuất 1 phần (vùng / câu chọn) thì cho chọn mốc giờ, nhãn ghi giờ thật của câu đầu để khỏi phải đoán.
             # Toàn bộ timeline thì 2 cách như nhau nên chỉ 1 mục. Lựa chọn lần trước đứng đầu (nhớ trong phiên).
             partial = block_indices is not None or (in_ms is not None and out_ms is not None)
             first_ms = self._first_caption_ms(in_ms=in_ms, out_ms=out_ms, block_indices=block_indices) if partial else None
-
-            def emit_caption(f: str, rebase: bool):
-                self._caption_rebase_pref = rebase
-                if block_indices is not None:
-                    self.export_blocks_requested.emit(set(block_indices), f, rebase)
-                else:
-                    self.export_requested.emit(in_ms, out_ms, f, rebase)
-
-            for fmt in ("srt", "vtt", "txt"):
-                lbl = f"Phụ đề {fmt.upper()}{cap_suffix if fmt == 'srt' else ''}"
-                icon = get_icon("file_text", "primary" if (can_export_cap and fmt == "srt") else "#48484a")
-                if not partial or fmt == "txt" or first_ms is None:
-                    # TXT không có mốc giờ; toàn bộ timeline giữ giờ timeline như trước
-                    act_cap = exp_menu.addAction(icon, lbl, lambda f=fmt, rb=partial: emit_caption(f, rb))
-                    act_cap.setEnabled(can_export_cap)
-                    continue
-                sub = QMenu(lbl, exp_menu)
-                sub.setIcon(icon)
-                sub.setEnabled(can_export_cap)
-                exp_menu.addMenu(sub)
+            icon_cap = get_icon("file_text", "primary" if can_cap else "#48484a")
+            if not partial or first_ms is None:
+                act_srt = exp_menu.addAction(icon_cap, f"Xuất SRT{cap_state}...", lambda: emit_srt(partial))
+                act_srt.setEnabled(can_cap)
+            else:
+                sub_srt = QMenu(f"Xuất SRT{cap_state}...", exp_menu)
+                sub_srt.setIcon(icon_cap)
+                sub_srt.setEnabled(can_cap)
+                exp_menu.addMenu(sub_srt)
                 options = [
                     (True, "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)"),
                     (False, f"Giữ giờ timeline (câu đầu ở {self._fmt_ms(first_ms)})"),
@@ -3423,8 +3442,11 @@ class VisualTimelineCanvas(QWidget):
                 pref = getattr(self, "_caption_rebase_pref", True)
                 options.sort(key=lambda o: o[0] != pref)
                 for rebase, text in options:
-                    sub.addAction(text, lambda f=fmt, rb=rebase: emit_caption(f, rb))
+                    sub_srt.addAction(text, lambda rb=rebase: emit_srt(rb))
 
+        active_clips: list[dict] = []
+        has_video = False
+        can_media = False
         if include_media:
             active_clips = self._clips_in_scope(in_ms=in_ms, out_ms=out_ms, clips=clips)
             has_media = bool(active_clips)
@@ -3433,99 +3455,68 @@ class VisualTimelineCanvas(QWidget):
                 in_ms=in_ms, out_ms=out_ms, clips=clips, include_disabled=True
             )
             media_busy = bool(self._media_export_busy)
-            can_export_media = has_media and not media_busy
-            if include_captions:
-                exp_menu.addSeparator()
-
-            if media_busy:
-                both_lbl = "Video + Audio (đang xuất...)"
-            elif not has_media:
-                both_lbl = "Video + Audio (đang tắt)" if has_disabled_clips else "Video + Audio (trống)"
-            elif has_video:
-                both_lbl = "Video + Audio (Gốc)..."
-            else:
-                both_lbl = "Media gốc..."
-            act_both = exp_menu.addAction(
-                get_icon("scissors", "primary" if can_export_media else "#48484a"),
-                both_lbl,
-                lambda s=in_ms, e=out_ms, cl=clips: self.export_media_requested.emit("media_copy", s, e, cl),
+            can_media = has_media and not media_busy
+            media_state = (
+                " (đang xuất)" if media_busy
+                else " (đang tắt)" if (not has_media and has_disabled_clips)
+                else " (trống)" if not has_media
+                else ""
             )
-            act_both.setEnabled(can_export_media)
-            if include_captions and has_video:
-                cap_ok = self._active_caption_count(in_ms=in_ms, out_ms=out_ms, block_indices=block_indices) > 0
-                single = len(active_clips) == 1 or len({id(c) for c in active_clips if c.get("has_video")}) == 1
-                act_vc = exp_menu.addAction(
-                    get_icon("file_text", "primary" if (can_export_media and cap_ok and single) else "#48484a"),
-                    "Video + phụ đề khớp nhau..." if single else "Video + phụ đề (chỉ vùng trong 1 clip)",
-                    lambda s=in_ms, e=out_ms, cl=clips: self.export_clip_with_captions_requested.emit(s, e, cl),
-                )
-                act_vc.setEnabled(can_export_media and cap_ok and single)
 
-            if media_busy:
-                aud_lbl = "Audio riêng (đang xuất...)"
-            elif not has_media:
-                aud_lbl = "Audio riêng (đang tắt)" if has_disabled_clips else "Audio riêng (trống)"
-            else:
-                aud_lbl = "Audio riêng"
-            sub_aud = QMenu(aud_lbl, exp_menu)
-            sub_aud.setIcon(get_icon("volume_2", "#48484a"))
-            sub_aud.setEnabled(can_export_media)
+            def emit_media(mode: str):
+                self.export_media_requested.emit(mode, in_ms, out_ms, clips)
+
+            sub_vid = QMenu(f"Xuất Video{media_state}...", exp_menu)
+            sub_vid.setIcon(get_icon("video", "primary" if (can_media and has_video) else "#48484a"))
+            sub_vid.setEnabled(can_media and has_video)
+            exp_menu.addMenu(sub_vid)
+            sub_vid.addAction("Có tiếng (gốc)", lambda: emit_media("media_copy"))
+            sub_vid.addAction("Không tiếng", lambda: emit_media("video_only"))
+
+            sub_aud = QMenu(f"Xuất Audio{media_state}...", exp_menu)
+            sub_aud.setIcon(get_icon("volume_2", "primary" if can_media else "#48484a"))
+            sub_aud.setEnabled(can_media)
             exp_menu.addMenu(sub_aud)
-            sub_aud.addAction(
-                "Gốc (Stream Copy)...",
-                lambda s=in_ms, e=out_ms, cl=clips: self.export_media_requested.emit("audio_copy", s, e, cl),
-            )
-            sub_aud.addAction(
-                "WAV 48kHz...",
-                lambda s=in_ms, e=out_ms, cl=clips: self.export_media_requested.emit("audio_wav", s, e, cl),
-            )
-            sub_aud.addAction(
-                "MP3 192k...",
-                lambda s=in_ms, e=out_ms, cl=clips: self.export_media_requested.emit("audio_mp3", s, e, cl),
-            )
+            sub_aud.addAction("Gốc (Stream Copy)", lambda: emit_media("audio_copy"))
+            sub_aud.addAction("WAV 48kHz", lambda: emit_media("audio_wav"))
+            sub_aud.addAction("MP3 192kbps", lambda: emit_media("audio_mp3"))
 
-            if media_busy:
-                vid_lbl = "Video không tiếng (đang xuất...)"
-            elif not has_media:
-                vid_lbl = "Video không tiếng (đang tắt)" if has_disabled_clips else "Video không tiếng (trống)"
-            elif not has_video:
-                vid_lbl = "Video không tiếng (không có video)"
-            else:
-                vid_lbl = "Video không tiếng (Gốc)..."
-            act_vid = exp_menu.addAction(
-                get_icon("video", "#48484a"),
-                vid_lbl,
-                lambda s=in_ms, e=out_ms, cl=clips: self.export_media_requested.emit("video_only", s, e, cl),
+        # Toàn bộ = video cắt đúng vùng + .srt đã dời mốc về 0 để khớp đoạn cắt ra.
+        # Stream Copy chỉ cắt được trong 1 clip video liên tục nên phải giới hạn như vậy.
+        if include_captions and include_media:
+            single = len(active_clips) == 1 or len({id(c) for c in active_clips if c.get("has_video")}) == 1
+            can_all = can_media and cap_cnt > 0 and single and has_video
+            exp_menu.addSeparator()
+            act_all = exp_menu.addAction(
+                get_icon("scissors", "primary" if can_all else "#48484a"),
+                "Xuất toàn bộ (Video + SRT khớp)..." if (single or not active_clips)
+                else "Xuất toàn bộ (chỉ khi vùng nằm trong 1 clip)",
+                lambda: self.export_clip_with_captions_requested.emit(in_ms, out_ms, clips),
             )
-            act_vid.setEnabled(can_export_media and has_video)
-
-        return exp_menu
+            act_all.setEnabled(can_all)
 
     def _add_timeline_export_menu(self, menu):
-        """Nhánh 'Xuất ▶' chuẩn trên menu chính của timeline (Vùng In/Out + Toàn bộ Timeline)."""
+        """Nhánh 'Xuất ▶' trên menu chính: phạm vi là vùng In/Out nếu đã đặt, ngược lại toàn timeline."""
         from PySide6.QtWidgets import QMenu
         from src.ui.icons import get_icon
 
         has_io = self.has_in_out()
         has_any_content = bool(self._active_caption_count() > 0 or self._clips_in_scope())
-        root_exp = QMenu("Xuất" if has_any_content else "Xuất (chưa có nội dung)", menu)
+        if has_io:
+            span = f"In/Out {self.mark_in / 1000:.1f}s – {self.mark_out / 1000:.1f}s"
+        else:
+            span = "toàn timeline"
+        root_exp = QMenu(f"Xuất ({span})" if has_any_content else "Xuất (chưa có nội dung)", menu)
         root_exp.setIcon(get_icon("save", "primary" if has_any_content else "#48484a"))
         root_exp.setEnabled(has_any_content)
         menu.addMenu(root_exp)
 
-        if has_io:
-            span = f"{self.mark_in / 1000:.1f}s – {self.mark_out / 1000:.1f}s"
-            self._add_export_submenu(
-                root_exp,
-                f"Vùng In/Out ({span})",
-                in_ms=self.mark_in,
-                out_ms=self.mark_out,
-            )
-        else:
-            act_hint = root_exp.addAction(get_icon("scissors", "#48484a"), "Vùng In/Out (đặt In = I, Out = O trước)")
-            act_hint.setEnabled(False)
-
-        self._add_export_submenu(root_exp, "Toàn bộ Timeline", in_ms=None, out_ms=None)
+        # Một phạm vi duy nhất: có In/Out thì cắt theo vùng, không thì cả timeline (trước đây dựng 2 nhánh trùng nhau).
+        self._fill_export_menu(
+            root_exp,
+            in_ms=self.mark_in if has_io else None,
+            out_ms=self.mark_out if has_io else None,
+        )
         return root_exp
 
     def _add_export_all_captions_menu(self, menu):
