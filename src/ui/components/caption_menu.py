@@ -43,65 +43,48 @@ def populate_caption_edit_menu(
     merge_suffix = f"\t{merge_shortcut}" if merge_shortcut else ""
     can_merge_sel = len(selected) >= 2
     can_merge_io = len(in_out) >= 2
-    if can_merge_sel and can_merge_io and selected != in_out:
-        merge_sub = QMenu("Gộp phụ đề", menu)
-        merge_sub.setIcon(get_icon("link", "text_secondary"))
-        merge_sub.addAction(
-            f"{selected_label} (Đề xuất){merge_suffix}",
+
+    # Luôn hiện đủ phạm vi; mục chưa đủ điều kiện thì mờ kèm lý do thay vì biến mất
+    merge_sub = QMenu("Gộp phụ đề", menu)
+    merge_sub.setIcon(get_icon("link", "text_secondary"))
+    if selected:
+        sel_lbl = f"{selected_label} (Đề xuất)" if can_merge_sel else f"{selected_label} (cần ≥ 2 câu)"
+        act_ms = merge_sub.addAction(
+            f"{sel_lbl}{merge_suffix if can_merge_sel else ''}",
             lambda: on_action("merge", set(selected), selected_label),
         )
-        merge_sub.addAction(
-            f"In/Out ({in_out_span}, {len(in_out)} câu)",
-            lambda: on_action("merge", set(in_out), f"In/Out ({in_out_span})"),
-        )
-        if is_locked:
-            merge_sub.setEnabled(False)
-        menu.addMenu(merge_sub)
-    elif can_merge_sel:
-        act_m1 = menu.addAction(
-            get_icon("link", "text_secondary"),
-            f"Gộp ({selected_label}){merge_suffix}",
-            lambda: on_action("merge", set(selected), selected_label),
-        )
-        if is_locked:
-            act_m1.setEnabled(False)
-    elif can_merge_io:
-        act_m2 = menu.addAction(
-            get_icon("link", "text_secondary"),
-            f"Gộp In/Out ({len(in_out)} câu)",
-            lambda: on_action("merge", set(in_out), f"In/Out ({in_out_span})"),
-        )
-        if is_locked:
-            act_m2.setEnabled(False)
+        act_ms.setEnabled(can_merge_sel and not is_locked)
+    io_merge_lbl = (f"In/Out ({in_out_span}, {len(in_out)} câu)" if can_merge_io
+                    else ("In/Out (cần ≥ 2 câu)" if has_io else "In/Out (chưa đặt I/O)"))
+    act_mi = merge_sub.addAction(
+        f"{io_merge_lbl}{merge_suffix if (can_merge_io and not can_merge_sel) else ''}",
+        lambda: on_action("merge", set(in_out), f"In/Out ({in_out_span})"),
+    )
+    act_mi.setEnabled(can_merge_io and not is_locked)
+    menu.addMenu(merge_sub)
 
-    if all_count >= 2:
-        snap_sub = QMenu("Snap khít (< 0.8s)", menu)
-        snap_sub.setIcon(get_icon("minimize_2", "text_secondary"))
-        snap_items = []
-        if len(selected) >= 2:
-            snap_items.append(("selected", selected_label, set(selected), selected_label, True))
-        if len(in_out) >= 2:
-            io_lbl = f"In/Out ({len(in_out)} câu)"
-            snap_items.append(("in_out", io_lbl, set(in_out), io_lbl, True))
-        snap_items.append(("all", f"Toàn bộ ({all_count} câu)", None, "toàn bộ", True))
-
-        rec_key = "selected" if len(selected) >= 2 else ("in_out" if len(in_out) >= 2 else "all")
-        snap_items.sort(key=lambda item: 0 if item[0] == rec_key else 1)
-        for key, label, indices, info, enabled in snap_items:
-            text = f"{label} (Đề xuất)" if key == rec_key else label
-            act = snap_sub.addAction(
-                text,
-                lambda _checked=False, idx=indices, inf=info: on_action("snap", idx, inf),
-            )
-            act.setEnabled(enabled and not is_locked)
-        if len(in_out) < 2:
-            act_io_disabled = snap_sub.addAction(
-                "In/Out (cần ≥ 2 câu)" if has_io else "In/Out (chưa đặt I/O)"
-            )
-            act_io_disabled.setEnabled(False)
-        if is_locked:
-            snap_sub.setEnabled(False)
-        menu.addMenu(snap_sub)
+    snap_sub = QMenu("Snap khít (< 0.8s)", menu)
+    snap_sub.setIcon(get_icon("minimize_2", "text_secondary"))
+    snap_rec = "selected" if len(selected) >= 2 else ("in_out" if len(in_out) >= 2 else "all")
+    snap_items = []
+    if selected:
+        snap_items.append(("selected",
+                           selected_label if len(selected) >= 2 else f"{selected_label} (cần ≥ 2 câu)",
+                           set(selected), len(selected) >= 2, selected_label))
+    snap_items.append(("in_out",
+                       f"In/Out ({len(in_out)} câu)" if len(in_out) >= 2
+                       else ("In/Out (cần ≥ 2 câu)" if has_io else "In/Out (chưa đặt I/O)"),
+                       set(in_out), len(in_out) >= 2, f"In/Out ({in_out_span})"))
+    snap_items.append(("all", f"Toàn bộ ({all_count} câu)", None, all_count >= 2, "toàn bộ"))
+    snap_items.sort(key=lambda item: 0 if (item[0] == snap_rec and item[3]) else 1)
+    for key, label, indices, enabled, info in snap_items:
+        text = f"{label} (Đề xuất)" if (key == snap_rec and enabled) else label
+        act = snap_sub.addAction(
+            text,
+            lambda _checked=False, idx=indices, inf=info: on_action("snap", idx, inf),
+        )
+        act.setEnabled(enabled and not is_locked)
+    menu.addMenu(snap_sub)
 
     if selected:
         smart_indices = set(selected)

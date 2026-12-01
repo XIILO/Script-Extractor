@@ -1,5 +1,119 @@
 {
+ "khoi_phu_de_chon_2": [
+  [
+   "Gộp phụ đề",
+   true,
+   [
+    [
+     "2 câu đang chọn (Đề xuất)  Ctrl+J",
+     true
+    ],
+    [
+     "In/Out (cần ≥ 2 câu)",
+     false
+    ]
+   ]
+  ],
+  [
+   "Snap khít (< 0.8s)",
+   true,
+   [
+    [
+     "2 câu đang chọn (Đề xuất)",
+     true
+    ],
+    [
+     "In/Out (cần ≥ 2 câu)",
+     false
+    ],
+    [
+     "Toàn bộ (3 câu)",
+     true
+    ]
+   ]
+  ],
+  [
+   "Chia lại câu",
+   true,
+   [
+    [
+     "2 câu đang chọn (Đề xuất)",
+     true
+    ],
+    [
+     "In/Out (1 câu)",
+     true
+    ],
+    [
+     "Toàn bộ (3 câu)",
+     true
+    ]
+   ]
+  ],
+  [
+   "Tái cấu trúc nhanh (2 câu đang chọn)",
+   true,
+   [
+    [
+     "Nhịp thở",
+     true
+    ],
+    [
+     "Chuẩn YouTube",
+     true
+    ],
+    [
+     "Chuẩn Shorts",
+     true
+    ],
+    [
+     "Ngữ nghĩa AI",
+     true
+    ]
+   ]
+  ],
+  [
+   "Kiểu chữ (2 câu đang chọn)",
+   true,
+   [
+    [
+     "Viết hoa đầu câu",
+     true
+    ],
+    [
+     "Viết Hoa Từng Từ",
+     true
+    ],
+    [
+     "VIẾT HOA",
+     true
+    ],
+    [
+     "viết thường",
+     true
+    ],
+    [
+     "Dọn từ đệm (ờ, ừm...)",
+     true
+    ]
+   ]
+  ],
+  [
+   "Chọn 1 câu trong vùng In/Out",
+   true
+  ]
+ ],
  "khoi_phu_de_inline": [
+  [
+   "Gộp phụ đề",
+   true,
+   [
+    [
+     "In/Out (cần ≥ 2 câu)",
+     false
+    ]
+   ]
+  ],
   [
    "Snap khít (< 0.8s)",
    true,
@@ -53,6 +167,110 @@
   [
    "Kiểu chữ (In/Out (1 câu))",
    true,
+   [
+    [
+     "Viết hoa đầu câu",
+     true
+    ],
+    [
+     "Viết Hoa Từng Từ",
+     true
+    ],
+    [
+     "VIẾT HOA",
+     true
+    ],
+    [
+     "viết thường",
+     true
+    ],
+    [
+     "Dọn từ đệm (ờ, ừm...)",
+     true
+    ]
+   ]
+  ],
+  [
+   "Chọn 1 câu trong vùng In/Out",
+   true
+  ]
+ ],
+ "khoi_phu_de_khoa": [
+  [
+   "Gộp phụ đề",
+   true,
+   [
+    [
+     "2 câu đang chọn (Đề xuất)  Ctrl+J",
+     false
+    ],
+    [
+     "In/Out (cần ≥ 2 câu)",
+     false
+    ]
+   ]
+  ],
+  [
+   "Snap khít (< 0.8s)",
+   true,
+   [
+    [
+     "2 câu đang chọn (Đề xuất)",
+     false
+    ],
+    [
+     "In/Out (cần ≥ 2 câu)",
+     false
+    ],
+    [
+     "Toàn bộ (3 câu)",
+     false
+    ]
+   ]
+  ],
+  [
+   "Chia lại câu",
+   false,
+   [
+    [
+     "2 câu đang chọn (Đề xuất)",
+     false
+    ],
+    [
+     "In/Out (1 câu)",
+     false
+    ],
+    [
+     "Toàn bộ (3 câu)",
+     false
+    ]
+   ]
+  ],
+  [
+   "Tái cấu trúc nhanh (2 câu đang chọn)",
+   true,
+   [
+    [
+     "Nhịp thở",
+     false
+    ],
+    [
+     "Chuẩn YouTube",
+     false
+    ],
+    [
+     "Chuẩn Shorts",
+     false
+    ],
+    [
+     "Ngữ nghĩa AI",
+     false
+    ]
+   ]
+  ],
+  [
+   "Kiểu chữ (2 câu đang chọn)",
+   false,
    [
     [
      "Viết hoa đầu câu",

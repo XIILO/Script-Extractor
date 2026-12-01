@@ -89,6 +89,17 @@ def _scenarios() -> dict:
     c._add_generate_menu(m, clip_paths=["a.mp4"])
     out["tao_phu_de_clip"] = _tree(m)
 
+    # 6. Chọn 2 khối phụ đề (mục đề xuất phải đứng đầu)
+    c._set_selection([], {0, 1})
+    m = QMenu()
+    c._add_caption_edit_menu(m, inline_primary=True, is_locked=False)
+    out["khoi_phu_de_chon_2"] = _tree(m)
+
+    # 7. Đang khoá chỉnh sửa
+    m = QMenu()
+    c._add_caption_edit_menu(m, inline_primary=True, is_locked=True)
+    out["khoi_phu_de_khoa"] = _tree(m)
+
     return out
 
 
