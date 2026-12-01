@@ -95,6 +95,34 @@ def test_hallucination_gate() -> None:
           TextSanitizer.is_hallucination(short_loop) and len(chunks_of(short_loop, 5.0)) == 0)
 
 
+def test_chunk_timing_invariants() -> None:
+    """CPS guard được phép nới end, nhưng không được làm khối chồng lên nhau hay đảo thứ tự."""
+    d = ProcessingOptions()
+    pool = "hôm nay chúng ta sẽ nói về cách dựng video ngắn có phụ đề đẹp đồng bộ âm thanh".split()
+    toks: list[str] = []
+    i = 0
+    while len(toks) < 60:
+        toks.append(pool[i % len(pool)])
+        i += 1
+        if i % 7 == 0:
+            toks.append(",")
+    text = " ".join(toks)
+    step = 0.15  # 60 từ nối liền nhau, không khoảng lặng: trường hợp dày nhất cho CPS guard
+    words = [Word(start=round(k * step, 3), end=round((k + 1) * step, 3), word=t) for k, t in enumerate(toks)]
+    chunks = list(ChunkBuilder().build(
+        segments=[TranscriptionSegment(start=0.0, end=len(toks) * step, text=text, words=words)],
+        max_words=d.max_words, max_lines=d.max_lines, language="vi", mode="natural", time_offset=0.0,
+        min_pause_duration=0.05, use_punctuation_break=True, capitalize_first_letter=False,
+        capitalize_each_word=False, uppercase_all=False, timestamp_offset_start=0.0,
+        timestamp_offset_end=0.0, audio_source=None, is_forced_aligned=False))
+
+    check("timing: end > start", all(c["end"] > c["start"] for c in chunks))
+    check("timing: không chồng lấn",
+          all(chunks[k]["end"] <= chunks[k + 1]["start"] + 1e-6 for k in range(len(chunks) - 1)))
+    check("timing: thứ tự tăng",
+          all(chunks[k]["start"] <= chunks[k + 1]["start"] for k in range(len(chunks) - 1)))
+
+
 def test_cache() -> None:
     d = tempfile.mkdtemp(prefix="stt_selfcheck_")
     try:
@@ -131,6 +159,7 @@ def main() -> int:
         pass
     test_video_spans()
     test_hallucination_gate()
+    test_chunk_timing_invariants()
     test_cache()
     print()
     print("TẤT CẢ OK" if _fail == 0 else f"CÓ {_fail} KIỂM TRA THẤT BẠI")

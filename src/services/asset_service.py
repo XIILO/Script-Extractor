@@ -197,8 +197,8 @@ class AssetService:
                         s_sec = (block.start_ms / 1000.0) / speed + cumulative_offset_sec
                         e_sec = (block.end_ms / 1000.0) / speed + cumulative_offset_sec
                         merged_blocks.append(SubtitleBlock.from_seconds(s_sec, e_sec, block.text, source=a_path))
-                except Exception:
-                    pass
+                except Exception as err:
+                    logger.warning(f"[Captions] Bỏ qua khối phụ đề của '{a_path}': {err}")
 
         # Clip trên timeline phi tuyến có thể không theo thứ tự Media Pool
         merged_blocks.sort(key=lambda b: b.start_ms)

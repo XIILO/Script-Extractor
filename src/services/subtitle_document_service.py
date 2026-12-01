@@ -293,7 +293,8 @@ class SubtitleDocumentService:
             try:
                 if rx.search(blocks[idx].text):
                     return idx
-            except Exception:
+            except Exception as err:
+                logger.warning(f"[Find] Lỗi khi so khớp khối {idx}: {err}")
                 return -1
         return -1
 

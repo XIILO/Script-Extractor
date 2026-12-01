@@ -13,6 +13,7 @@ from typing import List, Optional
 
 from src.core.types import SubtitleBlock, TranscriptionSegment, Word
 from src.core.utils import AppEnvironment
+from src.core.logger import logger
 from src.processors.acoustic_aligner import block_tokens
 from src.processors.chunk_builder import ChunkBuilder, _looks_like_cjk_text
 from src.services.llm_api_service import LLMAPIService
@@ -35,8 +36,8 @@ def load_llm_api_config(base_dir: Optional[str] = None) -> tuple[str, str, str]:
                     str(data.get("model_name", "local-model")).strip(),
                     str(data.get("api_key", "lm-studio")).strip(),
                 )
-        except Exception:
-            pass
+        except Exception as err:
+            logger.warning(f"[LLM] Bỏ qua {API_CONFIG_RELATIVE_PATH} vì không đọc được: {err}")
     return "http://localhost:1234/v1", "local-model", "lm-studio"
 
 
