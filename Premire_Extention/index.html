@@ -1,0 +1,1178 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Captions Edit</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: "Adobe Clean", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            font-size: 11px;
+            background-color: #1e1e1e;
+            color: #c8c8c8;
+            user-select: none;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* --- SCROLLBAR CHUẨN PREMIERE --- */
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
+        ::-webkit-scrollbar-track { background: #1e1e1e; }
+        ::-webkit-scrollbar-thumb { background: #383838; border-radius: 2px; }
+        ::-webkit-scrollbar-thumb:hover { background: #4a4a4a; }
+
+        /* --- HEADER BAR --- */
+        .header-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 5px 8px;
+            background: #252525;
+            border-bottom: 1px solid #303030;
+            flex-shrink: 0;
+            gap: 4px;
+        }
+        .header-title {
+            font-weight: 600;
+            font-size: 11px;
+            letter-spacing: 0.3px;
+            color: #d6d6d6;
+            text-transform: uppercase;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .status-badge {
+            display: flex;
+            align-items: center;
+            font-size: 10px;
+            color: #858585;
+            background: #1a1a1a;
+            padding: 2px 5px;
+            border-radius: 2px;
+            border: 1px solid #333333;
+            flex-shrink: 0;
+        }
+        .status-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background-color: #6e6e6e;
+            margin-right: 4px;
+        }
+        .status-dot.online { background-color: #388e3c; }
+
+        /* --- NGUỒN ÂM THANH GỘP TRONG TOOLBAR: KHÔNG BORDER-RADIUS --- */
+        .audio-source-group {
+            display: flex;
+            align-items: center;
+            gap: 1px;
+            flex-shrink: 0;
+        }
+        .route-select {
+            width: 80px;
+            max-width: 85px;
+            background: #161616;
+            border: 1px solid #363636;
+            border-radius: 0 !important;
+            color: #d0d0d0;
+            padding: 1px 3px;
+            font-size: 10px;
+            height: 22px;
+            outline: none;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .route-select:focus {
+            border-color: #1473e6;
+            border-radius: 0 !important;
+        }
+        .route-select option {
+            background: #222222;
+            color: #e0e0e0;
+            border-radius: 0 !important;
+            padding: 3px 6px;
+        }
+        .btn-refresh-routes {
+            background: transparent;
+            border: 1px solid #363636;
+            border-radius: 0 !important;
+            color: #999999;
+            padding: 0 4px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            height: 22px;
+            font-size: 11px;
+        }
+        .btn-refresh-routes:hover {
+            background: #2d2d2d;
+            color: #ffffff;
+        }
+
+        /* --- TOOLBAR --- */
+        .toolbar {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            padding: 3px 5px;
+            background: #202020;
+            border-bottom: 1px solid #2c2c2c;
+            flex-shrink: 0;
+            position: relative;
+            z-index: 50;
+        }
+        .tool-btn {
+            background: transparent;
+            color: #b0b0b0;
+            border: 1px solid transparent;
+            border-radius: 2px;
+            padding: 0;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 24px;
+            height: 22px;
+            flex-shrink: 0;
+            transition: background 0.1s, border-color 0.1s, color 0.1s;
+        }
+        .tool-btn:hover:not(:disabled) {
+            background: #2f2f2f;
+            border-color: #3d3d3d;
+            color: #f0f0f0;
+        }
+        .tool-btn:active:not(:disabled) {
+            background: #181818;
+            border-color: #1473e6;
+        }
+        .tool-btn:disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+        }
+        .tool-btn svg {
+            width: 13px;
+            height: 13px;
+            fill: currentColor;
+            flex-shrink: 0;
+            pointer-events: none;
+        }
+        .tool-separator {
+            width: 1px;
+            height: 14px;
+            background: #333333;
+            margin: 0 2px;
+            flex-shrink: 0;
+        }
+        .spacer { flex: 1; min-width: 4px; }
+
+        /* --- AUDIO WAVEBAR CONTAINER: 68PX STUDIO CANVAS --- */
+        .timeline-canvas-container {
+            width: 100%;
+            height: 68px;
+            background: #181818;
+            border-bottom: 1px solid #2d2d2d;
+            position: relative;
+            overflow: hidden;
+            flex-shrink: 0;
+            cursor: default;
+        }
+        #timeline-canvas {
+            display: block;
+            width: 100%;
+            height: 68px;
+        }
+
+        /* --- DROPDOWN FLOATING LAYER --- */
+        .dropdown {
+            position: relative;
+            display: inline-block;
+            flex-shrink: 0;
+        }
+        .dropdown-menu {
+            display: none;
+            position: fixed;
+            background: #252525;
+            border: 1px solid #3d3d3d;
+            border-radius: 2px;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.75);
+            min-width: 190px;
+            z-index: 99999;
+            padding: 3px 0;
+        }
+        .dropdown-menu.show { display: block; }
+        .dropdown-item {
+            position: relative;
+            padding: 5px 12px;
+            color: #cccccc;
+            font-size: 11px;
+            cursor: pointer;
+            white-space: nowrap;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .dropdown-item:hover {
+            background: #1473e6;
+            color: #ffffff;
+        }
+        .dropdown-item.has-submenu:hover > .submenu {
+            display: block;
+        }
+        .submenu-arrow {
+            font-size: 9px;
+            color: #888888;
+            margin-left: 8px;
+        }
+        .dropdown-item:hover > .submenu-arrow {
+            color: #ffffff;
+        }
+        .submenu {
+            display: none;
+            position: absolute;
+            left: 100%;
+            top: -4px;
+            background: #252525;
+            border: 1px solid #3d3d3d;
+            border-radius: 2px;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.75);
+            min-width: 180px;
+            padding: 3px 0;
+            z-index: 100000;
+        }
+        .dropdown-divider {
+            height: 1px;
+            background: #353535;
+            margin: 3px 0;
+        }
+        .dropdown-header {
+            padding: 4px 12px 2px;
+            font-size: 9px;
+            color: #777777;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .settings-section {
+            background: #1d1d1d;
+            border: 1px solid #303030;
+            border-radius: 2px;
+            padding: 6px 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+        .settings-section-title {
+            font-size: 9.5px;
+            font-weight: 600;
+            color: #8cb8ff;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            margin-bottom: 2px;
+        }
+        .settings-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            font-size: 10px;
+            color: #cccccc;
+        }
+
+        /* --- INLINE SEARCH BAR --- */
+        .search-bar {
+            display: none;
+            align-items: center;
+            gap: 3px;
+            padding: 3px 6px;
+            background: #252525;
+            border-bottom: 1px solid #303030;
+            flex-shrink: 0;
+        }
+        .search-bar.active { display: flex; }
+        .search-input {
+            flex: 1;
+            min-width: 50px;
+            background: #181818;
+            border: 1px solid #383838;
+            border-radius: 2px;
+            color: #d8d8d8;
+            padding: 2px 4px;
+            font-size: 11px;
+            outline: none;
+        }
+        .search-input:focus { border-color: #1473e6; }
+
+        /* --- MAIN VIEWPORTS --- */
+        .main-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            position: relative;
+        }
+        .blocks-container {
+            flex: 1;
+            overflow-y: auto;
+            padding: 4px 6px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            scroll-behavior: smooth;
+        }
+        .subtitle-card {
+            background: #252525;
+            border: 1px solid #2f2f2f;
+            border-radius: 2px;
+            padding: 4px 6px;
+            transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+        }
+        .subtitle-card:hover {
+            border-color: #3f3f3f;
+            background-color: #272727;
+        }
+        .subtitle-card.active {
+            border-left: 2px solid #1473e6;
+            background-color: #292929;
+        }
+        .subtitle-card.active-playback {
+            border-left: 3px solid #00c853 !important;
+            background-color: #212c22 !important;
+            box-shadow: 0 0 8px rgba(0, 200, 83, 0.25);
+        }
+        .card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 3px;
+            gap: 4px;
+        }
+        .card-time-group {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            overflow: hidden;
+        }
+        .card-idx {
+            color: #707070;
+            font-size: 10px;
+            font-family: monospace;
+            flex-shrink: 0;
+        }
+        .time-badge {
+            background: #1a1a1a;
+            border: 1px solid #333333;
+            border-radius: 2px;
+            color: #8cb8ff;
+            font-family: monospace;
+            font-size: 9.5px;
+            padding: 1px 3px;
+            cursor: ew-resize;
+            white-space: nowrap;
+            transition: background 0.1s, border-color 0.1s;
+        }
+        .time-badge:hover {
+            border-color: #1473e6;
+            color: #ffffff;
+        }
+        .time-badge.scrubbing {
+            background: #1473e6 !important;
+            color: #ffffff !important;
+            border-color: #3d8bfd !important;
+        }
+        .time-arrow { color: #555555; font-size: 9px; }
+        .card-tools { display: flex; gap: 1px; flex-shrink: 0; }
+        .btn-card {
+            background: transparent;
+            border: 1px solid transparent;
+            color: #888888;
+            border-radius: 2px;
+            cursor: pointer;
+            padding: 1px 3px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 18px;
+        }
+        .btn-card:hover {
+            background: #333333;
+            color: #d8d8d8;
+            border-color: #404040;
+        }
+        .btn-card svg {
+            width: 10px;
+            height: 10px;
+            fill: currentColor;
+        }
+        .card-textarea {
+            width: 100%;
+            background: #1a1a1a;
+            border: 1px solid #303030;
+            border-radius: 2px;
+            color: #e0e0e0;
+            font-size: 11px;
+            line-height: 1.35;
+            padding: 4px;
+            resize: vertical;
+            outline: none;
+            min-height: 36px;
+            font-family: inherit;
+        }
+        .card-textarea:focus { border-color: #1473e6; }
+
+        /* --- EMPTY STATE --- */
+        .empty-placeholder {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #606060;
+            gap: 6px;
+            text-align: center;
+            padding: 12px;
+        }
+        .empty-placeholder h4 { color: #858585; font-weight: 500; font-size: 11px; }
+        .empty-placeholder p { font-size: 10px; max-width: 240px; line-height: 1.35; }
+
+        /* --- FOOTER STATUS --- */
+        .footer-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 3px 6px;
+            background: #252525;
+            border-top: 1px solid #303030;
+            font-size: 9.5px;
+            color: #808080;
+            flex-shrink: 0;
+            gap: 4px;
+        }
+        .status-container {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            overflow: hidden;
+            flex: 1;
+        }
+        #status-msg {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        #stats-msg {
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .btn-status-undo {
+            background: #333333;
+            border: 1px solid #444444;
+            color: #8cb8ff;
+            border-radius: 2px;
+            padding: 0 4px;
+            font-size: 9px;
+            cursor: pointer;
+            display: none;
+            flex-shrink: 0;
+        }
+
+        /* --- MODAL DIALOG CHỌN VIDEO TRACK KHI XUẤT MOGRT/GRAPHIC --- */
+        .modal-overlay {
+            position: fixed;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0, 0, 0, 0.65);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 100000;
+        }
+        .modal-card {
+            background: #252525;
+            border: 1px solid #3d3d3d;
+            border-radius: 3px;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.75);
+            width: 260px;
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+        .modal-title {
+            font-weight: 600;
+            font-size: 11px;
+            color: #e0e0e0;
+            border-bottom: 1px solid #333333;
+            padding-bottom: 4px;
+        }
+        .modal-body label {
+            display: block;
+            font-size: 10px;
+            color: #999999;
+            margin-bottom: 4px;
+        }
+        .modal-select {
+            width: 100%;
+            background: #181818;
+            border: 1px solid #3d3d3d;
+            border-radius: 2px;
+            color: #d0d0d0;
+            padding: 4px;
+            font-size: 11px;
+            outline: none;
+        }
+        .modal-select:focus { border-color: #1473e6; }
+        .modal-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 6px;
+            margin-top: 4px;
+        }
+        .modal-btn {
+            background: #333333;
+            border: 1px solid #444444;
+            color: #d0d0d0;
+            border-radius: 2px;
+            padding: 3px 8px;
+            font-size: 10px;
+            cursor: pointer;
+        }
+        .modal-btn:hover { background: #3d3d3d; color: #ffffff; }
+        .modal-btn.primary {
+            background: #1473e6;
+            border-color: #1473e6;
+            color: #ffffff;
+        }
+        .modal-btn.primary:hover { background: #0d62c9; }
+
+        /* --- DIRECT SRT IMPORT & DRAG/DROP UI --- */
+        .srt-source-badge {
+            font-size: 9.5px;
+            color: #8cb8ff;
+            background: #1c2838;
+            border: 1px solid #2b4466;
+            border-radius: 2px;
+            padding: 1px 6px;
+            max-width: 150px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            margin-left: 6px;
+        }
+        .dropdown-item.disabled {
+            opacity: 0.45;
+            pointer-events: none;
+        }
+        .dropdown-srt-list {
+            max-height: 180px;
+            overflow-y: auto;
+        }
+        .dropdown-srt-empty {
+            padding: 5px 12px;
+            font-size: 10px;
+            color: #777777;
+            font-style: italic;
+        }
+        .empty-actions {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 6px;
+            margin-top: 8px;
+        }
+        .empty-action-btn {
+            background: #2c2c2c;
+            border: 1px solid #444444;
+            color: #dcdcdc;
+            border-radius: 2px;
+            padding: 4px 10px;
+            font-size: 10.5px;
+            cursor: pointer;
+            transition: background 0.15s, border-color 0.15s;
+        }
+        .empty-action-btn:hover {
+            background: #383838;
+            border-color: #1473e6;
+            color: #ffffff;
+        }
+        .empty-action-btn.primary {
+            background: #1473e6;
+            border-color: #1473e6;
+            color: #ffffff;
+        }
+        .empty-action-btn.primary:hover {
+            background: #0d62c9;
+        }
+        .srt-drop-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 9999;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(20, 115, 230, 0.18);
+            border: 2px dashed #4ea1ff;
+            pointer-events: none;
+        }
+        .srt-drop-overlay.active {
+            display: flex;
+        }
+        .srt-drop-card {
+            background: rgba(24, 24, 24, 0.94);
+            border: 1px solid #4ea1ff;
+            color: #e8f1ff;
+            padding: 12px 18px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 600;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+        }
+        .srt-suggest-banner {
+            display: none;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 4px 8px;
+            background: #1b293b;
+            border-bottom: 1px solid #2b4466;
+            font-size: 10.5px;
+            color: #d6e6ff;
+            flex-shrink: 0;
+        }
+        .srt-suggest-banner.active {
+            display: flex;
+        }
+        .srt-suggest-text {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .srt-suggest-btn {
+            background: #1473e6;
+            border: 1px solid #1473e6;
+            color: #ffffff;
+            border-radius: 2px;
+            padding: 2px 8px;
+            font-size: 10px;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .srt-suggest-btn:hover { background: #0d62c9; }
+        .srt-suggest-close {
+            background: transparent;
+            border: none;
+            color: #8cb8ff;
+            cursor: pointer;
+            font-size: 11px;
+            padding: 0 3px;
+            flex-shrink: 0;
+        }
+        .srt-suggest-close:hover { color: #ffffff; }
+    </style>
+</head>
+<body>
+    <!-- 1. Header Bar: Tinh gọn chỉ giữ trạng thái AI Server -->
+    <div class="header-bar">
+        <div style="display:flex; align-items:center; min-width:0; overflow:hidden;">
+            <div class="header-title" id="header-title">Biên tập Kịch bản</div>
+            <span class="srt-source-badge" id="srt-source-badge" style="display:none;"></span>
+        </div>
+        <div class="status-badge">
+            <div class="status-dot" id="backend-dot"></div>
+            <span id="backend-text">AI Offline</span>
+        </div>
+    </div>
+
+    <!-- Toolbar Hợp Nhất: Combobox Nguồn Âm được đưa vào cùng toolbar -->
+    <div class="toolbar">
+        <div class="audio-source-group" title="Chọn Audio Track cung cấp âm thanh cho AI">
+            <button class="btn-refresh-routes" id="btn-refresh-sources" title="Quét lại các Audio Track">↻</button>
+            <select class="route-select" id="select-audio-source">
+                <option value="track_0">Track A1</option>
+            </select>
+        </div>
+        <div class="tool-separator"></div>
+        <button class="tool-btn" id="btn-import-sequence" title="Đọc phụ đề từ MOGRT Track (V2+) hoặc Native Caption Track">
+            <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+        </button>
+        <div class="dropdown">
+            <button class="tool-btn" id="btn-srt-menu" title="Nạp / Lưu file .SRT (Kéo thả từ Explorer hoặc Project Panel)">
+                <svg viewBox="0 0 24 24"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>
+            </button>
+            <div class="dropdown-menu" id="srt-dropdown" style="min-width: 230px;">
+                <div class="dropdown-header">Nhập file .SRT</div>
+                <div class="dropdown-item" id="act-srt-open-file">1. Mở file .SRT từ máy...</div>
+                <div class="dropdown-item" id="act-srt-from-selection">2. Nạp .SRT đang chọn (Project Panel)</div>
+                <div class="dropdown-item" id="act-srt-sync-topology">3. Đồng bộ theo Timeline hiện tại</div>
+                <div class="dropdown-divider"></div>
+                <div class="dropdown-header">SRT có sẵn trong Project</div>
+                <div class="dropdown-srt-list" id="srt-project-list">
+                    <div class="dropdown-srt-empty">Đang chờ quét Project...</div>
+                </div>
+                <div class="dropdown-divider"></div>
+                <div class="dropdown-header">Mở gần đây</div>
+                <div class="dropdown-srt-list" id="srt-recent-list">
+                    <div class="dropdown-srt-empty">Chưa có file gần đây</div>
+                </div>
+                <div class="dropdown-divider"></div>
+                <div class="dropdown-item disabled" id="act-srt-save-source">Lưu đè file .SRT đang mở</div>
+            </div>
+        </div>
+        <input type="file" id="input-srt-file" accept=".srt" style="display:none;">
+        <button class="tool-btn" id="btn-ai-transcribe" title="Trích xuất AI từ nguồn âm thanh đã chọn">
+            <svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>
+        </button>
+        <button class="tool-btn" id="btn-undo" title="Hoàn tác (Ctrl+Z)" disabled>
+            <svg viewBox="0 0 24 24"><path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg>
+        </button>
+        <button class="tool-btn" id="btn-redo" title="Làm lại (Ctrl+Shift+Z / Ctrl+Y)" disabled>
+            <svg viewBox="0 0 24 24"><path d="M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"/></svg>
+        </button>
+        <div class="dropdown">
+            <button class="tool-btn" id="btn-format-menu" title="Tái Cấu Trúc & Định Dạng Kịch Bản">
+                <svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>
+            </button>
+            <div class="dropdown-menu" id="format-dropdown">
+                <div class="dropdown-header">Tái Cấu Trúc Khối</div>
+                <div class="dropdown-item has-submenu">
+                    <span>✦ Knuth-Plass DAG</span>
+                    <span class="submenu-arrow">▶</span>
+                    <div class="submenu">
+                        <div class="dropdown-item" id="act-rechunk-quick-10">10 từ / khối (Shorts/TikTok)</div>
+                        <div class="dropdown-item" id="act-rechunk-quick-12">12 từ / khối (Chuẩn TV)</div>
+                        <div class="dropdown-item" id="act-rechunk-quick-15">15 từ / khối (Ngang dài)</div>
+                        <div class="dropdown-divider"></div>
+                        <div class="dropdown-item" id="act-rechunk">Tùy chỉnh thông số...</div>
+                    </div>
+                </div>
+                <div class="dropdown-divider"></div>
+                <div class="dropdown-header">Căn Chỉnh & Dọn Rác</div>
+                <div class="dropdown-item" id="act-snap-captions">Snap khít khoảng hở (&lt; 800ms)</div>
+                <div class="dropdown-item" id="act-clean-fillers">Dọn từ đệm rác (ờ, ừm, à thì...)</div>
+                <div class="dropdown-divider"></div>
+                <div class="dropdown-header">Biến Đổi Kiểu Chữ</div>
+                <div class="dropdown-item has-submenu">
+                    <span>Chữ hoa / Chữ thường</span>
+                    <span class="submenu-arrow">▶</span>
+                    <div class="submenu">
+                        <div class="dropdown-item" id="act-case-sentence">Viết hoa đầu câu (Sentence case)</div>
+                        <div class="dropdown-item" id="act-case-title">Viết hoa từng từ (Title Case)</div>
+                        <div class="dropdown-item" id="act-case-upper">VIẾT HOA TOÀN BỘ</div>
+                        <div class="dropdown-item" id="act-case-lower">viết thường toàn bộ</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="tool-separator"></div>
+        <!-- Cụm Điều Khiển Zoom Audio Wave Chuẩn DAW -->
+        <button class="tool-btn" id="btn-zoom-out" title="Thu nhỏ sóng âm (Ctrl + - / Cuộn chuột)">
+            <svg viewBox="0 0 24 24"><path d="M19 13H5v-2h14v2z"/></svg>
+        </button>
+        <button class="tool-btn" id="btn-zoom-reset" title="Vừa khít Timeline (Ctrl + 0)" style="font-size: 9.5px; font-family: monospace; width: 28px;">1x</button>
+        <button class="tool-btn" id="btn-zoom-in" title="Phóng to sóng âm (Ctrl + + / Cuộn chuột)">
+            <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+        </button>
+        <div class="tool-separator"></div>
+        <button class="tool-btn" id="btn-cut-action" title="Cắt clip Timeline theo phụ đề (Razor Cut)">
+            <svg viewBox="0 0 24 24"><path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm0 12c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z"/></svg>
+        </button>
+        <button class="tool-btn" id="btn-track-zoom" title="Zoom hàng loạt clip trên một track">
+            <svg viewBox="0 0 24 24"><path d="M3 5v4h2V5h4V3H5c-1.1 0-2 .9-2 2zm2 10H3v4c0 1.1.9 2 2 2h4v-2H5v-4zm14 4h-4v2h4c1.1 0 2-.9 2-2v-4h-2v4zm0-16h-4v2h4v4h2V5c0-1.1-.9-2-2-2z"/></svg>
+        </button>
+        <div class="tool-separator"></div>
+        <button class="tool-btn" id="btn-search-toggle" title="Tìm kiếm & Thay thế (Ctrl+F)">
+            <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+        </button>
+        <div class="spacer"></div>
+        <!-- Nút Gắn vào Timeline -->
+        <div class="dropdown">
+            <button class="tool-btn" id="btn-apply-timeline" title="Gắn kịch bản vào Timeline">
+                <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+            </button>
+            <div class="dropdown-menu" id="apply-dropdown" style="right: 0; min-width: 225px;">
+                <div class="dropdown-item" id="act-apply-graphic-track"><b>1. Gắn MOGRT / Graphic Track</b> (2 chiều)</div>
+                <div class="dropdown-item" id="act-apply-caption-track"><b>2. Gắn Native Caption Track</b> (SRT)</div>
+            </div>
+        </div>
+        <!-- Nút Cài Đặt Hệ Thống -->
+        <button class="tool-btn" id="btn-settings-toggle" title="Cài đặt hệ thống & Đồng bộ">
+            <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+        </button>
+        <button class="tool-btn" id="btn-clear-script" title="Đóng kịch bản hiện tại">
+            <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+    </div>
+
+    <!-- Banner gợi ý nạp Sidecar .SRT trùng tên clip trên Track A1 -->
+    <div class="srt-suggest-banner" id="srt-suggest-banner">
+        <span class="srt-suggest-text" id="srt-suggest-text">Tìm thấy file .SRT đi kèm</span>
+        <button class="srt-suggest-btn" id="btn-srt-suggest-load">Nạp ngay</button>
+        <button class="srt-suggest-close" id="btn-srt-suggest-close" title="Bỏ qua">✕</button>
+    </div>
+
+    <!-- 4. Audio Wavebar Container: Nhúng trực tiếp Visual Timeline 68px vào Premiere Pro -->
+    <div class="timeline-canvas-container">
+        <canvas id="timeline-canvas"></canvas>
+    </div>
+
+    <!-- 5. Search Bar -->
+    <div class="search-bar" id="search-bar">
+        <input type="text" class="search-input" id="input-find" placeholder="Tìm kiếm...">
+        <input type="text" class="search-input" id="input-replace" placeholder="Thay thế...">
+        <button class="tool-btn" id="btn-do-find" title="Tìm kiếm"><svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg></button>
+        <button class="tool-btn" id="btn-do-replace-all" title="Thay thế tất cả"><svg viewBox="0 0 24 24"><path d="M17 14h-2v-2h2v2zm0-4h-2V8h2v2zm0-4h-2V4h2v2zM5 14H3v-2h2v2zm0-4H3V8h2v2zm0-4H3V4h2v2zm8 8h-6v-2h6v2zm0-4h-6V8h6v2zm0-4h-6V4h6v2z"/></svg></button>
+        <button class="tool-btn" id="btn-close-search" title="Đóng">✕</button>
+    </div>
+
+    <!-- 6. Main Body: Cố định giao diện Khối tương tác trực quan -->
+    <div class="main-container">
+        <div class="blocks-container" id="blocks-view">
+            <div class="empty-placeholder" id="empty-view">
+                <h4>CHƯA CÓ KỊCH BẢN</h4>
+                <p>Kéo thả file <b>.SRT</b> từ <b>File Explorer</b> hoặc <b>Project Panel</b> vào đây, chọn SRT có sẵn, hoặc bấm <b>[Trích xuất AI]</b>.</p>
+                <div class="empty-actions">
+                    <button class="empty-action-btn primary" id="btn-empty-open-srt">Mở file .SRT...</button>
+                    <button class="empty-action-btn" id="btn-empty-project-srt">Lấy .SRT từ Project</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 7. Footer Status -->
+    <div class="footer-bar">
+        <div class="status-container">
+            <span id="status-msg">Sẵn sàng.</span>
+            <button class="btn-status-undo" id="btn-quick-undo">Hoàn tác</button>
+        </div>
+        <span id="stats-msg">0 khối | 00:00</span>
+    </div>
+
+    <!-- 8. Modal Dialog: XUẤT GRAPHIC TRACK / MOGRT -->
+    <div class="modal-overlay" id="graphic-track-modal">
+        <div class="modal-card" style="width: 295px;">
+            <div class="modal-title">Gắn Phụ Đề MOGRT / Graphic Track</div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
+                <div>
+                    <label>Chọn Video Track Đích để chèn:</label>
+                    <select class="modal-select" id="modal-select-video-track">
+                        <option value="video_1">Track V2 (Khuyên dùng)</option>
+                        <option value="video_0">Track V1</option>
+                        <option value="video_2">Track V3</option>
+                    </select>
+                </div>
+                <div>
+                    <label>Mẫu phụ đề .MOGRT (tự động nhận diện từ Premiere):</label>
+                    <select class="modal-select" id="select-mogrt-preset" style="margin-bottom: 6px;">
+                        <option value="">Đang quét mẫu .mogrt...</option>
+                    </select>
+                    <div style="display: flex; gap: 4px; align-items: center;">
+                        <input type="text" class="modal-select" id="input-mogrt-path" placeholder="Đường dẫn file .mogrt..." style="flex: 1;">
+                        <button type="button" class="modal-btn" id="btn-browse-mogrt" style="padding: 4px 8px;">Chọn...</button>
+                    </div>
+                    <input type="file" id="input-mogrt-file" accept=".mogrt" style="display:none;">
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                    <input type="checkbox" id="chk-mogrt-clear-track" checked>
+                    <label for="chk-mogrt-clear-track" style="margin: 0; cursor: pointer;">Xoá clip phụ đề cũ trên track đích trước khi gắn</label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-btn" id="btn-cancel-graphic-modal">Hủy</button>
+                <button class="modal-btn primary" id="btn-confirm-graphic-modal">Gắn MOGRT lên Timeline</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 9. Modal Dialog: TÁI CẤU TRÚC KHỐI PHỤ ĐỀ (KNUTH-PLASS DP DAG ENGINE) -->
+    <div class="modal-overlay" id="rechunk-modal">
+        <div class="modal-card" style="width: 290px;">
+            <div class="modal-title">Tái Cấu Trúc Khối Phụ Đề (Knuth-Plass DAG)</div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
+                <div>
+                    <label>Số từ tối đa / khối:</label>
+                    <input type="number" class="modal-select" id="input-rechunk-words" value="12" min="2" max="30">
+                </div>
+                <div>
+                    <label>Số dòng hiển thị tối đa:</label>
+                    <select class="modal-select" id="select-rechunk-lines">
+                        <option value="2" selected>2 dòng (Cân đối chuẩn truyền hình)</option>
+                        <option value="1">1 dòng (Shorts / Reels / TikTok)</option>
+                    </select>
+                </div>
+                <div>
+                    <label>Khoảng dừng im lặng ngắt phân đoạn (ms):</label>
+                    <input type="number" class="modal-select" id="input-rechunk-pause" value="500" min="50" max="2000" step="50">
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px; padding: 2px 0;">
+                    <input type="checkbox" id="chk-rechunk-punct" checked>
+                    <label for="chk-rechunk-punct" style="margin-bottom: 0; cursor: pointer;">Ngắt theo dấu tự nhiên (. , ? !)</label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-btn" id="btn-cancel-rechunk">Hủy</button>
+                <button class="modal-btn primary" id="btn-confirm-rechunk">Tái Cấu Trúc</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 11. Modal Dialog: CẮT CLIP TIMELINE THEO PHỤ ĐỀ (TEXT-BASED RAZOR CUT) -->
+    <div class="modal-overlay" id="cut-timeline-modal">
+        <div class="modal-card" style="width: 290px; max-height: 90vh; overflow-y: auto;">
+            <div class="modal-title">
+                <span>Cắt Clip Timeline Theo Phụ Đề</span>
+                <span id="btn-close-cut-modal-x" style="cursor: pointer; color: #888888;">✕</span>
+            </div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
+                <div>
+                    <label>Track áp dụng cắt:</label>
+                    <select class="modal-select" id="select-cut-target-tracks">
+                        <option value="auto_linked" selected>Tự động dò Video liên kết theo từng Clip thoại</option>
+                        <option value="source_audio_and_specific_video">Track Audio nguồn + Track Video chỉ định</option>
+                        <option value="source_audio_only">Chỉ cắt Track Audio nguồn (Không đụng Video)</option>
+                        <option value="specific_video_only">Chỉ cắt Track Video chỉ định</option>
+                        <option value="all_tracks">Tất cả các Track (Toàn bộ Timeline)</option>
+                    </select>
+                </div>
+                <div id="group-specific-vtrack" style="display: none;">
+                    <label>Chọn Track Video mục tiêu:</label>
+                    <select class="modal-select" id="select-cut-specific-vtrack">
+                        <option value="0">Track V1</option>
+                        <option value="1">Track V2</option>
+                    </select>
+                </div>
+                <div id="scope-indicator-banner" style="background: #181818; border: 1px solid #333333; border-radius: 2px; padding: 4px 6px; font-size: 9.5px; color: #888888;">
+                    Phạm vi: <span id="cut-scope-text" style="color: #e0e0e0; font-weight: 600;">Toàn bộ Sequence</span>
+                </div>
+                <div>
+                    <label>Nhịp cắt (giống tab Dựng phim):</label>
+                    <select class="modal-select" id="select-cut-pacing">
+                        <option value="always" selected>Mỗi câu thoại</option>
+                        <option value="fixed">Cố định</option>
+                        <option value="random">Ngẫu nhiên</option>
+                        <option value="never">Không cắt giữa câu</option>
+                    </select>
+                </div>
+                <div id="group-cut-pacing-exact" style="display: none;">
+                    <label>Số câu mỗi clip:</label>
+                    <input type="number" class="modal-select" id="input-cut-pacing-exact" value="3" min="1" max="60">
+                </div>
+                <div id="group-cut-pacing-rand" style="display: none; gap: 6px;">
+                    <div style="flex: 1;">
+                        <label>Ít nhất (câu):</label>
+                        <input type="number" class="modal-select" id="input-cut-pacing-min" value="3" min="1" max="60">
+                    </div>
+                    <div style="flex: 1;">
+                        <label>Nhiều nhất (câu):</label>
+                        <input type="number" class="modal-select" id="input-cut-pacing-max" value="5" min="1" max="60">
+                    </div>
+                </div>
+                <div style="background: #1e1e1e; border: 1px solid #333333; border-radius: 2px; padding: 6px 8px; display: flex; flex-direction: column; gap: 5px;">
+                    <div style="font-size: 9.5px; font-weight: 600; color: #8cb8ff; text-transform: uppercase;">Vị trí chém dao (Cắt ranh giới):</div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <input type="checkbox" id="chk-cut-in" checked>
+                        <label for="chk-cut-in" style="margin-bottom: 0; cursor: pointer;">1. Đầu đoạn thoại sau khoảng lặng (In)</label>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <input type="checkbox" id="chk-cut-out" checked>
+                        <label for="chk-cut-out" style="margin-bottom: 0; cursor: pointer;">2. Cuối đoạn thoại trước khoảng lặng (Out)</label>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <input type="checkbox" id="chk-cut-merged" checked>
+                        <label for="chk-cut-merged" style="margin-bottom: 0; cursor: pointer;">3. Điểm giao giữa 2 câu liền nhau</label>
+                    </div>
+                </div>
+                <div style="background: #1b261e; border: 1px solid #2e4a34; border-radius: 2px; padding: 6px 8px; display: flex; align-items: center; gap: 6px;">
+                    <input type="checkbox" id="chk-close-gaps">
+                    <label for="chk-close-gaps" style="margin-bottom: 0; cursor: pointer; color: #9be7a8; font-weight: 600;">Xóa khoảng lặng (Ripple Delete ngoài caption)</label>
+                </div>
+                <div style="display: flex; gap: 6px;">
+                    <div style="flex: 1;">
+                        <label>Đệm trước (ms):</label>
+                        <input type="number" class="modal-select" id="input-cut-pad-in" value="0" min="0" max="500" step="10">
+                    </div>
+                    <div style="flex: 1;">
+                        <label>Đệm sau (ms):</label>
+                        <input type="number" class="modal-select" id="input-cut-pad-out" value="0" min="0" max="500" step="10">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-btn" id="btn-cancel-cut-modal">Hủy</button>
+                <button class="modal-btn primary" id="btn-confirm-cut-action">Thực Hiện Cắt ✂️</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 12. Modal Dialog: ZOOM HÀNG LOẠT (luật giống tab Dựng phim của app) -->
+    <div class="modal-overlay" id="track-zoom-modal">
+        <div class="modal-card" style="width: 290px;">
+            <div class="modal-title">
+                <span>Zoom hàng loạt</span>
+                <span id="btn-close-zoom-modal-x" style="cursor: pointer; color: #888888;">✕</span>
+            </div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
+                <div style="display: flex; gap: 6px;">
+                    <div style="flex: 1;">
+                        <label>Track:</label>
+                        <select class="modal-select" id="select-zoom-track">
+                            <option value="0">Track V1</option>
+                        </select>
+                    </div>
+                    <div style="flex: 1;">
+                        <label>Phạm vi:</label>
+                        <select class="modal-select" id="select-zoom-scope">
+                            <option value="all">Cả track</option>
+                            <option value="selected">Clip đang chọn</option>
+                        </select>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 6px;">
+                    <div style="flex: 1;">
+                        <label>Mức thường (%):</label>
+                        <input type="number" class="modal-select" id="input-zoom-min" value="100" min="10" max="1000">
+                    </div>
+                    <div style="flex: 1;">
+                        <label>Mức zoom (%):</label>
+                        <input type="number" class="modal-select" id="input-zoom-max" value="115" min="10" max="1000">
+                    </div>
+                </div>
+                <div>
+                    <label>Tần suất:</label>
+                    <select class="modal-select" id="select-zoom-freq">
+                        <option value="always">Mọi clip</option>
+                        <option value="fixed">Cố định</option>
+                        <option value="random">Ngẫu nhiên</option>
+                    </select>
+                </div>
+                <div id="group-zoom-interval-exact">
+                    <label>Khoảng nghỉ (clip):</label>
+                    <input type="number" class="modal-select" id="input-zoom-interval-exact" value="2" min="1" max="60">
+                </div>
+                <div id="group-zoom-interval-rand" style="display: flex; gap: 6px;">
+                    <div style="flex: 1;">
+                        <label>Nghỉ ít nhất (clip):</label>
+                        <input type="number" class="modal-select" id="input-zoom-interval-min" value="2" min="1" max="30">
+                    </div>
+                    <div style="flex: 1;">
+                        <label>Nghỉ nhiều nhất (clip):</label>
+                        <input type="number" class="modal-select" id="input-zoom-interval-max" value="4" min="1" max="60">
+                    </div>
+                </div>
+                <div id="group-zoom-dur-mode">
+                    <label>Duy trì:</label>
+                    <select class="modal-select" id="select-zoom-dur">
+                        <option value="fixed">Cố định</option>
+                        <option value="random">Ngẫu nhiên</option>
+                    </select>
+                </div>
+                <div id="group-zoom-dur-exact">
+                    <label>Thời lượng (clip):</label>
+                    <input type="number" class="modal-select" id="input-zoom-dur-exact" value="1" min="1" max="30">
+                </div>
+                <div id="group-zoom-dur-rand" style="display: flex; gap: 6px;">
+                    <div style="flex: 1;">
+                        <label>Ít nhất (clip):</label>
+                        <input type="number" class="modal-select" id="input-zoom-dur-min" value="1" min="1" max="10">
+                    </div>
+                    <div style="flex: 1;">
+                        <label>Nhiều nhất (clip):</label>
+                        <input type="number" class="modal-select" id="input-zoom-dur-max" value="2" min="1" max="10">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-btn" id="btn-reset-track-zoom" style="margin-right: auto;">Đặt lại 100%</button>
+                <button class="modal-btn" id="btn-cancel-zoom-modal">Hủy</button>
+                <button class="modal-btn primary" id="btn-confirm-track-zoom">Áp dụng zoom</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 10. Modal Dialog: TRUNG TÂM CÀI ĐẶT HỆ THỐNG (SETTINGS CONTROL CENTER) -->
+    <div class="modal-overlay" id="settings-modal">
+        <div class="modal-card" style="width: 310px; max-height: 90vh; overflow-y: auto;">
+            <div class="modal-title">
+                <span>Cài Đặt Hệ Thống & Tự Động Hóa</span>
+                <span id="btn-close-settings-x" style="cursor: pointer; color: #888888;">✕</span>
+            </div>
+            <div class="modal-body" style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
+                <div class="settings-section">
+                    <div class="settings-section-title">1. Kết Nối AI Backend</div>
+                    <div>
+                        <label>Địa chỉ API Server Local:</label>
+                        <input type="text" class="modal-select" id="setting-api-url" value="http://127.0.0.1:8765">
+                    </div>
+                </div>
+                <div class="settings-section">
+                    <div class="settings-section-title">2. Tự Động Hóa Timeline</div>
+                    <div>
+                        <label>Chế độ gắn sau khi tạo:</label>
+                        <select class="modal-select" id="setting-auto-import-mode">
+                            <option value="graphic_track">Tự gắn MOGRT / Graphic Track (Mặc định - 2 chiều)</option>
+                            <option value="native_caption">Tự gắn Native Caption (SRT)</option>
+                            <option value="manual">Tắt tự động (Chế độ thủ công)</option>
+                        </select>
+                    </div>
+                    <div class="settings-row" style="margin-top: 3px;">
+                        <span>Track Video MOGRT mặc định:</span>
+                        <select class="modal-select" id="setting-mogrt-track" style="width: 95px;">
+                            <option value="1" selected>Track V2</option>
+                            <option value="2">Track V3</option>
+                            <option value="3">Track V4</option>
+                            <option value="0">Track V1</option>
+                        </select>
+                    </div>
+                    <div class="settings-row" style="margin-top: 3px;">
+                        <span>Tự chia khối theo Razor (Phím C):</span>
+                        <input type="checkbox" id="setting-auto-razor-split" checked>
+                    </div>
+                </div>
+                <div class="settings-section">
+                    <div class="settings-section-title">3. Tái Cấu Trúc Knuth-Plass Mặc Định</div>
+                    <div class="settings-row">
+                        <span>Số từ tối đa / khối:</span>
+                        <input type="number" class="modal-select" id="setting-default-words" value="12" min="2" max="30" style="width: 55px; text-align: center;">
+                    </div>
+                    <div class="settings-row">
+                        <span>Số dòng hiển thị:</span>
+                        <select class="modal-select" id="setting-default-lines" style="width: 85px;">
+                            <option value="2" selected>2 dòng</option>
+                            <option value="1">1 dòng</option>
+                        </select>
+                    </div>
+                    <div class="settings-row">
+                        <span>Khoảng dừng im lặng (ms):</span>
+                        <input type="number" class="modal-select" id="setting-default-pause" value="500" min="50" max="2000" step="50" style="width: 65px; text-align: center;">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-btn" id="btn-cancel-settings">Hủy</button>
+                <button class="modal-btn primary" id="btn-save-settings">Lưu Cài Đặt</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Drag & Drop Overlay -->
+    <div class="srt-drop-overlay" id="srt-drop-overlay">
+        <div class="srt-drop-card">Thả file .SRT vào đây để biên tập &amp; Cut Timeline</div>
+    </div>
+
+    <!-- Modular Scripts -->
+    <script src="./CSInterface.js"></script>
+    <script src="./js/time_utils.js"></script>
+    <script src="./js/srt_parser.js"></script>
+    <script src="./js/history_manager.js"></script>
+    <script src="./js/text_transform.js"></script>
+    <script src="./js/timeline_bridge.js"></script>
+    <script src="./js/timeline_sync.js"></script>
+    <script src="./js/cut_plan.js"></script>
+    <script src="./js/visual_timeline.js"></script>
+    <script src="./main.js"></script>
+</body>
+</html>

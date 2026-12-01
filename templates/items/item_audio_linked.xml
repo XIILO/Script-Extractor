@@ -1,0 +1,20 @@
+<clipitem id="clipitem_a1_{{ item.id }}" premiereChannelType="mono">
+	<name>{{ item.name }}</name>
+	<enabled>TRUE</enabled>
+	<duration>{{ item.file.duration | default(item.duration) }}</duration>
+	<rate>
+		<timebase>{{ fps }}</timebase>
+		<ntsc>FALSE</ntsc>
+	</rate>
+	<start>{{ item.start }}</start>
+	<end>{{ item.end }}</end>
+	<in>{{ item.in_point | default(0) }}</in>
+	<out>{{ item.out_point | default(item.duration) }}</out>
+    
+	<file id="file_{{ item.file.id }}" />
+    
+	<sourcetrack>
+		<mediatype>audio</mediatype>
+		<trackindex>1</trackindex>
+	</sourcetrack>
+</clipitem>

@@ -1,0 +1,37 @@
+{
+  "name": "Chuẩn Talking Head & Shorts Pro",
+  "version": "2.0",
+  "project_format": "vertical",
+  "cut_source": "caption",
+  "cut_mode": "silence_only",
+  "source_video_rotation": 0,
+  "video_default_scale": 100,
+  "video_zoom_min": 110,
+  "video_zoom_max": 125,
+  "zoom_interval_min": 2,
+  "zoom_interval_max": 4,
+  "bgm_volume_db": -18,
+  "bgm_ducking": true,
+  "sticker_default_scale": 50,
+  "sticker_max_duration_sec": 3.5,
+  "sticker_positions": [
+    "center",
+    "top_left",
+    "top_right",
+    "bottom_left",
+    "bottom_right"
+  ],
+  "framing_preset": "rule_of_thirds",
+  "camera_framing": {
+    "focus_x": 0.0,
+    "focus_y": -0.15
+  },
+  "position_map": {
+    "center": { "x": 0.0, "y": 0.0 },
+    "top_right": { "x": 0.35, "y": -0.35 },
+    "bottom_left": { "x": -0.35, "y": 0.35 },
+    "top_left": { "x": -0.35, "y": -0.35 },
+    "bottom_right": { "x": 0.35, "y": 0.35 }
+  },
+  "image_buffer_duration_frames": 864000
+}

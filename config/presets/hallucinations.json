@@ -1,0 +1,18 @@
+{
+    "description": "Thêm các câu/từ AI hay bịa ra ở đây (hỗ trợ Regex). App sẽ bỏ qua các câu này.",
+    "patterns": [
+        "subtitles\\s*by\\s*amara\\.org",
+        "cảm\\s*ơn\\s*các\\s*bạn\\s*đã\\s*theo\\s*dõi",
+        "cảm\\s*ơn\\s*các\\s*bạn\\s*đã\\s*xem",
+        "thanks\\s*for\\s*watching",
+        "hãy\\s*đăng\\s*ký\\s*kênh",
+        "subscribe\\s*to\\s*my\\s*channel",
+        "\\[(?:nhạc|âm nhạc|music|thở dài|cười)\\]",
+        "[\\.\\,\\?\\!\\-\\_\\s]+",
+        "hãy\\s*subscribe\\s*cho\\s*kênh.*",
+        ".*để\\s*không\\s*bỏ\\s*lỡ\\s*những\\s*video\\s*hấp\\s*dẫn",
+        "cảm\\s*ơn\\s*các\\s*bạn\\s*đã\\s*theo\\s*dõi\\s*và\\s*hẹn\\s*gặp\\s*lại",
+        ".*la\\s*la\\s*school.*",
+        ".*ghiền\\s*mì\\s*gõ.*"
+    ]
+}

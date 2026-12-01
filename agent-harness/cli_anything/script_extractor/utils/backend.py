@@ -1,0 +1,490 @@
+# -*- coding: utf-8 -*-
+"""Headless bridge to Script Extractor Studio core/services/engines (zero Qt imports)."""
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+
+def get_repo_root() -> Path:
+    env_root = os.environ.get("SCRIPT_EXTRACTOR_ROOT", "").strip()
+    if env_root:
+        return Path(env_root).resolve()
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    # .../agent-harness/cli_anything/script_extractor/utils/backend.py -> repo root
+    return Path(__file__).resolve().parents[4]
+
+
+def ensure_project_env() -> Path:
+    """Ensure repo root is on sys.path and CUDA/CTranslate2 DLL dirs are registered on Windows."""
+    root = get_repo_root()
+    if getattr(sys, "frozen", False):
+        if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+            internal_dir = Path(getattr(sys, "_MEIPASS", str(root / "_internal")))
+            for sub in ("", "av.libs", "ctranslate2", "onnxruntime/capi", "numpy.libs"):
+                d = internal_dir / sub if sub else internal_dir
+                if d.is_dir():
+                    try:
+                        os.add_dll_directory(str(d))
+                    except OSError:
+                        pass
+        return root
+
+    root_str = str(root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+
+    if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+        candidates = [
+            root,
+            root / ".venv" / "Lib" / "site-packages" / "nvidia" / "cublas" / "bin",
+            Path(sys.prefix) / "Lib" / "site-packages" / "nvidia" / "cublas" / "bin",
+        ]
+        for d in candidates:
+            if d.is_dir():
+                try:
+                    os.add_dll_directory(str(d))
+                except OSError:
+                    pass
+    return root
+
+
+def configure_headless_logging(quiet: bool = False) -> None:
+    """Prevent console logger pollution when --json output is requested."""
+    ensure_project_env()
+    from src.core.logger import logger
+
+    if quiet:
+        for h in list(logger.handlers):
+            if isinstance(h, logging.StreamHandler) and getattr(h, "stream", None) in (sys.stdout, sys.stderr):
+                h.setLevel(logging.CRITICAL + 1)
+
+
+def list_models() -> dict[str, Any]:
+    """Return available CTranslate2 Whisper models and hardware capability."""
+    ensure_project_env()
+    from src.core.types import RuntimePaths
+    from src.engines.base_engine import BaseCTranslate2Engine
+    from src.engines.model_manager import ModelManager
+
+    paths = RuntimePaths.detect()
+    mgr = ModelManager(paths.model_dir)
+    models = mgr.scan_available_models()
+    cuda_ok = BaseCTranslate2Engine.is_cuda_available()
+    items = [
+        {"label": label, "size": info.get("size", ""), "path": info.get("path", "")}
+        for label, info in models.items()
+    ]
+    return {
+        "model_dir": paths.model_dir,
+        "cuda_available": bool(cuda_ok),
+        "default_device": "cuda" if cuda_ok else "cpu",
+        "count": len(items),
+        "models": items,
+    }
+
+
+def doctor() -> dict[str, Any]:
+    """Kiểm tra môi trường chạy và nói rõ vì sao GPU không dùng được (agent không đoán được từ cuda_available=false)."""
+    import glob
+    import shutil
+    import subprocess
+
+    ensure_project_env()
+    checks: list[dict[str, Any]] = []
+
+    def add(name: str, ok: bool, detail: str, hint: str = "") -> None:
+        checks.append({"name": name, "ok": bool(ok), "detail": detail, **({"hint": hint} if hint and not ok else {})})
+
+    try:
+        import ctranslate2
+        add("ctranslate2", True, f"version {ctranslate2.__version__}")
+    except Exception as ex:
+        ctranslate2 = None
+        add("ctranslate2", False, str(ex), "Cài lại dependency: .venv\\Scripts\\pip install -r requirements.txt")
+
+    # Thứ tự kiểm tra theo chuỗi phụ thuộc: driver -> DLL cuBLAS -> CTranslate2 thấy GPU
+    sys32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    has_driver = os.path.isfile(os.path.join(sys32, "nvcuda.dll"))
+    smi = shutil.which("nvidia-smi") or (os.path.join(sys32, "nvidia-smi.exe") if os.path.isfile(os.path.join(sys32, "nvidia-smi.exe")) else None)
+    gpu_info = ""
+    if smi:
+        try:
+            gpu_info = subprocess.run([smi, "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"],
+                                      capture_output=True, text=True, timeout=10).stdout.strip()
+        except Exception:
+            gpu_info = ""
+    add("nvidia_driver", has_driver, gpu_info or ("nvcuda.dll có trong System32" if has_driver else "không có nvcuda.dll"),
+        "Không thấy driver NVIDIA: máy không có GPU NVIDIA hoặc chưa cài driver. Whisper sẽ chạy CPU (chậm hơn 5-10 lần).")
+
+    root = get_repo_root()
+    dll_dirs = [Path(getattr(sys, "_MEIPASS", root / "_internal"))] if getattr(sys, "frozen", False) else [
+        root, root / ".venv" / "Lib" / "site-packages" / "nvidia" / "cublas" / "bin",
+        Path(sys.prefix) / "Lib" / "site-packages" / "nvidia" / "cublas" / "bin"]
+    cublas = [p for d in dll_dirs for p in glob.glob(str(d / "cublas64_*.dll"))]
+    add("cublas", bool(cublas), cublas[0] if cublas else "không tìm thấy cublas64_*.dll",
+        "Thiếu cuBLAS: .venv\\Scripts\\pip install nvidia-cublas-cu12 (bản build copy DLL vào _internal).")
+
+    cuda_n = 0
+    if ctranslate2 is not None:
+        try:
+            cuda_n = ctranslate2.get_cuda_device_count()
+        except Exception:
+            cuda_n = 0
+    add("cuda_device", cuda_n > 0, f"{cuda_n} GPU CUDA",
+        "CTranslate2 không thấy GPU: kiểm tra driver và cuBLAS ở trên." if has_driver else "Không có driver NVIDIA.")
+
+    try:
+        import av
+        add("pyav", True, f"version {av.__version__} (giải mã audio/video)")
+    except Exception as ex:
+        add("pyav", False, str(ex), "Thiếu PyAV: không đọc được media.")
+
+    models = list_models()
+    add("whisper_models", models["count"] > 0,
+        ", ".join(m["label"].rsplit(" - ", 1)[-1] for m in models["models"]) or f"không có model trong {models['model_dir']}",
+        f"Đặt model CTranslate2 vào {models['model_dir']}\\ctranslate2\\<nhóm>\\<tên>.")
+
+    try:
+        from src.engines.firered_vad import FireRedVadEngine
+        vad_ok = FireRedVadEngine.is_downloaded()
+        add("firered_vad", vad_ok, "đã có model" if vad_ok else "chưa có model",
+            "VAD tắt: --no-vad vẫn chạy được; mở app GUI một lần để tải FireRedVAD (cần cho auto_vad, rechunk --vad).")
+    except Exception as ex:
+        add("firered_vad", False, str(ex))
+
+    try:
+        from src.core.types import RuntimePaths
+        from src.engines.ctc_aligner import CTCForcedAligner
+        fa_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
+        add("mms_forced_aligner", fa_ok, "đã có model" if fa_ok else "chưa có model",
+            "Chưa có model MMS-FA tại models/aligner/mms_fa (chỉ cần khi dùng --forced-align).")
+    except Exception as ex:
+        add("mms_forced_aligner", False, str(ex))
+
+    return {
+        "ok": all(c["ok"] for c in checks if c["name"] in ("ctranslate2", "pyav", "whisper_models")),
+        "device": "cuda" if cuda_n > 0 else "cpu",
+        "app_root": str(root),
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "checks": checks,
+    }
+
+
+def probe_media(path: str) -> dict[str, Any]:
+    """Probe media duration, video/audio stream presence, and file size."""
+    ensure_project_env()
+    from src.audio import media_io
+
+    resolved = media_io.resolve_media_path(path)
+    if not resolved or not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Media file not found: {path}")
+
+    duration_ms = int(media_io.get_accurate_audio_duration_ms(resolved) or 0)
+    streams = media_io.probe_media_streams(resolved) or {}
+    return {
+        "path": resolved,
+        "name": os.path.basename(resolved),
+        "size_bytes": os.path.getsize(resolved),
+        "duration_ms": duration_ms or int(streams.get("duration_ms") or 0),
+        "duration_sec": round((duration_ms or int(streams.get("duration_ms") or 0)) / 1000.0, 3),
+        "has_video": bool(streams.get("has_video", False)),
+        "has_audio": bool(streams.get("has_audio", False)),
+        "video_codec": streams.get("video_codec") or "",
+        "audio_codec": streams.get("audio_codec") or "",
+    }
+
+
+def cut_media(media_path: str, start_ms: int, end_ms: int, output_path: str) -> dict[str, Any]:
+    """Extract a WAV segment or perform a lossless container cut."""
+    ensure_project_env()
+    from src.audio import media_io
+
+    resolved = media_io.resolve_media_path(media_path)
+    if not resolved or not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Media file not found: {media_path}")
+    if end_ms <= start_ms:
+        raise ValueError(f"end_ms ({end_ms}) must be greater than start_ms ({start_ms})")
+
+    out_abs = os.path.abspath(output_path)
+    os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
+    ext = os.path.splitext(out_abs)[1].lower()
+
+    if ext == ".wav":
+        ok = media_io.extract_segment_to_wav(resolved, int(start_ms), int(end_ms), out_abs)
+        method, msg = "wav_pcm", ""
+    else:
+        # lossless_cut_media trả (ok, thông báo): coi cả tuple là ok thì nuốt mất lý do lỗi thật của engine
+        ok, msg = media_io.lossless_cut_media(resolved, int(start_ms), int(end_ms), out_abs)
+        method = "lossless_cut"
+
+    if not ok or not os.path.isfile(out_abs):
+        raise RuntimeError(msg or f"Failed to cut media segment [{start_ms}..{end_ms}ms] -> {out_abs}")
+
+    return {
+        "source": resolved,
+        "output": out_abs,
+        "start_ms": int(start_ms),
+        "end_ms": int(end_ms),
+        "duration_ms": int(end_ms - start_ms),
+        "method": method,
+        "size_bytes": os.path.getsize(out_abs),
+    }
+
+
+EXPORT_MODES = ("media_copy", "video_only", "audio_copy", "audio_wav", "audio_mp3")
+
+
+def export_media(src_path: str, mode: str, start_ms: int | None, end_ms: int | None,
+                 output_path: str | None = None, *, output_dir: str | None = None,
+                 name_prefix: str = "") -> dict[str, Any]:
+    """Xuất đoạn media theo đúng 5 chế độ của menu Xuất trên timeline GUI (AppWindow._export_timeline_media).
+
+    media_copy / video_only: stream copy (không render lại, video neo từ keyframe trước điểm In).
+    audio_copy: audio gốc không nén lại; audio_wav / audio_mp3: chuyển định dạng.
+    Không có -o thì đặt tên cạnh file nguồn theo mẫu của GUI: <tên><_audio|_video_nosound>_<In>-<Out><đuôi>.
+    """
+    ensure_project_env()
+    from src.audio import media_io
+
+    if mode not in EXPORT_MODES:
+        raise ValueError(f"--mode phải là một trong: {', '.join(EXPORT_MODES)}")
+    resolved = media_io.resolve_media_path(src_path)
+    if not resolved or not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Media file not found: {src_path}")
+
+    probe = media_io.probe_media_streams(resolved) or {}
+    dur = int(probe.get("duration_ms") or media_io.get_accurate_audio_duration_ms(resolved) or 0)
+    s = max(0, int(start_ms or 0))
+    e = int(end_ms) if end_ms is not None else dur
+    if dur:
+        e = min(e, dur)
+    if e <= s:
+        raise ValueError(f"Khoảng In/Out không hợp lệ: [{s}..{e}]ms (file dài {dur}ms).")
+    if mode == "video_only" and not probe.get("has_video"):
+        raise ValueError("Tệp nguồn không có luồng video (đây là tệp âm thanh thuần).")
+    if mode.startswith("audio_") and not probe.get("has_audio"):
+        raise ValueError("Tệp nguồn không có luồng âm thanh.")
+
+    if not output_path:
+        src_ext = os.path.splitext(resolved)[1] or ".mp4"
+        ext, tag = {
+            "audio_wav": (".wav", "_audio"), "audio_mp3": (".mp3", "_audio"),
+            "audio_copy": (probe.get("audio_ext") or ".m4a", "_audio"),
+            "video_only": (src_ext, "_video_nosound"),
+        }.get(mode, (src_ext, ""))
+
+        def _tag(ms: int) -> str:
+            sec = ms / 1000.0
+            return f"{int(sec // 60):02d}m{sec % 60:05.2f}s".replace(".", "_")
+
+        stem = os.path.splitext(os.path.basename(resolved))[0]
+        output_path = os.path.join(output_dir or os.path.dirname(resolved),
+                                   f"{name_prefix}{stem}{tag}_{_tag(s)}-{_tag(e)}{ext}")
+    out_abs = os.path.abspath(output_path)
+    if os.path.normcase(out_abs) == os.path.normcase(os.path.abspath(resolved)):
+        raise ValueError("Không thể ghi đè lên tệp media nguồn. Hãy chọn tên khác.")
+
+    if mode in ("media_copy", "video_only"):
+        ok, res = media_io.lossless_cut_media(resolved, s, e, out_abs,
+                                              stream_mode="both" if mode == "media_copy" else "video_only")
+    else:
+        ok, res = media_io.extract_audio_media(resolved, s, e, out_abs, audio_format=mode.split("_", 1)[1])
+    if not ok:
+        raise RuntimeError(res)
+    final = res if isinstance(res, str) and os.path.isfile(res) else out_abs
+    return {
+        "source": resolved,
+        "mode": mode,
+        "output": final,
+        "start_ms": s,
+        "end_ms": e,
+        "duration_ms": e - s,
+        "size_bytes": os.path.getsize(final) if os.path.isfile(final) else 0,
+    }
+
+
+def resolve_model(query: str, available: dict[str, dict[str, str]]) -> tuple[str, str]:
+    """Tìm model theo đường dẫn thư mục, label đầy đủ, hoặc tên biến thể (vd 'large-turbo-v3').
+
+    ModelManager không ghi 'size' nên phải khớp theo label/tên thư mục. Không khớp thì báo lỗi kèm
+    danh sách thay vì lặng lẽ lấy model đầu tiên: agent cần biết mình đang chạy model nào.
+    """
+    q = (query or "").strip()
+    if q and os.path.isdir(q):
+        abs_q = os.path.normcase(os.path.abspath(q))
+        for lbl, info in available.items():
+            if os.path.normcase(os.path.abspath(info.get("path", ""))) == abs_q:
+                return lbl, info["path"]
+        return os.path.basename(os.path.normpath(q)), os.path.abspath(q)
+
+    q_low = q.lower()
+    for lbl, info in available.items():
+        variant = lbl.rsplit(" - ", 1)[-1].lower()
+        base = os.path.basename(os.path.normpath(info.get("path", ""))).lower()
+        if q_low in (lbl.lower(), variant, base):
+            return lbl, info["path"]
+
+    names = ", ".join(lbl.rsplit(" - ", 1)[-1] for lbl in available) or "(không có)"
+    raise ValueError(f"Không tìm thấy model '{query}'. Model hiện có: {names}")
+
+
+
+
+def _transcribe_range(service: Any, path: str, opts: Any, start_ms: int | None, end_ms: int | None):
+    """Nhận dạng khoảng In/Out như 'Tạo phụ đề vùng' của GUI (AppWindow._run_region_jobs/_finish_marked_regions).
+
+    Cắt đoạn kèm ngữ cảnh hai bên, SubtitleService chỉ giữ chữ nằm trong vùng (keep_ms), rồi dời giờ về theo
+    media gốc và kẹp trong vùng. Trả về (chunks, audio_duration) với giờ tính trên file gốc.
+    """
+    from src.audio import media_io
+    from src.core.types import shift_words
+    from src.services.timeline_mapping import REGION_CONTEXT_MS, context_window
+
+    dur = int(media_io.get_accurate_audio_duration_ms(path) or 0)
+    s = max(0, int(start_ms or 0))
+    e = int(end_ms) if end_ms is not None else dur
+    if dur:
+        e = min(e, dur)
+    if e - s < 300:
+        raise ValueError(f"Khoảng In/Out quá ngắn hoặc sai: [{s}..{e}]ms (file dài {dur}ms).")
+
+    ps, pe = context_window(s, e, dur or (e + REGION_CONTEXT_MS))
+    lead = s - ps
+
+    wav = media_io.extract_segment_to_wav(path, ps, pe)
+    if not wav or not os.path.isfile(wav):
+        raise RuntimeError(f"Không cắt được đoạn âm thanh [{ps}..{pe}]ms từ {path}")
+    try:
+        chunks, audio_dur = service.transcribe_to_chunks(wav, opts, keep_ms=[lead, lead + e - s])
+    finally:
+        try:
+            os.remove(wav)
+        except OSError:
+            pass
+
+    off, g1, g2 = ps / 1000.0, s / 1000.0, e / 1000.0
+    out = []
+    for c in chunks:
+        cs = max(g1, min(g2, float(c["start"]) + off))
+        ce = max(g1, min(g2, float(c["end"]) + off))
+        if ce <= cs:
+            continue
+        c = dict(c, start=cs, end=ce)
+        if c.get("words"):
+            c["words"] = shift_words(c["words"], off)
+        out.append(c)
+    return out, audio_dur
+
+
+def transcribe_media(
+    audio_path: str,
+    *,
+    model_size: str = "large-turbo-v3",
+    language: str = "auto",
+    device: str = "auto",
+    compute_type: str = "int8",
+    output_format: str = "srt",
+    output_path: str | None = None,
+    vad_filter: bool = True,
+    vad_threshold: float = 0.50,
+    min_silence_ms: int = 120,
+    speech_pad_ms: int = 300,
+    max_words: int | None = None,
+    max_lines: int | None = None,
+    cpu_threads: int | None = None,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    lang_regions: list[tuple[int, int, str]] | None = None,
+    forced_alignment: bool = False,
+) -> dict[str, Any]:
+    """Run headless Whisper CTranslate2 + FireRedVAD transcription (cả file, hoặc chỉ khoảng In/Out)."""
+    ensure_project_env()
+    from src.core.types import ProcessingOptions, RuntimePaths
+    from src.engines.model_manager import ModelManager
+    from src.processors.chunk_builder import ChunkBuilder
+    from src.services.subtitle_service import SubtitleService
+
+    resolved = os.path.abspath(audio_path)
+    if not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Audio/video file not found: {audio_path}")
+
+    fmt = (output_format or "srt").strip().lower()
+    if fmt not in ("srt", "vtt", "txt", "json"):
+        raise ValueError(f"Unsupported output format: {output_format}")
+
+    paths = RuntimePaths.detect()
+    mgr = ModelManager(paths.model_dir)
+    available = mgr.scan_available_models()
+    if not available:
+        raise RuntimeError(f"No Whisper models found in {paths.model_dir}")
+
+    model_label, model_path = resolve_model(model_size, available)
+
+    lang = (language or "auto").strip().lower()
+    opts = ProcessingOptions(
+        # "auto" = để Whisper tự dò (language_code=None) như mục "Tự động nhận diện" của GUI;
+        # truyền thẳng chuỗi "auto" thì faster-whisper báo mã ngôn ngữ không hợp lệ.
+        language_code=None,
+        output_format=fmt,
+        model_label=model_label,
+        # WhisperEngine nạp model theo đường dẫn (GUI cũng gán path vào model_size)
+        model_size=model_path,
+        device=device,
+        compute_type=compute_type,
+        # 0 = engine tự lấy số nhân thật (src.core.utils.physical_cpu_cores); 8 luồng ảo chậm hơn 4 nhân thật ~15% (đo 30s clip)
+        cpu_threads=int(cpu_threads or 0),
+        vad_filter=bool(vad_filter),
+        vad_threshold=float(vad_threshold),
+        min_silence_duration_ms=int(min_silence_ms),
+        speech_pad_ms=int(speech_pad_ms),
+        # None = mặc định của ProcessingOptions (như GUI). Truyền 0 làm ChunkBuilder coi mọi khối là vượt trần
+        # (word_count > 0) và ngắt vụn gần như từng cụm từ.
+        **({"max_words": int(max_words)} if max_words else {}),
+        **({"max_lines": int(max_lines)} if max_lines else {}),
+        audio_normalization=False,
+        forced_alignment=bool(forced_alignment),
+    )
+    if lang != "auto":
+        opts = SubtitleService.options_for_language(opts, lang)
+
+    engine = mgr.get_engine()
+    service = SubtitleService(engine=engine, chunk_builder=ChunkBuilder())
+    if lang_regions and (start_ms is not None or end_ms is not None):
+        raise ValueError("--lang-region và --start-ms/--end-ms không dùng chung được; chọn một.")
+    t0 = time.perf_counter()
+    if lang_regions:
+        # Giống "Tạo phụ đề vùng đã đánh dấu ngôn ngữ": mỗi vùng chạy riêng đúng ngôn ngữ, khoảng xen giữa theo --language
+        chunks, audio_dur = service.transcribe_to_chunks(resolved, opts, regions=[tuple(r) for r in lang_regions])
+    elif start_ms is None and end_ms is None:
+        chunks, audio_dur = service.transcribe_to_chunks(resolved, opts)
+    else:
+        chunks, audio_dur = _transcribe_range(service, resolved, opts, start_ms, end_ms)
+
+    written_path = ""
+    if output_path:
+        out_abs = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
+        service.write_output(out_abs, chunks, fmt)
+        written_path = out_abs
+
+    return {
+        "audio_path": resolved,
+        "range_ms": [start_ms, end_ms] if (start_ms is not None or end_ms is not None) else None,
+        "model": model_label,
+        "device": device,
+        "language": lang,
+        "format": fmt,
+        "output_path": written_path,
+        # transcribe_to_chunks trả độ dài audio đã nghe (gồm ±10s ngữ cảnh khi có In/Out), không phải thời gian chạy
+        "elapsed_sec": round(time.perf_counter() - t0, 3),
+        "audio_duration_sec": round(float(audio_dur), 3),
+        "forced_alignment": bool(forced_alignment),
+        "chunk_count": len(chunks),
+        "chunks": chunks,
+    }

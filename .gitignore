@@ -1,0 +1,62 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# --- Build (PyInstaller / build_pipeline.py) ---
+build/
+dist/
+
+# --- Runtime output & logs ---
+logs/
+*.log
+crash_log.txt
+*.tmp
+input/*
+!input/.gitkeep
+output/*
+!output/.gitkeep
+
+# --- Model AI (vài GB, tải riêng) ---
+models/*
+!models/.gitkeep
+
+# --- Media assets (nặng, cá nhân) ---
+assets/*/*
+!assets/*/.gitkeep
+
+# --- Premiere extension: do PremiereInstaller sinh lại theo máy ---
+Premire_Extention/env.js
+Premire_Extention/backend_config.json
+
+# --- Backup cục bộ (workflow patch AI cũ: ctx.py, apply_patch.py...) ---
+_backup/
+
+# --- IDE / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- App runtime cache (word timings, language probe, script sources) ---
+cache/
+
+# --- Sticker extractor build output ---
+sticker_build/
+
+# --- Local dev sandbox ---
+scratch/
+.ruff_cache/
+
+# --- Editor/Office temp files ---
+~$*
+*.bak
+*.orig
+
+# --- May contain a real API key: commit .example only, never the real file ---
+config/ai_chat_api.json

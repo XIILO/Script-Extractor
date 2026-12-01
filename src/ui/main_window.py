@@ -1,0 +1,3117 @@
+# -*- coding: utf-8 -*-
+from __future__ import annotations
+import os
+from collections import deque
+from src.services.asset_service import AssetService
+from src.ui.icons import get_icon
+from src.ui.input_focus import is_typing_in_text_input
+from src.ui.shortcut_engine import ShortcutBinding, ShortcutDispatcher, clean_modifiers
+from src.ui.geometry import StudioTokens
+from src.ui.components.media_studio_panel import MediaStudioPanel
+from PySide6.QtWidgets import (
+    QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QSplitter,
+    QMessageBox, QStackedWidget,
+    QApplication, QLineEdit, QTextEdit, QPlainTextEdit, QSizePolicy
+)
+from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination
+from PySide6.QtGui import QAction, QKeySequence
+
+from src.core.types import RuntimePaths, ProcessingOptions
+from src.core.event_bus import event_bus
+from src.core.logger import logger
+from src.core.utils import open_directory
+from src.core.task_manager import TranscriptionTaskManager
+from src.core.queue_manager import QueueManager
+from src.ui.ui_manager import UIManager
+from src.ui.panels.file_queue_panel import FileQueuePanel
+from src.ui.panels.ai_chat_panel import AIChatPanel
+from src.ui.panels.script_editor_panel import ScriptEditorPanel
+from src.ui.panels.audio_panel import AudioPanel
+from src.ui.panels.auto_edit_panel import AutoEditStudioPanel
+from src.ui.components.toast_notification import ToastManager
+from src.ui.components.config_overlay import ConfigDrawerOverlay
+from src.ui.components.welcome_dashboard import WelcomeDashboard
+from src.ui.components.app_shell import SidebarNav
+from src.ui.components.panel_footer import PanelFooter, PROGRESS_BUSY
+from src.ui.components.panel_header import PanelHeader
+from src.ui.menu_manager import StudioMenuManager
+
+APP_TITLE = "Script Extractor Studio"
+
+
+class AppWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"Dự án chưa đặt tên — {APP_TITLE}")
+        self.resize(1440, 860)
+        self.setMinimumSize(1100, 680)
+        self.setAcceptDrops(True)
+
+        self.paths = RuntimePaths.detect()
+        self.task_manager = TranscriptionTaskManager(self.paths.model_dir)
+        self.queue_manager = QueueManager()
+        self.available_models = self.task_manager.get_available_models()
+        self.toast_manager = ToastManager(self)
+
+        self.last_output_dir = None
+        self.is_script_committed = False
+        self._current_selected_paths = []
+        self._last_side_width = 360
+        self._active_page: int | None = None
+
+        event_bus.notify.connect(self._on_notify)
+        # Nối vào phương thức của QObject (không dùng lambda): tín hiệu phát từ luồng nền sẽ được Qt chuyển về luồng giao diện
+        event_bus.activity.connect(self._on_activity)
+        event_bus.dispatch_to_caption.connect(self._on_dispatch_to_caption)
+        event_bus.dispatch_to_audio.connect(self._on_dispatch_to_audio)
+        event_bus.dispatch_to_autoedit.connect(self._on_dispatch_to_autoedit)
+
+        self.task_manager.signals.started.connect(self._sync_primary_action_state)
+        self.task_manager.signals.progress.connect(self._update_progress)
+        self.task_manager.signals.finished.connect(self._on_worker_finished)
+        self.task_manager.signals.error.connect(self._on_worker_error)
+        self.task_manager.signals.file_status.connect(self._on_file_status)
+
+        from src.audio import media_io
+        from src.core.system_settings import SystemSettingsManager
+        media_io.set_temp_cleanup_enabled(SystemSettingsManager().settings.auto_cleanup_temp_files)
+        self.api_server = self._create_api_server()
+
+        self._setup_ui()
+        self._setup_modular_menu_bar()
+        self._sync_primary_action_state()
+        # Icon nút chính được tô màu theo theme lúc tạo: đổi theme phải tô lại
+        from src.ui.theme_manager import theme
+        theme.theme_changed.connect(lambda _mode: self._sync_primary_action_state())
+        self.show_dashboard()
+
+        QApplication.instance().installEventFilter(self)
+
+    def _create_api_server(self):
+        """Local API cho extension Premiere; bật/tắt và cổng lấy từ System Settings (đổi xong cần khởi động lại app)."""
+        from src.core.system_settings import SystemSettingsManager
+        from src.core.gui_dispatch import GuiThreadCaller
+        from src.services.api_server import StudioLocalApiServer
+
+        settings = SystemSettingsManager().settings
+        if not settings.enable_api_server:
+            logger.info("[API Server] Đang tắt theo System Settings.")
+            return None
+
+        # Request chạy trên thread HTTP: đọc widget cấu hình phải đi qua GUI thread
+        self._gui_caller = GuiThreadCaller()
+        server = StudioLocalApiServer(
+            port=settings.api_server_port,
+            config_provider=lambda: self._gui_caller.call(
+                lambda: self.dynamic_panel.get_config() if hasattr(self, "dynamic_panel") else {}),
+            # Dùng chung engine với hàng đợi: không nạp model thứ 2 vào VRAM, engine tự khóa khi suy luận
+            engine_provider=self.task_manager.model_manager.get_engine,
+        )
+        server.start()
+        return server
+
+    def _setup_ui(self):
+        self.stack = QStackedWidget(self)
+        self.setCentralWidget(self.stack)
+
+        self.welcome_dashboard = WelcomeDashboard(self.stack)
+        self.welcome_dashboard.new_project_requested.connect(self._new_project)
+        self.welcome_dashboard.open_project_requested.connect(self._open_project_dialog)
+        self.welcome_dashboard.open_recent_requested.connect(self._open_project)
+        self.welcome_dashboard.forget_recent_requested.connect(self._forget_recent_project)
+        self.welcome_dashboard.resume_workspace_requested.connect(self.show_workspace)
+        self.welcome_dashboard.settings_requested.connect(lambda: self._open_system_settings_dialog(0))
+        self.welcome_dashboard.theme_toggle_requested.connect(self._toggle_theme_mode)
+        self.stack.addWidget(self.welcome_dashboard)
+
+        self.workspace_widget = QWidget(self.stack)
+        self.workspace_widget.setObjectName("centralWidget")
+
+        # Khung: [Sidebar | nội dung]. Không có top bar: hành động + tiến trình nằm ở chân từng trang
+        shell_layout = QHBoxLayout(self.workspace_widget)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
+
+        self.sidebar_nav = SidebarNav(self.workspace_widget)
+        self.sidebar_nav.page_toggle_requested.connect(self._handle_nav_toggle)
+        self.sidebar_nav.home_requested.connect(self.show_dashboard)
+        self.sidebar_nav.settings_clicked.connect(self._toggle_system_settings)
+        self.sidebar_nav.theme_toggle_requested.connect(self._toggle_theme_mode)
+        shell_layout.addWidget(self.sidebar_nav)
+
+        self.content_stack = QStackedWidget(self.workspace_widget)
+        shell_layout.addWidget(self.content_stack, 1)
+
+        self.main_h_splitter = QSplitter(Qt.Horizontal, self.content_stack)
+        self.main_h_splitter.setHandleWidth(1)
+        self.content_stack.addWidget(self.main_h_splitter)
+
+        self.settings_host = QWidget(self.content_stack)
+        self.settings_host_layout = QVBoxLayout(self.settings_host)
+        self.settings_host_layout.setContentsMargins(0, 0, 0, 0)
+        self.settings_host_layout.setSpacing(0)
+        self.content_stack.addWidget(self.settings_host)
+
+        self._settings_dialog = None
+        self._settings_open = False
+        self._settings_return_home = False
+
+        # =====================================================================
+        # PANEL BÊN (kiểu VS Code): luôn nằm cạnh sidebar, nội dung đổi theo mục đang chọn.
+        # Thay cho 2 cánh trái/phải cũ: bấm nút bên trái mà panel bật ra bên phải làm mắt phải đi tìm.
+        # =====================================================================
+        self.side_panel = QWidget(self.main_h_splitter)
+        self.side_panel.setMinimumWidth(320)
+        self.side_panel.setObjectName("sidePanel")
+        self.side_panel.setAttribute(Qt.WA_StyledBackground, True)
+        side_layout = QVBoxLayout(self.side_panel)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.setSpacing(0)
+
+        # Trợ lý AI nằm dưới nội dung trang để dùng được ở mọi bước
+        self.side_splitter = QSplitter(Qt.Vertical, self.side_panel)
+        self.side_splitter.setHandleWidth(1)
+        side_layout.addWidget(self.side_splitter, 1)
+        self.side_stack = QStackedWidget(self.side_splitter)
+        self.side_splitter.addWidget(self.side_stack)
+
+        # --- PRE-INIT MEDIA STUDIO (PREVIEW TRUNG TÂM) ---
+        self.media_studio = MediaStudioPanel(self.main_h_splitter)
+        sp_center = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        sp_center.setHorizontalStretch(6)
+        self.media_studio.setSizePolicy(sp_center)
+        self.media_studio.active_clip_changed.connect(lambda p: self.queue_panel.tree_widget.highlight_playing_clip(p))
+        self.media_studio.clips_moved.connect(self._on_timeline_clips_moved)
+        self.media_studio.link_requested.connect(self._on_timeline_link_requested)
+        self.media_studio.clips_added.connect(self._on_timeline_clips_added)
+        self.media_studio.clip_speed_changed.connect(self._on_timeline_clip_speed_changed)
+        self.media_studio.preview_files_dropped.connect(self._on_preview_files_dropped)
+        self.media_studio.files_dropped_to_pool.connect(self._on_external_files_to_pool)
+        self.media_studio.caption_dropped.connect(self._on_caption_dropped_to_timeline)
+        self.media_studio.caption_track_focused.connect(self._on_caption_track_focused)
+        self._last_focused_caption_track = self.media_studio.timeline_sequence.caption_main
+
+        # Trang 0 - Media Pool. Cấu hình AI đã chuyển vào hộp thoại Cài đặt
+        self.queue_panel = FileQueuePanel(self.queue_manager, self.side_stack)
+        self.queue_panel.switch_to_caption_requested.connect(self._focus_script_editor)
+        self.queue_panel.file_selected.connect(self._on_queue_file_selected)
+        self.queue_panel.add_to_timeline_requested.connect(self._add_clips_to_timeline)
+        self.queue_panel.insert_at_playhead_requested.connect(self._insert_clips_at_playhead)
+        self.queue_panel.create_sequence_requested.connect(self._create_sequence_from_clips)
+        self.queue_panel.media_info_requested.connect(self._show_media_info)
+        self.queue_panel.caption_open_requested.connect(self._open_caption_file)
+        self.queue_panel.caption_to_timeline_requested.connect(self._on_caption_menu_to_timeline)
+        self.queue_panel.regenerate_requested.connect(self._regenerate_clips)
+        self.queue_manager.signals.file_added.connect(lambda *_: self._sync_primary_action_state())
+        self.queue_manager.signals.file_removed.connect(lambda *_: self._sync_primary_action_state())
+        self.queue_manager.signals.queue_cleared.connect(self._sync_primary_action_state)
+        self.queue_panel.queue_state_changed.connect(self._sync_primary_action_state)
+
+        self.project_path: str | None = None
+        self._loading_project = False
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(1500)
+        self._autosave_timer.timeout.connect(lambda: self.project_path and self._save_project())
+        canvas = self.media_studio.audio_station.timeline_canvas
+        for sig in (self.media_studio.timeline_changed, self.media_studio.clips_moved, self.media_studio.clips_added,
+                    self.media_studio.clip_speed_changed, self.media_studio.link_requested,
+                    self.queue_panel.tree_structure_changed, canvas.track_state_changed, canvas.tracks_changed):
+            sig.connect(self._schedule_autosave)
+
+        # Một instance sống suốt phiên (trích xuất và Local API đọc cấu hình từ đây); hộp thoại Cài đặt
+        # mượn để hiển thị rồi trả lại, nên cấu hình không mất khi đóng hộp thoại
+        self.dynamic_panel = UIManager.create_panel(self, base_dir=self.paths.base_dir, available_models=self.available_models)
+        self.dynamic_panel.hide()
+        self.whisper_panel = self.dynamic_panel
+        self.media_footer = PanelFooter("Hủy tiến trình", "Hủy tiến trình trích xuất AI đang chạy", self._on_main_action_clicked, parent=self.side_stack)
+        self.media_footer.set_button_visible(False)
+        self.btn_run = self.media_footer.button
+        self.media_page = self._wrap_page(self.queue_panel, self.media_footer, toolbar=self.queue_panel.toolbar_frame)
+
+        # Trang 1 - Kịch bản
+        self.script_editor_panel = ScriptEditorPanel(media_studio=self.media_studio, parent=self.side_stack)
+        # Lịch sử hoàn tác riêng của timeline (Ctrl+Z khi đang thao tác trên timeline)
+        from src.ui.timeline_history import TimelineHistory
+        self.timeline_history = TimelineHistory(self.media_studio, self.script_editor_panel.vm)
+        canvas_h = self.media_studio.audio_station.timeline_canvas
+        canvas_h.edit_begin.connect(self.timeline_history.begin)
+        canvas_h.language_regions_provider = self.queue_panel.tree_widget.get_language_regions
+        canvas_h.language_region_requested.connect(self._on_language_region_requested)
+        canvas_h.generate_regions_requested.connect(self._generate_marked_regions)
+        canvas_h.generate_in_out_requested.connect(self._generate_in_out)
+        canvas_h.generate_marker_region_requested.connect(self._generate_marker_region)
+        canvas_h.ai_fix_markers_requested.connect(self._ai_fix_subtitles_by_markers)
+        canvas_h.export_requested.connect(
+            lambda s, e, f, rb: self._export_timeline_captions(s, e, f, rebase=rb))
+        canvas_h.export_media_requested.connect(self._export_timeline_media)
+        canvas_h.export_blocks_requested.connect(self._export_selected_captions)
+        canvas_h.export_clip_with_captions_requested.connect(
+            lambda s, e, cl: self._export_timeline_media("media_copy", s, e, cl, with_captions=True))
+        canvas_h.split_media_in_out_requested.connect(self._split_media_in_out)
+        self._media_export_busy: bool = False
+        canvas_h.generate_clips_requested.connect(self._regenerate_clips)
+        canvas_h.caption_action_requested.connect(self._on_timeline_caption_action)
+        self.script_editor_panel.vm.rechunk_finished.connect(self._on_rechunk_timeline_unlock)
+        # commit chạy SAU mọi xử lý của thao tác (dời phụ đề theo clip...) nên hoãn tới vòng sự kiện kế
+        self.media_studio.selection_deleted.connect(self._on_timeline_selection_deleted)
+        self.media_studio.blocks_lock_changed.connect(self._on_timeline_blocks_lock_changed)
+        self.media_studio.blocks_disabled_changed.connect(self._on_timeline_blocks_disabled_changed)
+        for sig in (self.media_studio.clips_moved, self.media_studio.clips_added, self.media_studio.clip_speed_changed,
+                    self.media_studio.selection_deleted, canvas_h.markers_changed, canvas_h.clips_trimmed,
+                    self.media_studio.link_requested, canvas_h.track_state_changed, canvas_h.tracks_changed,
+                    canvas_h.subtitles_batch_changed):
+            sig.connect(lambda *_: QTimer.singleShot(0, self.timeline_history.commit))
+
+        # Điều phối lịch sử Undo/Redo toàn cục theo đúng thứ tự thời gian giữa các vùng
+        self._undo_order: deque[str] = deque(maxlen=100)
+        self._redo_order: deque[str] = deque(maxlen=100)
+        self._replaying_history: bool = False
+        self.queue_panel.tree_widget.history.on_snapshot_saved = lambda: self._record_history_domain("pool")
+        self.script_editor_panel.vm.history.on_snapshot_saved = lambda: self._record_history_domain("script")
+        self.timeline_history.on_committed = self._on_timeline_history_committed
+        self.timeline_history.on_restored = self._on_timeline_history_restored
+
+        self.script_editor_panel.ai_panel_toggle_requested.connect(self._toggle_ai_panel)
+        self.script_editor_panel.autoedit_transition_requested.connect(self._action_transition_to_autoedit)
+        self.script_editor_panel.regenerate_requested.connect(self._handle_regenerate_request)
+        event_bus.script_modified.connect(self._sync_primary_action_state)
+        script_page = self._wrap_page(self.script_editor_panel, toolbar=self.script_editor_panel.toolbar)
+        self.script_editor_panel.vm.dirty_changed.connect(
+            lambda dirty: script_page.header.set_dot(dirty, "Có thay đổi chưa lưu (Ctrl+S)"))
+
+        self.ai_chat_panel = AIChatPanel(self.side_splitter, base_dir=self.paths.base_dir)
+        self.ai_chat_panel.hide()
+        self.side_splitter.addWidget(self.ai_chat_panel)
+
+        # Trang 2 - Âm thanh, trang 3 - Dựng phim
+        self.audio_panel = AudioPanel(media_studio=self.media_studio, queue_manager=self.queue_manager, queue_panel=self.queue_panel, parent=self.side_stack)
+        # Trang Âm thanh không có hành động chính (đã bỏ Xuất media sạch); chân trang vẫn giữ để hiện tiến trình chung
+        self.audio_footer = PanelFooter("", "", lambda: None, parent=self.side_stack)
+        self.audio_footer.set_button_visible(False)
+        self.audio_page = self._wrap_page(self.audio_panel, self.audio_footer, toolbar=self.audio_panel.top_bar)
+        self.auto_edit_panel = AutoEditStudioPanel(base_dir=self.paths.base_dir, ai_chat_panel=self.ai_chat_panel, parent=self.side_stack)
+        self._wrap_page(self.auto_edit_panel)
+        self._footers = (self.media_footer, self.script_editor_panel.footer, self.audio_footer, self.auto_edit_panel.footer)
+
+        # === LẮP RÁP: PANEL BÊN -> PREVIEW CENTER (MAX) ===
+        self.main_h_splitter.addWidget(self.side_panel)
+        self.main_h_splitter.addWidget(self.media_studio)
+        self.main_h_splitter.setStretchFactor(0, 1)
+        self.main_h_splitter.setStretchFactor(1, 6)
+        self.main_h_splitter.setSizes([360, 1080])
+
+        from src.engines.base_engine import BaseCTranslate2Engine
+        cuda_ok = BaseCTranslate2Engine.is_cuda_available()
+        self.media_footer.set_hint("Thiết bị: GPU CUDA" if cuda_ok else "Thiết bị: CPU")
+        status_text = "Khởi động hệ thống: Sẵn sàng GPU CUDA" if cuda_ok else "Khởi động hệ thống: Chế độ CPU"
+        QTimer.singleShot(500, lambda: event_bus.notify.emit("success", status_text, 4000))
+
+        self.stack.addWidget(self.workspace_widget)
+        self.stack.setCurrentIndex(0)
+        self.config_overlay = ConfigDrawerOverlay(self.workspace_widget)
+
+        self._show_page(None)
+
+    def _setup_modular_menu_bar(self):
+        self.menu_manager = StudioMenuManager(self)
+        self.menu_manager.setup_menubar()
+        self.menu_manager.switch_tab_context(self._get_effective_tab_index())
+        self._apply_all_shortcuts()
+
+        # Ẩn Menu Bar để tối ưu không gian hiển thị (toàn bộ phím tắt đi qua ShortcutDispatcher)
+        self.menuBar().hide()
+
+    def _apply_all_shortcuts(self):
+        from src.core.system_settings import SystemSettingsManager
+        sc = SystemSettingsManager().settings.shortcuts
+        self.menu_manager.apply_shortcuts(sc)
+        self.media_studio.audio_station.apply_shortcuts(sc)
+        self.media_studio.video_preview.apply_shortcuts(sc)
+        self.sidebar_nav.apply_shortcuts(sc)
+        self.script_editor_panel.toolbar.apply_shortcuts(sc)
+        self._rebuild_shortcut_dispatch(sc)
+
+    def _rebuild_shortcut_dispatch(self, cfg_sc: dict):
+        """Biên dịch toàn bộ phím tắt vào ShortcutDispatcher duy nhất (chống xung đột & hỗ trợ PowerToys)."""
+        from src.core.system_settings import DEFAULT_SHORTCUTS
+
+        def key_of(k: str) -> str:
+            return cfg_sc.get(k) or DEFAULT_SHORTCUTS.get(k, "")
+
+        dispatcher = ShortcutDispatcher()
+        station = self.media_studio.audio_station
+        video_preview = self.media_studio.video_preview
+        used_seqs = {QKeySequence(v).toString() for v in cfg_sc.values() if v}
+
+        # 1. Menu & Dự án (hoạt động cả khi đang gõ)
+        menu_specs = (
+            ("new_project", self._new_project, False),
+            ("open_project", self._open_project_dialog, False),
+            ("save_project", self._save_all, False),
+            ("go_home", self.show_dashboard, False),
+            ("add_media", self._action_add_and_sync_files, False),
+            ("open_script", lambda: self.script_editor_panel._open_file_dialog(), False),
+            ("save_as_script", lambda: self.script_editor_panel._save_as_file(), False),
+            ("export_xml", lambda: getattr(self.auto_edit_panel, "export_xml", lambda: None)(), False),
+            ("close_script", lambda: self.script_editor_panel._eject_script(), False),
+            ("exit_app", self.close, False),
+            ("undo", self._handle_context_undo, True),
+            ("redo", self._handle_context_redo, True),
+            ("group_clips", lambda: self.queue_panel.group_selected_items(), False),
+            ("ungroup_clips", lambda: self.queue_panel._action_ungroup_selected(), False),
+            ("find_or_speed", self._handle_ctrl_f, False),
+            ("run_ai", self._handle_f5_action, False),
+            ("recompute_or_regen", self._handle_ctrl_r, False),
+            ("open_settings", lambda: self._open_system_settings_dialog(), False),
+            ("toggle_editor_mode", lambda: self.script_editor_panel._toggle_editor_view(), False),
+            ("toggle_metadata", lambda: self.script_editor_panel._on_toggle_metadata_clicked(), False),
+            ("toggle_ai_panel", self._toggle_ai_panel, False),
+        )
+        for name, cb, allow_rep in menu_specs:
+            dispatcher.bind(
+                key_of(name),
+                ShortcutBinding(cb, skip_if_typing=False, req_media=False, allow_repeat=allow_rep),
+            )
+        if QKeySequence(key_of("redo")).toString() == "Ctrl+Y" and "Ctrl+Shift+Z" not in used_seqs:
+            dispatcher.bind(
+                "Ctrl+Shift+Z",
+                ShortcutBinding(self._handle_context_redo, skip_if_typing=False, allow_repeat=True),
+            )
+
+        # 2. Chuyển trang nhanh & Dev X-Ray
+        for idx in range(3):
+            dispatcher.bind(
+                f"Ctrl+Alt+{idx + 1}",
+                ShortcutBinding(lambda i=idx: (self.show_workspace(), self._show_page(i)), skip_if_typing=False),
+            )
+        dispatcher.bind("Ctrl+Alt+D", ShortcutBinding(self._toggle_system_xray, skip_if_typing=True))
+        # Đang gõ chữ thì để ô nhập tự chọn hết chữ / xoá chữ như mọi ứng dụng
+        dispatcher.bind(key_of("select_all"), ShortcutBinding(self._handle_select_all, skip_if_typing=True))
+        dispatcher.bind(key_of("delete_selection"), ShortcutBinding(self._handle_context_delete, skip_if_typing=True))
+        if QKeySequence(key_of("delete_selection")).toString() == "Del" and "Backspace" not in used_seqs:
+            dispatcher.bind("Backspace", ShortcutBinding(self._handle_context_delete, skip_if_typing=True))
+        dispatcher.bind(
+            key_of("timeline_copy"),
+            ShortcutBinding(lambda: self._handle_timeline_clipboard("copy"), skip_if_typing=True, predicate=self._timeline_has_focus),
+        )
+        dispatcher.bind(
+            key_of("timeline_cut"),
+            ShortcutBinding(lambda: self._handle_timeline_clipboard("cut"), skip_if_typing=True, predicate=self._timeline_has_focus),
+        )
+        dispatcher.bind(
+            key_of("timeline_paste"),
+            ShortcutBinding(lambda: self._handle_timeline_clipboard("paste"), skip_if_typing=True, predicate=self._timeline_has_focus),
+        )
+
+        # 3. Phát lại, Âm thanh & Toàn màn hình
+        playback_specs = (
+            ("play_pause", self._handle_global_space_playback, False, False, True),
+            ("play_pause_k", station.toggle_play, True, False, True),
+            ("toggle_mute", station._toggle_mute, True, False, True),
+            ("step_backward", lambda: station._step_position(-1000), True, True, True),
+            ("step_forward", lambda: station._step_position(1000), True, True, True),
+            ("step_backward_fast", lambda: station._step_position(-5000), True, True, True),
+            ("step_forward_fast", lambda: station._step_position(5000), True, True, True),
+            ("zoom_in", lambda: station.timeline_canvas.zoom_in(), True, True, False),
+            ("zoom_out", lambda: station.timeline_canvas.zoom_out(), True, True, False),
+            ("zoom_reset", lambda: station.timeline_canvas.reset_zoom(), True, False, False),
+        )
+        for name, cb, req_m, allow_rep, allow_fs in playback_specs:
+            dispatcher.bind(
+                key_of(name),
+                ShortcutBinding(cb, skip_if_typing=True, req_media=req_m, allow_repeat=allow_rep, allow_in_fullscreen=allow_fs),
+            )
+        if QKeySequence(key_of("zoom_in")).toString() == "Ctrl+=" and "Ctrl++" not in used_seqs:
+            dispatcher.bind(
+                "Ctrl++",
+                ShortcutBinding(lambda: station.timeline_canvas.zoom_in(), skip_if_typing=True, req_media=True, allow_repeat=True),
+            )
+
+        dispatcher.bind(
+            key_of("toggle_fullscreen"),
+            ShortcutBinding(video_preview.toggle_fullscreen, skip_if_typing=True, allow_in_fullscreen=True),
+        )
+        dispatcher.bind("F11", ShortcutBinding(video_preview.toggle_fullscreen, skip_if_typing=False, allow_in_fullscreen=True))
+        dispatcher.bind("F12", ShortcutBinding(video_preview.dump_panoramic_diagnostics, skip_if_typing=False, allow_in_fullscreen=True))
+
+        # 4. Timeline & Kịch bản & Điều hướng trang
+        timeline_specs = (
+            ("razor_cut", self._safe_razor_cut, True, False, False),
+            ("jump_prev", lambda: self._jump_subtitle_boundary("prev"), True, True, True),
+            ("jump_next", lambda: self._jump_subtitle_boundary("next"), True, True, True),
+            ("jump_start", lambda: self._jump_timeline_edge(False), True, True, False),
+            ("jump_end", lambda: self._jump_timeline_edge(True), True, True, False),
+            ("split_block", lambda: getattr(self.script_editor_panel, "_action_split_block", lambda: None)(), True, False, False),
+            ("join_blocks", lambda: getattr(self.script_editor_panel, "_action_merge_blocks", lambda: None)(), True, False, False),
+            ("tool_select", lambda: self.media_studio.set_timeline_tool("select"), True, True, False),
+            ("tool_track_forward", lambda: self.media_studio.set_timeline_tool("track_fwd"), True, True, False),
+            ("tool_track_backward", lambda: self.media_studio.set_timeline_tool("track_bwd"), True, True, False),
+            ("toggle_snap", self.media_studio.toggle_timeline_snap, True, True, False),
+            ("zoom_fit_toggle", lambda: self.media_studio.toggle_timeline_fit(), True, True, False),
+            ("mark_in", lambda: station.timeline_canvas.set_mark_in(), True, True, False),
+            ("mark_out", lambda: station.timeline_canvas.set_mark_out(), True, True, False),
+            ("clear_in_out", lambda: station.timeline_canvas.clear_marks(), True, True, False),
+            ("trim_start_to_playhead", lambda: self._timeline_trim(lambda c: c.trim_to_playhead("in")), True, True, False),
+            ("trim_end_to_playhead", lambda: self._timeline_trim(lambda c: c.trim_to_playhead("out")), True, True, False),
+            ("edge_to_playhead", lambda: self._timeline_trim(lambda c: c.move_selected_edge_to_playhead()), True, True, False),
+            ("toggle_enable", lambda: self._timeline_trim(lambda c: c.toggle_selection_disabled()), True, True, False),
+            ("add_marker", lambda: self._timeline_trim(lambda c: c.add_marker()), True, True, False),
+            ("marker_in", lambda: self._timeline_trim(lambda c: c.set_marker_in()), True, True, False),
+            ("marker_out", lambda: self._timeline_trim(lambda c: c.set_marker_out()), True, True, False),
+            ("next_marker", lambda: self._jump_marker("next"), True, True, True),
+            ("prev_marker", lambda: self._jump_marker("prev"), True, True, True),
+            ("page_media", lambda: (self.show_workspace(), self._show_page(0)), True, False, False),
+            ("page_script", lambda: (self.show_workspace(), self._show_page(1)), True, False, False),
+            ("page_audio", lambda: (self.show_workspace(), self._show_page(2)), True, False, False),
+            ("page_autoedit", lambda: (self.show_workspace(), self._show_page(3)), True, False, False),
+        )
+        for name, cb, skip_t, req_m, allow_rep in timeline_specs:
+            dispatcher.bind(
+                key_of(name),
+                ShortcutBinding(cb, skip_if_typing=skip_t, req_media=req_m, allow_repeat=allow_rep),
+            )
+
+        # 5. Phím điều hướng chuẩn cố định (chỉ gán nếu chưa bị phím cấu hình chiếm)
+        dispatcher.bind("Left", ShortcutBinding(lambda: station._step_position(-1000), skip_if_typing=True, req_media=True, allow_repeat=True, allow_in_fullscreen=True))
+        dispatcher.bind("Right", ShortcutBinding(lambda: station._step_position(1000), skip_if_typing=True, req_media=True, allow_repeat=True, allow_in_fullscreen=True))
+        dispatcher.bind("Home", ShortcutBinding(lambda: station.seek(0), skip_if_typing=True, req_media=True, allow_in_fullscreen=True))
+        dispatcher.bind("End", ShortcutBinding(lambda: station.seek(station.audio_engine.real_duration_ms), skip_if_typing=True, req_media=True, allow_in_fullscreen=True))
+
+        self._shortcut_dispatcher = dispatcher
+
+    def _handle_ctrl_r(self):
+        # Ctrl+R theo ngữ cảnh: Kịch bản = tạo lại đoạn đang chọn, Dựng phim = tính lại timeline
+        idx = self._get_effective_tab_index()
+        if idx == 1:
+            self.script_editor_panel._action_regenerate_range()
+        elif idx == 3:
+            self.auto_edit_panel.trigger_recompute(immediate=True)
+
+    def _handle_f5_action(self):
+        if self._get_effective_tab_index() == 1 and self.script_editor_panel.vm.has_content():
+            return
+        self._start_processing()
+
+    def _handle_global_space_playback(self):
+        focused = QApplication.focusWidget()
+        if isinstance(focused, (QLineEdit, QTextEdit, QPlainTextEdit)):
+            return
+        if self._get_effective_tab_index() == 3:
+            return
+        if hasattr(self, "media_studio") and self.media_studio and self.media_studio.isVisible():
+            self.media_studio.toggle_play()
+
+    def _selection_context(self) -> str:
+        """
+        Nơi Delete / Ctrl+A tác động: "timeline" (vừa bấm vào timeline), "script" (danh sách khối), "pool" (Media Pool)
+        hoặc "". Theo trang ĐANG HIỆN chứ không theo _get_effective_tab_index: hàm đó coi panel thu gọn / trang Kịch
+        bản trống là Media Pool, nên Delete từng xoá ngầm clip trong Media Pool đang bị ẩn.
+        """
+        if self._timeline_has_focus():
+            return "timeline"
+        if self._active_page == 1:
+            return "script" if self.script_editor_panel.vm.has_content() else ""
+        return "pool" if self._active_page == 0 else ""
+
+    def _handle_select_all(self):
+        """Ctrl+A: chọn tất cả ở nơi đang thao tác (ô nhập chữ tự giữ Ctrl+A: binding bỏ qua khi đang gõ)."""
+        ctx = self._selection_context()
+        if ctx == "timeline":
+            self.media_studio.audio_station.timeline_canvas.select_all()
+        elif ctx == "script":
+            self.script_editor_panel.virtual_list.select_all()
+        elif ctx == "pool":
+            self.queue_panel.tree_widget.selectAll()
+
+    def _handle_timeline_clipboard(self, clip_op: str):
+        if not self._timeline_has_focus():
+            return
+        canvas = self.media_studio.audio_station.timeline_canvas
+        if clip_op == "copy":
+            msg = canvas.copy_selection()
+        elif clip_op == "cut":
+            msg = canvas.cut_selection()
+        else:
+            msg = canvas.paste_at_playhead()
+        if msg:
+            event_bus.notify.emit("info", msg, 1800)
+
+    def _handle_context_delete(self):
+        if isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit)):
+            return
+        # Delete theo nơi đang thao tác: trước đây đi theo tab bên trái, đang mở Media Pool mà bôi đen trên timeline rồi
+        # bấm Delete là xoá nhầm clip trong Media Pool
+        ctx = self._selection_context()
+        if ctx == "timeline":
+            if not self.media_studio.audio_station.timeline_canvas.delete_selection():
+                event_bus.notify.emit("info", "Chưa chọn clip hay khối phụ đề nào trên timeline.", 1500)
+        elif ctx == "pool":
+            self.queue_panel.handle_smart_delete()
+        elif ctx == "script":
+            self.script_editor_panel._action_delete_blocks()
+
+    def show_dashboard(self):
+        if self._settings_open:
+            self._settings_return_home = False
+            self._cancel_settings()
+        from src.services import project_service
+        self.welcome_dashboard.set_recent_projects(project_service.recent_projects())
+        self.welcome_dashboard.set_active_project(self.project_path, self._project_has_content())
+        self.stack.setCurrentIndex(0)
+        self.menuBar().hide()
+
+    # ---------------- Dự án (.sesproj) ----------------
+    def _project_has_content(self) -> bool:
+        return not self.queue_manager.is_empty() or bool(self.media_studio.timeline_sequence.all_clips())
+
+    def _update_window_title(self):
+        from src.services import project_service
+        name = project_service.project_name(self.project_path) if self.project_path else "Dự án chưa đặt tên"
+        self.setWindowTitle(f"{name} — {APP_TITLE}")
+
+    def _confirm_leave_project(self, exiting: bool = False) -> bool:
+        """
+        Rời dự án hiện tại (mở/tạo dự án khác, thoát). Dự án đã có file thì tự lưu luôn; dự án chưa đặt tên mà có
+        nội dung thì hỏi, vì đóng là mất. Kịch bản sửa dở cũng hỏi lưu như khi đổi sequence.
+        """
+        if not self._confirm_leave_timeline_script(exiting=exiting):
+            return False
+        if self.project_path:
+            return self._save_project()
+        if not self._project_has_content():
+            return True
+        from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+        n_pool = len(self.queue_panel.tree_widget.queue_items) + len(self.queue_panel.tree_widget._caption_items)
+        n_clips = len(self.media_studio.timeline_sequence.all_clips())
+        detail = f"Dự án chưa đặt tên · {n_pool} tài nguyên trong Pool · {n_clips} clip trên Timeline"
+        ans = ThemedConfirmDialog.ask_save(
+            self,
+            title="Lưu dự án trước khi thoát?" if exiting else "Lưu dự án hiện tại?",
+            message="Dự án hiện tại chưa được lưu thành tệp. Bạn có muốn lưu lại các thay đổi không?",
+            detail=detail,
+            icon_name="save",
+            primary_text="Lưu & Thoát" if exiting else "Lưu dự án",
+            discard_text="Không lưu",
+            cancel_text="Hủy",
+        )
+        if ans == ThemedConfirmDialog.CANCEL:
+            return False
+        return self._save_project() if ans == ThemedConfirmDialog.SAVE else True
+
+    def _ask_project_name(self, title: str, on_name, ok_text: str = "Tạo dự án"):
+        """
+        Hỏi tên dự án bằng thẻ ngay trên giao diện (trang chủ, hoặc đầu Media Pool khi đang làm việc), không popup.
+        App tự tạo thư mục dự án; on_name(tên) chạy khi người dùng bấm đồng ý.
+        """
+        from src.services import project_service
+        from src.ui.components.inline_card import NameForm
+        form = NameForm(title, f"Tên dự án (app tự tạo thư mục trong {project_service.projects_root()}):",
+                        project_service.suggest_project_name(), ok_text=ok_text)
+        if self.stack.currentIndex() == 0:
+            card = self.welcome_dashboard.inline_card
+        else:
+            self._show_page(0)
+            card = self.queue_panel.inline_card
+        card.present(form, on_accept=lambda f: on_name(f.value()))
+
+    def _create_project_file(self, name: str) -> str:
+        from src.services import project_service
+        try:
+            path = project_service.create_project_folder(name)
+        except OSError as ex:
+            event_bus.notify.emit("error", f"Không tạo được thư mục dự án: {ex}", 4000)
+            return ""
+        event_bus.notify.emit("success", f"Đã tạo thư mục dự án: {os.path.dirname(path)}", 3000)
+        return path
+
+    def _reset_workspace(self):
+        """Dọn sạch Media Pool, timeline, kịch bản để nạp dự án khác (không ghi gì xuống đĩa)."""
+        from src.core.sequence import Sequence
+        self._loading_project = True
+        try:
+            self.queue_manager.clear_all()
+            # Undo Media Pool không được quay về pool của dự án trước
+            self.queue_panel.tree_widget.history.clear_history()
+            self.media_studio.replace_timeline(Sequence("Timeline"))
+            self.script_editor_panel.vm.eject_script()
+            self._set_editor_sources([])
+            self.script_editor_panel._update_editor_control_states()
+            self.timeline_history.reset()
+            self._undo_order.clear()
+            self._redo_order.clear()
+        finally:
+            self._loading_project = False
+
+    def _new_project(self):
+        if not self._confirm_leave_project():
+            return
+
+        def create(name: str):
+            path = self._create_project_file(name)
+            if not path:
+                return
+            self._reset_workspace()
+            self.project_path = path
+            self._write_project()
+            self._update_window_title()
+            self.show_workspace()
+            self._show_page(0)
+        self._ask_project_name("Dự án mới", create)
+
+    def _open_project_dialog(self):
+        from PySide6.QtWidgets import QFileDialog
+        from src.services import project_service
+        base = os.path.dirname(self.project_path) if self.project_path else os.path.join(os.path.expanduser("~"), "Documents")
+        path, _ = QFileDialog.getOpenFileName(self, "Mở dự án", base, project_service.PROJECT_FILTER)
+        if path:
+            self._open_project(path)
+
+    def _open_project(self, path: str):
+        from src.services import project_service
+        if not os.path.isfile(path):
+            event_bus.notify.emit("warning", f"Không còn tệp dự án: {path}", 3500)
+            project_service.forget_recent(path)
+            self.welcome_dashboard.set_recent_projects(project_service.recent_projects())
+            return
+        if self.project_path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(self.project_path)):
+            self.show_workspace()
+            return
+        if not self._confirm_leave_project():
+            return
+        data = project_service.load_project(path)
+        if data is None:
+            QMessageBox.warning(self, "Mở dự án", "Tệp dự án hỏng hoặc không đúng định dạng.")
+            return
+        from src.audio import media_io
+        self._loading_project = True
+        self.setUpdatesEnabled(False)
+        try:
+            timeline = data["timeline"]
+            for c in timeline.all_clips():
+                c_path = c.get("path", "")
+                c_dur = int(c.get("media_dur_ms") or c.get("src_dur_ms") or 0)
+                if c_path and c_dur > 0:
+                    media_io.seed_media_cache(c_path, c_dur)
+
+            tree = self.queue_panel.tree_widget
+            tree.history.clear_history()
+            tree._import_tree_state(data["media_pool"], overrides=data["output_overrides"])
+            self.media_studio.replace_timeline(timeline)
+            self._load_sequence_script(replace_editor=True)
+            # Nạp lại các track phụ đề độc lập (C2, C3...) từ caption_source nếu có
+            for ct in timeline.caption_tracks():
+                if ct.caption_source and os.path.isfile(ct.caption_source):
+                    parsed = self._parse_caption_file(ct.caption_source)
+                    if parsed:
+                        ct.subtitle_blocks = parsed
+            self._last_focused_caption_track = timeline.caption_main
+            if timeline.active_caption_track is not timeline.caption_main:
+                self._on_caption_track_focused(timeline.active_caption_track)
+            self._reset_timeline_history()
+
+            keep_paths = set(self.queue_manager.paths()) | {c.get("path", "") for c in timeline.all_clips() if c.get("path")}
+            media_io.prune_caches(keep_paths)
+        finally:
+            self._loading_project = False
+            self.setUpdatesEnabled(True)
+        self.project_path = path
+        project_service.remember_recent(path)
+        self._update_window_title()
+        self._sync_primary_action_state()
+        missing = [p for p in self.queue_manager.paths() if not os.path.exists(p)]
+        if missing:
+            event_bus.notify.emit("warning", f"{len(missing)} media không còn ở vị trí cũ (Offline). Chỉnh sửa > Quản lý clip > Liên kết lại.", 4500)
+        self.show_workspace()
+        self._show_page(0)
+
+    def _save_project(self, save_as: bool = False) -> bool:
+        """
+        save_as: hỏi tên bằng thẻ rồi lưu vào thư mục dự án mới (bất đồng bộ). Dự án chưa đặt tên cần lưu ngay
+        (thoát, chuyển dự án) thì tự đặt tên 'Dự án chưa đặt tên N', không hỏi.
+        """
+        from src.services import project_service
+        if save_as:
+            def chosen(name: str):
+                path = self._create_project_file(name)
+                if path:
+                    self.project_path = path
+                    self._write_project()
+            self._ask_project_name("Lưu dự án thành", chosen, ok_text="Lưu")
+            return True
+        if not self.project_path:
+            path = self._create_project_file(project_service.suggest_project_name("Dự án chưa đặt tên"))
+            if not path:
+                return False
+            self.project_path = path
+        return self._write_project()
+
+    def _save_all(self):
+        """
+        Ctrl+S: lưu dự án kèm phụ đề đang sửa. Phụ đề không nằm trong file dự án (nguồn là SRT cạnh từng media,
+        xem project_service) nên chỉ ghi dự án thì Ctrl+S "lưu" mà mất chỉnh sửa phụ đề.
+        """
+        panel, vm = self.script_editor_panel, self.script_editor_panel.vm
+        saved_captions = False
+        if vm.blocks and vm.is_dirty:
+            vm.update_blocks_cache(panel.virtual_list.get_blocks())
+            mode, text = panel.editor_stack.currentIndex(), panel.doc_editor.toPlainText()
+            if self._editor_follows_timeline():
+                ok, info = vm.save_multi_clip_session(mode, text)  # Tách phụ đề về đúng SRT của từng clip
+            elif vm.current_file_path:
+                ok, info = vm.save_to_disk(vm.current_file_path, mode, text)
+            else:
+                # Kịch bản rời, chưa có tệp và không thuộc clip nào: phải để người dùng chọn nơi lưu
+                ok, info = False, None
+                panel._open_export_dialog()
+            saved_captions = ok
+            if not ok and info is not None:
+                event_bus.notify.emit("error", f"Không lưu được phụ đề: {info}", 3500)
+        if not self.project_path:
+            if self.queue_manager.is_empty():
+                if saved_captions:
+                    event_bus.notify.emit("success", "Đã lưu phụ đề.", 2000)
+                return
+            self._save_project(save_as=True)  # Dự án chưa có tên: hỏi tên như Premiere
+            return
+        if self._write_project():
+            event_bus.notify.emit("success", "Đã lưu dự án và phụ đề." if saved_captions else "Đã lưu dự án.", 2000)
+
+    def _write_project(self) -> bool:
+        from src.services import project_service
+        ok = project_service.save_project(
+            self.project_path, self.queue_panel.tree_widget._export_tree_state(), self.queue_manager.get_overrides(),
+            self.media_studio.timeline_sequence)
+        if ok:
+            project_service.remember_recent(self.project_path)
+            self._update_window_title()
+        else:
+            event_bus.notify.emit("error", "Không lưu được dự án.", 3500)
+        return ok
+
+    def _schedule_autosave(self, *_args):
+        # Như Premiere: dự án đã có file thì tự lưu sau mỗi thay đổi (gom các thay đổi liên tiếp, lưu 1 lần)
+        if self.project_path and not getattr(self, "_loading_project", False):
+            self._autosave_timer.start()
+
+    def _forget_recent_project(self, path: str):
+        from src.services import project_service
+        project_service.forget_recent(path)
+        self.welcome_dashboard.set_recent_projects(project_service.recent_projects())
+
+    def show_workspace(self):
+        self.stack.setCurrentIndex(1)
+        self.menuBar().hide()
+        self._sync_splitter_sizes()
+
+    def _sync_splitter_sizes(self):
+        total_w = self.main_h_splitter.width() or self.width() or 1440
+        side_w = self._last_side_width if self.side_panel.isVisible() else 0
+        self.main_h_splitter.setSizes([side_w, max(400, total_w - side_w)])
+
+    def _handle_nav_toggle(self, page_index: int):
+        """Bấm lại mục đang mở thì thu panel; bấm mục khác thì đổi nội dung panel."""
+        if page_index in SidebarNav.DISABLED_PAGES:
+            return
+        if self._settings_open:
+            self._settings_return_home = False
+            self._cancel_settings()
+            self._show_page(page_index)
+            return
+        self._show_page(None if page_index == self._active_page else page_index)
+
+    def _show_page(self, page_index: int | None):
+        """Điểm duy nhất đổi trang panel bên (0 Media, 1 Kịch bản, 2 Âm thanh, 3 Dựng phim, None = thu gọn)."""
+        if page_index in SidebarNav.DISABLED_PAGES:
+            return
+        if self._settings_open:
+            self._settings_return_home = False
+            self._cancel_settings()
+        # Chỉ ghi nhớ khi panel đang hiện thật: lúc khởi động (cửa sổ chưa show) width chỉ là mức tối thiểu
+        if self.side_panel.isVisible():
+            self._last_side_width = max(320, self.side_panel.width())
+        if page_index is None:
+            self.side_panel.hide()
+        else:
+            self.side_stack.setCurrentIndex(page_index)
+            self.side_panel.show()
+        self._active_page = page_index
+        for idx in range(len(SidebarNav.PAGES)):
+            self.sidebar_nav.set_button_checked(idx, idx == page_index)
+
+        if page_index == 1:
+            # Media đang xem đã có phụ đề từ lần trích xuất trước thì mở luôn, thay vì để trình biên tập trống
+            selected = self.media_studio.timeline_media_paths()
+            if selected and not self.script_editor_panel.vm.blocks and self._load_sidecar_script_if_any(selected):
+                self._set_editor_sources(selected)
+            self.script_editor_panel.virtual_list.setFocus()
+        elif page_index == 3:
+            # Tự động đồng bộ kịch bản thời gian thực từ Script Editor sang AutoEdit Studio
+            self._sync_script_to_autoedit()
+
+        self._sync_splitter_sizes()
+        self._sync_primary_action_state()
+
+    def _wrap_page(self, content: QWidget, footer: PanelFooter | None = None, trailing: QWidget | None = None,
+                   toolbar: QWidget | None = None) -> QWidget:
+        """Ghép đầu panel + nội dung (+ chân panel nếu panel không tự chứa) thành 1 trang của side_stack.
+
+        Trang phải thêm đúng thứ tự SidebarNav.PAGES: tên trên đầu panel lấy theo vị trí trang.
+        """
+        page = QWidget(self.side_stack)
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        header = PanelHeader(SidebarNav.PAGES[self.side_stack.count()][1], page)
+        if trailing is not None:
+            header.add_trailing(trailing)
+        if toolbar is not None:
+            header.set_toolbar(toolbar)
+        lay.addWidget(header)
+        page.header = header
+        content.setParent(page)
+        lay.addWidget(content, 1)
+        if footer is not None:
+            footer.setParent(page)
+            lay.addWidget(footer)
+        self.side_stack.addWidget(page)
+        return page
+
+    def _focus_script_editor(self):
+        self._show_page(1)
+
+    def _switch_category(self, cat_index: int):
+        self._show_page(cat_index)
+
+    def _get_effective_tab_index(self) -> int:
+        page = self._active_page
+        if page in (2, 3):
+            return page
+        if page == 1 and self.script_editor_panel.vm.has_content():
+            return 1
+        return 0
+
+    def _action_open_config_from_dashboard(self):
+        self.show_workspace()
+        self._toggle_config_overlay()
+
+    def _on_language_region_requested(self, in_ms: int, out_ms: int, lang):
+        """
+        Vùng In/Out trên timeline -> vùng theo giờ riêng của từng clip A1 nằm trong đó (trừ vị trí, nhân tốc độ),
+        lưu vào media trong Media Pool: clip dời chỗ / đổi tốc độ sau này vùng vẫn đúng đoạn lời.
+        """
+        from src.services import timeline_mapping
+        seq = self.media_studio.timeline_sequence
+        tree = self.queue_panel.tree_widget
+        touched = 0
+        for c in seq.audio_main.clips:
+            g1, g2 = max(in_ms, c["start_ms"]), min(out_ms, c["end_ms"])
+            if g2 <= g1:
+                continue
+            # Giờ media phải cộng in_ms (clip đã trim mép đầu): trước đây thiếu, trong khi lúc đọc lại
+            # (timeline_mapping.language_region_jobs) có trừ in_ms -> vùng lệch đúng bằng đoạn đã trim
+            tree.set_language_region(c["path"], timeline_mapping.timeline_to_media_ms(c, g1),
+                                     timeline_mapping.timeline_to_media_ms(c, g2), lang)
+            touched += 1
+        canvas = self.media_studio.audio_station.timeline_canvas
+        canvas.update()
+        if not touched:
+            event_bus.notify.emit("warning", "Vùng In/Out không chạm clip nào trên A1 (track lời thoại).", 3000)
+        elif lang:
+            label = "Tự động từng đoạn" if lang == "multi" else lang.upper()
+            event_bus.notify.emit("success", f"Đã đánh dấu {label} cho vùng In/Out ({touched} clip). Trích xuất / Tạo lại phụ đề để áp dụng.", 3500)
+        else:
+            event_bus.notify.emit("info", f"Đã xoá vùng ngôn ngữ ({touched} clip).", 2500)
+
+    def _timeline_has_focus(self) -> bool:
+        """Người dùng đang thao tác timeline (bấm vào canvas/đầu track đặt focus ở đó)."""
+        w = QApplication.focusWidget()
+        station = self.media_studio.audio_station
+        return w is not None and (w is station or station.isAncestorOf(w))
+
+    def _is_ai_busy(self) -> bool:
+        return self.task_manager.is_running or self.script_editor_panel.vm.is_rechunking
+
+    def _on_rechunk_timeline_unlock(self, *_args):
+        if not self.task_manager.is_running:
+            self.media_studio.set_timeline_edit_locked(False)
+        QTimer.singleShot(0, self.timeline_history.commit)
+
+    def _record_history_domain(self, domain: str):
+        if getattr(self, "_replaying_history", False) or getattr(self, "_loading_project", False):
+            return
+        self._undo_order.append(domain)
+        self._redo_order.clear()
+
+    def _on_timeline_history_committed(self, blocks_changed: bool):
+        if getattr(self, "_replaying_history", False) or getattr(self, "_loading_project", False):
+            return
+        # Thao tác trên timeline có thể đồng thời lưu snapshot bên kịch bản; gom thành 1 bước timeline
+        if blocks_changed and self._undo_order and self._undo_order[-1] == "script":
+            self._undo_order.pop()
+        self._undo_order.append("timeline")
+        self._redo_order.clear()
+
+    def _on_timeline_history_restored(self):
+        """Đồng bộ lại nguồn kịch bản, danh sách clip timeline và UI sau khi Undo/Redo timeline."""
+        self.script_editor_panel.active_audio_files = list(self.script_editor_panel.vm.active_audio_files)
+        self._current_selected_paths = self.media_studio.timeline_media_paths()
+        self.script_editor_panel._update_timeline_blocks()
+        self._sync_primary_action_state()
+
+    def _reset_timeline_history(self):
+        """Xóa stack Undo/Redo của timeline khi thay toàn bộ timeline, giữ lại lịch sử Media Pool / Kịch bản."""
+        self.timeline_history.reset()
+        self._undo_order = deque((d for d in self._undo_order if d != "timeline"), maxlen=100)
+        self._redo_order = deque((d for d in self._redo_order if d != "timeline"), maxlen=100)
+        self._current_selected_paths = self.media_studio.timeline_media_paths()
+
+    @staticmethod
+    def _try_text_widget_undo(redo: bool = False) -> bool:
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QLineEdit) and not fw.isReadOnly():
+            avail = fw.isRedoAvailable() if redo else fw.isUndoAvailable()
+            if avail:
+                fw.redo() if redo else fw.undo()
+                return True
+            return False
+        if isinstance(fw, (QPlainTextEdit, QTextEdit)) and not fw.isReadOnly():
+            doc = fw.document()
+            avail = doc.isRedoAvailable() if redo else doc.isUndoAvailable()
+            if avail:
+                fw.redo() if redo else fw.undo()
+                return True
+            return False
+        return False
+
+    def _domain_can_undo(self, domain: str) -> bool:
+        if domain == "timeline":
+            return self.timeline_history.can_undo
+        if domain == "pool":
+            return self.queue_panel.tree_widget.history.can_undo
+        if domain == "script":
+            if self.script_editor_panel.editor_stack.currentIndex() == 1:
+                return self.script_editor_panel.doc_editor.document().isUndoAvailable()
+            return self.script_editor_panel.vm.history.can_undo
+        return False
+
+    def _domain_can_redo(self, domain: str) -> bool:
+        if domain == "timeline":
+            return self.timeline_history.can_redo
+        if domain == "pool":
+            return self.queue_panel.tree_widget.history.can_redo
+        if domain == "script":
+            if self.script_editor_panel.editor_stack.currentIndex() == 1:
+                return self.script_editor_panel.doc_editor.document().isRedoAvailable()
+            return self.script_editor_panel.vm.history.can_redo
+        return False
+
+    def _can_undo_any(self) -> bool:
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QLineEdit) and not fw.isReadOnly() and fw.isUndoAvailable():
+            return True
+        if isinstance(fw, (QPlainTextEdit, QTextEdit)) and not fw.isReadOnly() and fw.document().isUndoAvailable():
+            return True
+        return any(self._domain_can_undo(d) for d in ("timeline", "pool", "script"))
+
+    def _can_redo_any(self) -> bool:
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QLineEdit) and not fw.isReadOnly() and fw.isRedoAvailable():
+            return True
+        if isinstance(fw, (QPlainTextEdit, QTextEdit)) and not fw.isReadOnly() and fw.document().isRedoAvailable():
+            return True
+        return any(self._domain_can_redo(d) for d in ("timeline", "pool", "script"))
+
+    def _pick_history_domain(self, redo: bool) -> str | None:
+        order = self._redo_order if redo else self._undo_order
+        check = self._domain_can_redo if redo else self._domain_can_undo
+        while order:
+            cand = order.pop()
+            if check(cand):
+                return cand
+        # Fallback nếu lịch sử phát sinh trước khi ghi nhận hoặc thứ tự rỗng
+        candidates = []
+        if self._timeline_has_focus():
+            candidates.append("timeline")
+        eff_idx = self._get_effective_tab_index()
+        if eff_idx == 0:
+            candidates.append("pool")
+        elif eff_idx == 1:
+            candidates.append("script")
+        for d in ("timeline", "script", "pool"):
+            if d not in candidates:
+                candidates.append(d)
+        for d in candidates:
+            if check(d):
+                return d
+        return None
+
+    def _handle_context_undo(self):
+        if self._is_ai_busy():
+            event_bus.notify.emit("warning", "Không thể hoàn tác khi tiến trình AI đang thực thi!", 2500)
+            return
+        if self._try_text_widget_undo(redo=False):
+            return
+        self._replaying_history = True
+        try:
+            domain = self._pick_history_domain(redo=False)
+            if domain == "timeline":
+                if self.timeline_history.undo():
+                    self._redo_order.append("timeline")
+                    event_bus.notify.emit("info", "Đã hoàn tác thao tác timeline.", 1200)
+                    return
+            elif domain == "pool":
+                self.queue_panel.tree_widget.undo()
+                self._redo_order.append("pool")
+                self._sync_primary_action_state()
+                return
+            elif domain == "script":
+                self.script_editor_panel._undo()
+                self._redo_order.append("script")
+                self.timeline_history.sync_base()
+                self._sync_primary_action_state()
+                return
+            event_bus.notify.emit("info", "Không còn thao tác để hoàn tác.", 1500)
+        finally:
+            self._replaying_history = False
+
+    def _handle_context_redo(self):
+        if self._is_ai_busy():
+            event_bus.notify.emit("warning", "Không thể làm lại khi tiến trình AI đang thực thi!", 2500)
+            return
+        if self._try_text_widget_undo(redo=True):
+            return
+        self._replaying_history = True
+        try:
+            domain = self._pick_history_domain(redo=True)
+            if domain == "timeline":
+                if self.timeline_history.redo():
+                    self._undo_order.append("timeline")
+                    event_bus.notify.emit("info", "Đã làm lại thao tác timeline.", 1200)
+                    return
+            elif domain == "pool":
+                self.queue_panel.tree_widget.redo()
+                self._undo_order.append("pool")
+                self._sync_primary_action_state()
+                return
+            elif domain == "script":
+                self.script_editor_panel._redo()
+                self._undo_order.append("script")
+                self.timeline_history.sync_base()
+                self._sync_primary_action_state()
+                return
+            event_bus.notify.emit("info", "Không còn thao tác để làm lại.", 1500)
+        finally:
+            self._replaying_history = False
+
+    def _on_timeline_blocks_lock_changed(self, indices: list, locked: bool):
+        vm = self.script_editor_panel.vm
+        clean = vm._clean_indices()
+        vm.save_snapshot()
+        for i in indices:
+            if 0 <= i < len(clean):
+                vm.blocks[clean[i]].locked = bool(locked)
+        vm._blocks_version += 1
+        QTimer.singleShot(0, self.timeline_history.commit)
+
+    def _on_timeline_blocks_disabled_changed(self, indices: list, disabled: bool):
+        vm = self.script_editor_panel.vm
+        clean = vm._clean_indices()
+        vm.save_snapshot()
+        for i in indices:
+            if 0 <= i < len(clean):
+                vm.blocks[clean[i]].disabled = bool(disabled)
+        vm._blocks_version += 1
+        self.media_studio.set_subtitle_blocks(vm.blocks)
+        QTimer.singleShot(0, self.timeline_history.commit)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if getattr(self.toast_manager, "_active_toasts", None):
+            self.toast_manager.reposition_toasts()
+
+    def dragEnterEvent(self, event):
+        if self.task_manager.is_running:
+            event.ignore()
+            return
+        # Kéo từ trong app (clip Media Pool) chỉ thả vào timeline; thả trượt ra cửa sổ không được nạp lại Media Pool.
+        # Trang chủ chỉ để chọn dự án: thả media ở đó không làm gì (media phải vào một dự án)
+        if event.mimeData().hasUrls() and event.source() is None and self.stack.currentIndex() != 0:
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if self.task_manager.is_running:
+            event.ignore()
+            return
+        if event.mimeData().hasUrls():
+            paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+            self.show_workspace()
+            self.queue_panel.import_paths(paths)
+            event.acceptProposedAction()
+        else:
+            super().dropEvent(event)
+
+    def _on_external_files_to_pool(self, paths: list):
+        """Tự động đăng ký file kéo từ ngoài vào Timeline vào kho tài nguyên Media Pool (Premiere Pro style)."""
+        if not paths or self.task_manager.is_running:
+            return
+        self.queue_panel.import_paths(paths)
+
+    def _on_preview_files_dropped(self, paths: list):
+        """Thả Media hoặc Phụ đề trực tiếp vào Video Preview (Premiere Pro Program Monitor)."""
+        if not paths or self.task_manager.is_running:
+            return
+        from src.core.sequence import media_key
+        self.show_workspace()
+        media_paths, caption_paths = self.queue_panel.import_paths(paths)
+        if media_paths:
+            seq = self.media_studio.timeline_sequence
+            if not seq.all_clips():
+                self._set_timeline_media(media_paths)
+            else:
+                new_media = [p for p in media_paths if not seq.contains_media(p)]
+                if new_media:
+                    at_ms = int(getattr(self.media_studio.audio_station.timeline_canvas, "current_pos_ms", 0) or 0)
+                    # Nếu tại playhead không đủ chỗ thì nối vào cuối timeline
+                    before = len(seq.all_clips())
+                    self.media_studio.audio_station._on_media_dropped(new_media, at_ms, None, import_to_pool=False)
+                    if len(seq.all_clips()) == before:
+                        self.media_studio.audio_station._on_media_dropped(new_media, seq.end_ms(), None, import_to_pool=False)
+                first_clip = next(
+                    (c for c in seq.all_clips() if media_key(c["path"]) == media_key(media_paths[0])),
+                    None,
+                )
+                if first_clip is not None and self.media_studio.is_loaded:
+                    self.media_studio.seek(first_clip["start_ms"])
+        if caption_paths:
+            self._on_caption_dropped_to_timeline(caption_paths, None)
+
+    def _on_caption_menu_to_timeline(self, srt_path: str, force_new_track: bool, placement: str = ""):
+        canvas = self.media_studio.audio_station.timeline_canvas
+        target = None if force_new_track else canvas._active_caption_track()
+        self._load_caption_into_track(
+            srt_path,
+            target_track=target,
+            force_new_track=force_new_track,
+            placement=placement or None,
+        )
+
+    def _ask_srt_drop_placement(self, caption_paths: list, is_new_track: bool, target_track) -> str | None:
+        """
+        Hộp xác nhận kiểu Premiere Pro khi kéo thả SRT vào Timeline:
+        - Kéo chung chung vào timeline -> tự xác nhận tạo Track phụ đề mới (C+).
+        - Kéo trực tiếp vào track phụ đề hiện có -> nạp vào track đó.
+        - Cho phép chọn đặt Từ đầu Timeline (00:00) hoặc Từ vị trí Playhead chỉ với 1 cú nhấp.
+        """
+        from src.core.system_settings import SystemSettingsManager
+        cfg_mode = getattr(SystemSettingsManager().settings, "srt_drop_placement", "ask")
+        if cfg_mode in ("from_start", "from_playhead"):
+            return cfg_mode
+        override_mode = getattr(self, "_test_srt_drop_placement", None)
+        if override_mode in ("from_start", "from_playhead"):
+            return override_mode
+        if QApplication.platformName() == "offscreen":
+            return "from_start"
+
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame
+        from src.ui.theme_manager import theme
+
+        canvas = self.media_studio.audio_station.timeline_canvas
+        pos_ms = max(0, int(round(getattr(canvas, "current_pos_ms", 0) or 0)))
+        pos_sec = pos_ms / 1000.0
+        pos_lbl = f"{int(pos_sec // 60):02d}:{pos_sec % 60:05.2f}"
+
+        names = ", ".join(os.path.basename(p) for p in caption_paths[:2])
+        if len(caption_paths) > 2:
+            names += f" (+{len(caption_paths) - 2} tệp)"
+        track_desc = (
+            "Tự động tạo Track phụ đề mới (C+)"
+            if is_new_track
+            else f"Track hiện có: {getattr(target_track, 'name', 'C1')}"
+        )
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Đưa phụ đề (SRT) vào Timeline")
+        dlg.setModal(True)
+        dlg.setFixedWidth(440)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(20, 18, 20, 16)
+        lay.setSpacing(12)
+
+        title_lbl = QLabel(f"Nạp phụ đề: {names}", dlg)
+        title_lbl.setObjectName("h2")
+        title_lbl.setWordWrap(True)
+        lay.addWidget(title_lbl)
+
+        badge = QFrame(dlg)
+        badge.setObjectName("settingsCard")
+        b_lay = QVBoxLayout(badge)
+        b_lay.setContentsMargins(12, 8, 12, 8)
+        b_lay.setSpacing(3)
+        lbl_tr = QLabel(f"Track đích: {track_desc}", badge)
+        lbl_tr.setObjectName("body")
+        lbl_tr.setStyleSheet("font-weight: 600;")
+        lbl_hint = QLabel("Chọn mốc bắt đầu đặt phụ đề trên Timeline (có thể đặt mặc định trong Cài đặt):", badge)
+        lbl_hint.setObjectName("muted")
+        lbl_hint.setWordWrap(True)
+        b_lay.addWidget(lbl_tr)
+        b_lay.addWidget(lbl_hint)
+        lay.addWidget(badge)
+
+        chosen = {"placement": None}
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 4, 0, 0)
+        btn_row.setSpacing(8)
+
+        btn_cancel = QPushButton("Huỷ", dlg)
+        btn_cancel.setCursor(Qt.PointingHandCursor)
+        btn_cancel.setFixedHeight(32)
+        btn_cancel.clicked.connect(dlg.reject)
+
+        btn_playhead = QPushButton(f"Từ Playhead ({pos_lbl})", dlg)
+        btn_playhead.setCursor(Qt.PointingHandCursor)
+        btn_playhead.setFixedHeight(32)
+        btn_playhead.clicked.connect(lambda: (chosen.__setitem__("placement", "from_playhead"), dlg.accept()))
+
+        btn_start = QPushButton("Từ đầu (00:00)", dlg)
+        btn_start.setObjectName("primaryButton")
+        btn_start.setCursor(Qt.PointingHandCursor)
+        btn_start.setFixedHeight(32)
+        btn_start.setDefault(True)
+        btn_start.clicked.connect(lambda: (chosen.__setitem__("placement", "from_start"), dlg.accept()))
+
+        btn_row.addWidget(btn_cancel)
+        btn_row.addStretch(1)
+        btn_row.addWidget(btn_playhead)
+        btn_row.addWidget(btn_start)
+        lay.addLayout(btn_row)
+
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        return chosen["placement"]
+
+    def _on_caption_dropped_to_timeline(self, caption_paths: list, target_track, placement: str | None = None):
+        if not caption_paths:
+            return
+        # Như Premiere Pro: nếu không thả cụ thể vào một track phụ đề hiện có (thả vào vùng chung, V/A, thước đo...),
+        # tự động xác nhận tạo Track phụ đề mới (New Track) và đặt từ đầu (00:00) hoặc từ Playhead.
+        is_explicit_cap_track = (target_track is not None and getattr(target_track, "kind", None) == "caption")
+        if is_explicit_cap_track:
+            if getattr(target_track, "locked", False):
+                event_bus.notify.emit("warning", f"Track {target_track.name} đang bị khoá — mở khoá trước khi thả phụ đề.", 2200)
+                return
+            if getattr(target_track, "hidden", False):
+                event_bus.notify.emit("warning", f"Track {target_track.name} đang bị ẩn (Disable) — bật lại trước khi thả phụ đề.", 2200)
+                return
+
+        chosen_placement = placement
+        if chosen_placement not in ("from_start", "from_playhead"):
+            chosen_placement = self._ask_srt_drop_placement(
+                caption_paths,
+                is_new_track=(not is_explicit_cap_track),
+                target_track=target_track if is_explicit_cap_track else None,
+            )
+            if chosen_placement is None:
+                return
+
+        for idx, cp in enumerate(caption_paths):
+            force_new = (not is_explicit_cap_track) or (idx > 0)
+            eff_target = target_track if (is_explicit_cap_track and idx == 0) else None
+            self._load_caption_into_track(
+                cp,
+                target_track=eff_target,
+                force_new_track=force_new,
+                placement=chosen_placement,
+            )
+
+    @staticmethod
+    def _parse_caption_file(srt_path: str) -> list:
+        """Đọc file phụ đề .srt hoặc .vtt và chuyển sang list[SubtitleBlock] hợp lệ."""
+        from src.core.types import SubtitleBlock
+        from src.processors.subtitle_formatter import SubtitleFormatter
+        try:
+            with open(srt_path, "r", encoding="utf-8-sig", errors="replace") as f:
+                raw_text = f.read()
+        except OSError:
+            return []
+        parsed_dicts = SubtitleFormatter.parse_srt(raw_text)
+        blocks = []
+        for item in parsed_dicts:
+            if not isinstance(item, dict):
+                continue
+            s_str = (item.get("start") or "").strip()
+            e_str = (item.get("end") or "").strip()
+            txt = (item.get("text") or "").strip()
+            if s_str and e_str:
+                blocks.append(SubtitleBlock(start=s_str, end=e_str, text=txt))
+        return blocks
+
+    def _load_caption_into_track(
+        self,
+        srt_path: str,
+        target_track=None,
+        force_new_track: bool = False,
+        placement: str | None = None,
+    ):
+        """
+        Nạp một file phụ đề (.srt/.vtt) lên track phụ đề trên timeline và focus track đó vào tab Biên tập kịch bản.
+        - force_new_track=True hoặc kéo thả ngoài track phụ đề cụ thể: tự động tạo Track phụ đề mới.
+        - placement: "from_start" (mốc gốc 00:00) | "from_playhead" (dời mốc bắt đầu theo Playhead hiện tại).
+        """
+        if not srt_path or not os.path.isfile(srt_path):
+            return
+        from src.core.sequence import media_key
+        from src.core.types import SubtitleBlock, shift_words
+        blocks = self._parse_caption_file(srt_path)
+        if not blocks:
+            event_bus.notify.emit("warning", f"Tệp '{os.path.basename(srt_path)}' không có khối phụ đề hợp lệ.", 2500)
+            return
+
+        canvas = self.media_studio.audio_station.timeline_canvas
+        seq = self.media_studio.timeline_sequence
+        cur_active = canvas._active_caption_track()
+        # Lưu lại các khối hiện tại của track đang focus trước khi chuyển/tạo track mới
+        cur_active.subtitle_blocks = list(self.script_editor_panel.vm.blocks)
+
+        if target_track is not None and getattr(target_track, "kind", None) == "caption":
+            if getattr(target_track, "locked", False):
+                event_bus.notify.emit("warning", f"Track {target_track.name} đang bị khoá — mở khoá trước khi nạp phụ đề.", 2200)
+                return
+            if getattr(target_track, "hidden", False):
+                event_bus.notify.emit("warning", f"Track {target_track.name} đang bị ẩn (Disable) — bật lại trước khi nạp phụ đề.", 2200)
+                return
+
+        if force_new_track:
+            track = canvas.add_track("caption")
+        elif target_track is not None and getattr(target_track, "kind", None) == "caption":
+            track = target_track
+        else:
+            # Không chỉ định track phụ đề cụ thể -> tự tạo track phụ đề mới như Premiere Pro
+            track = canvas.add_track("caption")
+
+        eff_placement = placement if placement in ("from_start", "from_playhead") else "from_start"
+        playhead_ms = max(0, int(round(getattr(canvas, "current_pos_ms", 0) or 0)))
+        if eff_placement == "from_playhead" and playhead_ms > 0:
+            shifted = []
+            for b in blocks:
+                if getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False):
+                    shifted.append(b)
+                    continue
+                ns = max(0, int(b.start_ms) + playhead_ms)
+                ne = max(ns + 80, int(b.end_ms) + playhead_ms)
+                shifted.append(SubtitleBlock(
+                    start=SubtitleBlock.ms_to_srt_time(ns),
+                    end=SubtitleBlock.ms_to_srt_time(ne),
+                    text=b.text,
+                    is_metadata=b.is_metadata,
+                    words=shift_words(b.words, playhead_ms / 1000.0, 1.0) if getattr(b, "words", None) else None,
+                    source=getattr(b, "source", ""),
+                    locked=bool(getattr(b, "locked", False)),
+                    disabled=bool(getattr(b, "disabled", False)),
+                ))
+            blocks = shifted
+
+        track.caption_source = srt_path
+        track.subtitle_blocks = list(blocks)
+        # Bảo đảm timeline có đủ thời lượng để hiển thị phụ đề ngay cả khi chưa nạp video/audio
+        max_end = max((int(b.end_ms) for b in blocks if not getattr(b, "is_metadata", False)), default=0)
+        needed_dur = max(60000, max_end + 1000) if not seq.all_clips() else max(canvas.duration_ms, max_end + 1000)
+        if needed_dur > canvas.duration_ms:
+            canvas.set_duration(needed_dur, keep_view=False)
+        seq.set_active_caption_track(track)
+        self._on_caption_track_focused(track)
+        canvas.refresh_layout()
+        canvas.track_state_changed.emit()
+        canvas.update()
+        place_tag = f"từ Playhead ({playhead_ms / 1000.0:.1f}s)" if (eff_placement == "from_playhead" and playhead_ms > 0) else "từ đầu (00:00)"
+        event_bus.notify.emit(
+            "success",
+            f"Đã nạp '{os.path.basename(srt_path)}' vào track {track.name} ({len(blocks)} câu, {place_tag}).",
+            2500,
+        )
+
+    def _on_caption_track_focused(self, track):
+        """Đồng bộ Tab Biên tập kịch bản theo track phụ đề đang được focus (C1/C2...)."""
+        if track is None or getattr(track, "kind", None) != "caption":
+            return
+        vm = self.script_editor_panel.vm
+        prev = getattr(self, "_last_focused_caption_track", None)
+        if prev is not None and prev is not track and prev in self.media_studio.timeline_sequence.tracks:
+            prev.subtitle_blocks = list(vm.blocks)
+        self._last_focused_caption_track = track
+
+        blocks = list(getattr(track, "subtitle_blocks", []) or [])
+        cap_src = getattr(track, "caption_source", "") or ""
+        if cap_src:
+            title = f"{track.name} · {os.path.basename(cap_src)}"
+            self.script_editor_panel.load_blocks_direct(blocks, title, save_path=cap_src)
+            self._set_editor_sources([])
+        else:
+            title = f"{track.name} · Phụ đề Timeline"
+            self.script_editor_panel.load_blocks_direct(blocks, title, save_path=None)
+            self._set_editor_sources(self.media_studio.timeline_sequence.dialogue_paths())
+        self.media_studio.set_subtitle_blocks(vm.blocks)
+
+    def _preview_all_available_files(self):
+        """
+        Lần nạp media đầu tiên khi timeline đang trống: đưa toàn bộ clip lên timeline duy nhất.
+        Sau đó Media Pool là kho tài nguyên: thêm clip vào timeline bằng kéo thả hoặc chuột phải.
+        """
+        if self.media_studio.timeline_sequence.all_clips():
+            return
+        ordered = self.queue_panel.get_ordered_audio_paths()
+        clean_paths = [AssetService.clean_unicode_path(it["path"] if isinstance(it, dict) else str(it)) for it in ordered]
+        clean_paths = [p for p in clean_paths if os.path.exists(p)]
+        if clean_paths:
+            self._set_timeline_media(clean_paths)
+
+    def _preview_first_available_file(self):
+        self._preview_all_available_files()
+
+    def _on_queue_file_selected(self, file_path: str):
+        """Bấm clip trong Media Pool: có trên sequence đang mở thì tua tới đó; không thì không động tới timeline."""
+        clean_p = AssetService.clean_unicode_path(file_path)
+        from src.core.sequence import media_key
+        clip = next((c for c in self.media_studio.timeline_sequence.all_clips()
+                     if media_key(c["path"]) == media_key(clean_p)), None)
+        if clip is not None and self.media_studio.is_loaded:
+            self.media_studio.seek(clip["start_ms"])
+            event_bus.notify.emit("info", f"Đã nhảy đến: {os.path.basename(clean_p)}", 1200)
+
+    def _editor_follows_timeline(self) -> bool:
+        """Kịch bản đang mở có thuộc các clip trên timeline không (chỉ khi đó mới dời/chèn/lưu phụ đề theo timeline)."""
+        from src.core.sequence import media_key
+        vm = self.script_editor_panel.vm
+        timeline = {media_key(p) for p in self.media_studio.timeline_media_paths()}
+        return bool(vm.blocks) and bool(vm.active_audio_files) and all(media_key(p) in timeline for p in vm.active_audio_files)
+
+    def _set_editor_sources(self, paths: list[str]):
+        # Lưu kịch bản tách phụ đề về từng file theo danh sách này: thiếu clip nào thì câu thoại của nó bị gán nhầm clip khác
+        self.script_editor_panel.active_audio_files = list(paths)
+        self.script_editor_panel.vm.active_audio_files = list(paths)
+
+    def _on_timeline_clips_moved(self, moved: list, delta_ms: int, block_indices: list, dialogue_change: str):
+        """
+        Kéo clip/nhóm trên timeline. Câu của clip ĐÃ LIÊN KẾT dời theo; câu đang chọn trên C1 dời cùng nhóm;
+        clip huỷ liên kết thì câu đứng yên (lưu SRT sẽ ghi độ lệch thực tế so với clip).
+        """
+        from src.core.sequence import media_key
+        vm = self.script_editor_panel.vm
+        seq = self.media_studio.timeline_sequence
+        self._current_selected_paths = self.media_studio.timeline_media_paths()
+
+        if dialogue_change and len(moved) == 1:
+            clip, old_start = moved[0]
+            key = media_key(clip["path"])
+            if dialogue_change == "entered":
+                self._on_timeline_clips_added([clip])
+                return
+            if not (vm.has_content() and any(media_key(p) == key for p in vm.active_audio_files)):
+                return
+            # Rời A1 (track lời thoại): câu của clip ra khỏi kịch bản, file phụ đề trên đĩa giữ bản đã lưu
+            removed = vm.remove_clip_blocks(old_start, old_start + clip["end_ms"] - clip["start_ms"], clip["path"])
+            self._set_editor_sources([p for p in vm.active_audio_files if media_key(p) != key])
+            event_bus.notify.emit("info", f"'{clip['name']}' rời A1: gỡ {removed} câu thoại khỏi kịch bản (file phụ đề trên đĩa giữ bản đã lưu).", 3500)
+            return
+        if not moved:
+            # Chỉ kéo câu trên C1 (không có clip): dời thẳng câu của kịch bản đang mở, không cần kịch bản thuộc timeline
+            n = vm.shift_clip_blocks([], delta_ms, block_indices)
+            if n:
+                event_bus.notify.emit("info", f"Đã dời {n} câu thoại.", 1500)
+            return
+        if not self._editor_follows_timeline():
+            return
+        self._set_editor_sources(self._current_selected_paths)
+        owners = [(old_start, old_start + c["end_ms"] - c["start_ms"], c["path"]) for c, old_start in moved
+                  if c.get("captions_linked", True) and seq.track_of(c, "audio") is seq.audio_main]
+        n = vm.shift_clip_blocks(owners, delta_ms, block_indices)
+        if n:
+            event_bus.notify.emit("info", f"Đã dời {n} câu thoại theo timeline.", 1500)
+
+    def _on_timeline_caption_action(self, action: str, target_indices, scope_info: str):
+        """Điều phối thao tác phụ đề từ menu chuột phải trên timeline tới ScriptEditorPanel."""
+        if self._is_ai_busy():
+            event_bus.notify.emit("warning", "Đang xử lý AI — vui lòng chờ hoàn tất trước khi chỉnh sửa phụ đề.", 2500)
+            return
+        panel = self.script_editor_panel
+        if action == "cut_playhead":
+            panel._action_cut_at_playhead()
+        elif action == "merge":
+            panel._action_merge_blocks(target_indices)
+        elif action == "snap":
+            panel._action_snap_captions(target_indices, scope_info)
+        elif action == "rechunk":
+            canvas = self.media_studio.audio_station.timeline_canvas
+            scopes = canvas.build_caption_scopes(canvas.selected_audio_main_clips())
+            scope_map = {}
+            if scopes["selected"]:
+                scope_map["selected"] = (set(scopes["selected"]), scopes["selected_label"])
+            if scopes["in_out"]:
+                io_lbl = f"Vùng In/Out ({scopes['in_out_span']}, {len(scopes['in_out'])} câu)"
+                scope_map["in_out"] = (set(scopes["in_out"]), io_lbl)
+            scope_map["all"] = (None, f"Toàn bộ kịch bản ({scopes['all_count']} câu)")
+            default_scope = scope_info if scope_info in scope_map else next(iter(scope_map))
+            self._show_page(1)
+            panel._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
+            return
+        elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
+            mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
+            panel._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)
+        elif action == "clean_fillers":
+            panel._action_clean_filler_words(target_indices=target_indices, scope_label=scope_info)
+        QTimer.singleShot(0, self.timeline_history.commit)
+
+    def _on_timeline_selection_deleted(self, removed: list, block_indices: list):
+        """Xoá vùng chọn trên timeline: câu C1 đang chọn + câu của clip A1 đã liên kết bị gỡ (như Premiere)."""
+        from src.core.sequence import media_key
+        vm = self.script_editor_panel.vm
+        clips = [c for c, _ in removed]
+        self._current_selected_paths = self.media_studio.timeline_media_paths()
+        on_timeline = {media_key(p) for p in self._current_selected_paths}
+        # Kịch bản thuộc timeline TRƯỚC khi gỡ: mọi nguồn của nó nằm trên timeline hoặc là clip vừa gỡ. Kịch bản rời
+        # (mở từ tệp khác) thì không được xoá câu theo vị trí clip
+        follows = vm.has_content() and bool(vm.active_audio_files) and all(
+            media_key(p) in on_timeline or any(media_key(p) == media_key(c["path"]) for c in clips)
+            for p in vm.active_audio_files)
+        # Clip đã gỡ không còn track nào: xét liên kết theo cờ trên clip (A1 là track duy nhất có phụ đề)
+        owners = [(c["start_ms"], c["end_ms"], c["path"]) for c, on_a1 in removed
+                  if on_a1 and c.get("captions_linked", True)] if follows else []
+        n_blocks = vm.delete_timeline_items(owners, block_indices)
+        if clips and follows:
+            # Lưu kịch bản tách phụ đề theo danh sách nguồn: clip đã gỡ phải ra khỏi danh sách
+            self._set_editor_sources([p for p in vm.active_audio_files if media_key(p) in on_timeline])
+            if not vm.blocks and not self._current_selected_paths:
+                vm._set_dirty(False)
+        parts = ([f"{len(clips)} clip"] if clips else []) + ([f"{n_blocks} câu thoại"] if n_blocks else [])
+        if parts:
+            event_bus.notify.emit("info", f"Đã xoá {', '.join(parts)} khỏi timeline (Ctrl+Z để hoàn tác).", 2000)
+
+    def _on_timeline_link_requested(self, clips: list, block_indices: list, link: bool):
+        """
+        Liên kết như Premiere: clip liên kết thì dời/đổi tốc độ kéo phụ đề theo. Câu đang chọn được gán làm câu
+        của clip (clip có khoảng thời gian chứa câu, không thì clip gần nhất) để lưu về đúng file phụ đề.
+        """
+        if not clips:
+            return
+        for c in clips:
+            c["captions_linked"] = link
+        assigned = 0
+        if link and block_indices:
+            if not self._editor_follows_timeline():
+                event_bus.notify.emit("warning", "Kịch bản đang mở không thuộc timeline này: chỉ liên kết clip, không gán câu.", 3500)
+            else:
+                self._set_editor_sources(self.media_studio.timeline_media_paths())
+                vm = self.script_editor_panel.vm
+                clean = [b for b in vm.blocks if not b.is_metadata and not getattr(b, "is_header_metadata", False)]
+                groups: dict[int, list] = {}
+                for i in block_indices:
+                    if not 0 <= i < len(clean):
+                        continue
+                    mid = (clean[i].start_ms + clean[i].end_ms) // 2
+
+                    def distance(k: int) -> int:
+                        c = clips[k]
+                        return 0 if c["start_ms"] <= mid < c["end_ms"] else min(abs(mid - c["start_ms"]), abs(mid - c["end_ms"]))
+                    groups.setdefault(min(range(len(clips)), key=distance), []).append(i)
+                for k, idx in groups.items():
+                    assigned += vm.assign_block_sources(idx, clips[k]["path"])
+        self.media_studio.audio_station.timeline_canvas.refresh_layout()  # Nhãn [tách PĐ] trên khối clip
+        names = ", ".join(c["name"] for c in clips)
+        if link:
+            event_bus.notify.emit("success", f"Đã liên kết phụ đề với {names}" + (f" ({assigned} câu)" if assigned else "") + ".", 2500)
+        else:
+            event_bus.notify.emit("info", f"Đã huỷ liên kết phụ đề của {names}: dời/đổi tốc độ clip sẽ không kéo phụ đề theo.", 3000)
+
+    def _handle_ctrl_f(self):
+        # Ctrl+F theo ngữ cảnh: đang chọn clip trên timeline thì đổi tốc độ, không thì Tìm và Thay thế
+        if self.media_studio.open_clip_speed_dialog():
+            return
+        self.script_editor_panel._open_find_replace_dialog()
+
+    def _on_timeline_clip_speed_changed(self, clip: dict, old_speed: float, old_end_ms: int):
+        seq = self.media_studio.timeline_sequence
+        # Huỷ liên kết: phụ đề đứng yên, chấp nhận lệch (lưu SRT ghi theo độ lệch thực tế)
+        if (clip.get("captions_linked") is False or seq.track_of(clip, "audio") is not seq.audio_main
+                or not self._editor_follows_timeline()):
+            return
+        from src.core.sequence import clip_speed
+        n = self.script_editor_panel.vm.rescale_blocks_in_range(clip["start_ms"], old_end_ms, old_speed / clip_speed(clip),
+                                                               source=clip["path"])
+        if n:
+            event_bus.notify.emit("info", f"Đã co giãn {n} câu thoại theo tốc độ {clip_speed(clip):g}x.", 1500)
+
+    def _on_timeline_clips_added(self, clips: list):
+        """Clip thả từ Media Pool: có phụ đề sẵn (và bật auto_import_srt_with_media) thì nạp vào đúng vị trí."""
+        from src.core.system_settings import SystemSettingsManager
+        self._current_selected_paths = self.media_studio.timeline_media_paths()
+        seq = self.media_studio.timeline_sequence
+        # Chỉ clip trên A1 (lời thoại) có phụ đề; nhạc nền/B-roll ở A2+ chỉ để trộn tiếng
+        clips = [c for c in clips if seq.track_of(c, "audio") is seq.audio_main]
+        if not clips:
+            return
+        auto_srt = getattr(SystemSettingsManager().settings, "auto_import_srt_with_media", True)
+        overrides = self.queue_manager.get_overrides()
+        with_subs = [c for c in clips if AssetService.has_valid_subtitles(c["path"], overrides)[0]] if auto_srt else []
+        need_asr = [c["path"] for c in clips if c not in with_subs]
+        if with_subs:
+            self._load_timeline_captions(with_subs)
+        if need_asr:
+            event_bus.notify.emit(
+                "info",
+                f"Đã thêm {len(need_asr)} clip vào timeline. Bấm 'Bắt đầu trích xuất' hoặc chuột phải > Tạo phụ đề khi cần.",
+                3000,
+            )
+            self._sync_primary_action_state()
+
+    def _load_timeline_captions(self, clips: list, force: bool = False) -> bool:
+        overrides = self.queue_manager.get_overrides()
+        timeline_paths = self.media_studio.timeline_media_paths()
+        vm = self.script_editor_panel.vm
+        if self._editor_follows_timeline() and vm.blocks:
+            self._set_editor_sources(timeline_paths)
+            for clip in clips:
+                # clip_windows lấy vị trí clip từ timeline nên khối trả về đã ở giờ timeline
+                _p, blocks, _t, _e = AssetService.prepare_captions_for_editing([clip["path"]], overrides)
+                if blocks:
+                    vm.replace_blocks_in_range(clip["start_ms"], clip["end_ms"], blocks)
+            self.script_editor_panel._update_timeline_blocks()
+            self.timeline_history.sync_base()
+            return True
+        if not force and vm.blocks and vm.is_dirty:
+            event_bus.notify.emit("warning", "Kịch bản đang mở chưa lưu và không thuộc timeline này: chưa nạp phụ đề clip mới.", 4000)
+            return False
+        # Nạp lại phụ đề của CẢ timeline: chỉ nạp clip mới thì lúc lưu các clip khác bị ghi đè bằng phụ đề rỗng
+        paths_ord, blocks, title, _err = AssetService.prepare_captions_for_editing(timeline_paths, overrides)
+        if blocks:
+            self.script_editor_panel.load_blocks_direct(blocks, title)
+            self._set_editor_sources(paths_ord or timeline_paths)
+            self.script_editor_panel._update_timeline_blocks()
+            self.timeline_history.sync_base()
+            return True
+        return False
+
+    def _timeline_has_gaps(self) -> bool:
+        cursor = 0
+        for _p, start_ms, dur_ms, _speed in sorted(AssetService.clip_windows(self.media_studio.timeline_media_paths()), key=lambda w: w[1]):
+            if start_ms != cursor:
+                return True
+            cursor = start_ms + dur_ms
+        return False
+
+    # ---------------- Timeline (1 Project = 1 Timeline) ----------------
+    def _confirm_leave_timeline_script(self, exiting: bool = False) -> bool:
+        """Kịch bản của timeline đang mở có sửa chưa lưu: hỏi lưu trước khi rời dự án, thoát hoặc mở kịch bản khác."""
+        vm = self.script_editor_panel.vm
+        if not (vm.blocks and vm.is_dirty and self._editor_follows_timeline()):
+            return True
+        from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+        active_cap = self.media_studio.audio_station.timeline_canvas._active_caption_track()
+        n_blocks = sum(1 for b in vm.blocks if not getattr(b, "is_metadata", False))
+        detail = f"Track {active_cap.name} · {n_blocks} khối phụ đề có thay đổi chưa lưu"
+        ans = ThemedConfirmDialog.ask_save(
+            self,
+            title="Lưu phụ đề trước khi thoát?" if exiting else "Lưu phụ đề trước khi tiếp tục?",
+            message="Kịch bản của timeline đang mở có chỉnh sửa chưa lưu vào tệp phụ đề (.srt).",
+            detail=detail,
+            icon_name="file_text",
+            primary_text="Lưu phụ đề",
+            discard_text="Không lưu",
+            cancel_text="Hủy",
+        )
+        if ans == ThemedConfirmDialog.CANCEL:
+            return False
+        if ans == ThemedConfirmDialog.SAVE:
+            return self.script_editor_panel.save_timeline_script()
+        return True
+
+    def _load_sequence_script(self, replace_editor: bool):
+        """Nạp phụ đề các clip A1 của timeline hiện tại vào trình biên tập (nếu bật auto_import_srt_with_media)."""
+        from src.core.system_settings import SystemSettingsManager
+        vm = self.script_editor_panel.vm
+        auto_srt = getattr(SystemSettingsManager().settings, "auto_import_srt_with_media", True)
+        paths = self.media_studio.timeline_media_paths()
+        blocks, title, paths_ord = None, "", paths
+        if paths and auto_srt:
+            paths_ord, blocks, title, _err = AssetService.prepare_captions_for_editing(paths, self.queue_manager.get_overrides())
+        if blocks and (replace_editor or not vm.blocks):
+            self.script_editor_panel.load_blocks_direct(blocks, title)
+            self._set_editor_sources(paths_ord or paths)
+        elif replace_editor and vm.has_content():
+            vm.eject_script()
+            self._set_editor_sources([])
+        self.script_editor_panel._update_timeline_blocks()
+        self.timeline_history.sync_base()
+
+    def _set_timeline_media(self, paths: list[str]):
+        if self._is_ai_busy():
+            event_bus.notify.emit("warning", "Đang xử lý AI — không thể thay đổi timeline lúc này.", 2500)
+            return
+        self.show_workspace()
+        self.media_studio.set_timeline_clips(paths)
+        self._load_sequence_script(replace_editor=True)
+        self._reset_timeline_history()
+        self._sync_primary_action_state()
+
+    def _add_clips_to_timeline(self, paths: list[str]):
+        if self._is_ai_busy():
+            event_bus.notify.emit("warning", "Đang xử lý AI — không thể thêm clip lên timeline lúc này.", 2500)
+            return
+        self.show_workspace()
+        self.media_studio.append_to_timeline(paths)
+        self._load_sequence_script(replace_editor=not self.script_editor_panel.vm.blocks)
+        self._sync_primary_action_state()
+
+    def _insert_clips_at_playhead(self, paths: list[str]):
+        if self._is_ai_busy():
+            event_bus.notify.emit("warning", "Đang xử lý AI — không thể chèn clip lúc này.", 2500)
+            return
+        if not paths:
+            return
+        self.show_workspace()
+        seq = self.media_studio.timeline_sequence
+        if not seq.all_clips():
+            self.media_studio.set_timeline_clips(paths)
+        else:
+            pos_ms = int(getattr(self.media_studio.audio_station.timeline_canvas, "current_pos_ms", 0) or 0)
+            self.media_studio.audio_station._on_media_dropped(paths, pos_ms, None)
+            self.media_studio.timeline_changed.emit()
+        self._load_sequence_script(replace_editor=not self.script_editor_panel.vm.blocks)
+        self._sync_primary_action_state()
+
+    def _create_sequence_from_clips(self, paths: list[str]):
+        if self._is_ai_busy():
+            event_bus.notify.emit("warning", "Đang xử lý AI — không thể tạo Sequence mới lúc này.", 2500)
+            return
+        if not paths:
+            return
+        from src.core.sequence import Sequence
+        seq_name = os.path.splitext(os.path.basename(paths[0]))[0] or "Sequence mới"
+        seq = Sequence(seq_name)
+        self.show_workspace()
+        self.media_studio.replace_timeline(seq)
+        self.media_studio.set_timeline_clips(paths)
+        self._load_sequence_script(replace_editor=True)
+        self._reset_timeline_history()
+        self._sync_primary_action_state()
+        event_bus.notify.emit("success", f"Đã tạo Sequence '{seq_name}' ({len(paths)} clip).", 2500)
+
+    def _show_media_info(self, path: str):
+        from src.audio import media_io
+        resolved = media_io.resolve_media_path(path)
+        if not resolved:
+            event_bus.notify.emit("warning", f"Tệp đang Offline: {os.path.basename(path)}", 3000)
+            return
+        info = media_io.probe_media_streams(resolved)
+        size_mb = os.path.getsize(resolved) / (1024 * 1024)
+        dur_s = info.get("duration_ms", 0) / 1000.0
+        parts = [f"{os.path.basename(resolved)} ({size_mb:.1f} MB, {dur_s:.1f}s)"]
+        if info.get("video_codec"):
+            parts.append(f"Video: {info['video_codec']}")
+        if info.get("audio_codec"):
+            parts.append(f"Audio: {info['audio_codec']}")
+        event_bus.notify.emit("info", " | ".join(parts), 4500)
+
+    def _open_caption_file(self, srt: str, media: str):
+        """Bấm đúp file phụ đề: clip có trên sequence đang mở thì tới đúng chỗ; không thì mở riêng file đó."""
+        from src.core.sequence import media_key
+        self.show_workspace()
+        clip = next((c for c in self.media_studio.timeline_sequence.all_clips()
+                     if media_key(c["path"]) == media_key(media)), None)
+        if clip is not None and self._editor_follows_timeline():
+            self._show_page(1)
+            self.media_studio.seek(clip["start_ms"])
+            return
+        if not self._confirm_leave_timeline_script():
+            return
+        self.script_editor_panel.load_script(srt)
+        self._set_editor_sources([media])
+        self._show_page(1)
+
+    def _toggle_system_settings(self):
+        if self._settings_open:
+            self._cancel_settings()
+        else:
+            self._open_system_settings_dialog(0)
+
+    def _cancel_settings(self):
+        if self._settings_open and self._settings_dialog is not None:
+            self._settings_dialog.reject()
+
+    def _apply_settings(self):
+        from src.audio import media_io
+        from src.core.system_settings import SystemSettingsManager
+        from src.ui.theme_manager import theme
+        cfg = SystemSettingsManager().settings
+        media_io.set_temp_cleanup_enabled(cfg.auto_cleanup_temp_files)
+        theme.set_mode(cfg.theme_mode)
+        if hasattr(self, "media_studio") and hasattr(self.media_studio, "audio_station"):
+            canvas = getattr(self.media_studio.audio_station, "timeline_canvas", None)
+            if canvas:
+                canvas.set_show_clip_names(getattr(cfg, "show_clip_names_on_waveform", True))
+        if getattr(self, "_settings_old_shortcuts", None) != dict(cfg.shortcuts or {}):
+            self._apply_all_shortcuts()
+        if not cfg.show_info_toasts:
+            self.toast_manager.clear_levels("info", "success")
+        if hasattr(self, "queue_panel") and hasattr(self.queue_panel, "tree_widget"):
+            self.queue_panel.tree_widget.refresh_caption_bin()
+            self.queue_panel.tree_widget.reset_all_statuses()
+        old_values = getattr(self, "_settings_old_values", {})
+        if any(getattr(cfg, k) != v for k, v in old_values.items()):
+            event_bus.notify.emit("info", "Thay đổi API Server / thư mục Model sẽ có hiệu lực sau khi khởi động lại ứng dụng.", 4500)
+
+    def _finish_settings(self, accepted: bool):
+        if not self._settings_open:
+            return
+        self._settings_open = False
+        self.content_stack.setUpdatesEnabled(False)
+        try:
+            self.content_stack.setCurrentIndex(0)
+            self.sidebar_nav.set_settings_active(False)
+            for idx in range(len(SidebarNav.PAGES)):
+                self.sidebar_nav.set_button_checked(idx, idx == self._active_page)
+        finally:
+            self.content_stack.setUpdatesEnabled(True)
+        if accepted:
+            self._apply_settings()
+        return_home = self._settings_return_home
+        self._settings_return_home = False
+        if return_home:
+            self.show_dashboard()
+
+    def _open_system_settings_dialog(self, page: int = 0):
+        from src.ui.components.system_settings_dialog import SystemSettingsDialog, SETTINGS_PAGES
+        from src.core.system_settings import SystemSettingsManager
+        if self._settings_open and self._settings_dialog is not None:
+            if 0 <= page < len(SETTINGS_PAGES):
+                self._settings_dialog.nav.setCurrentRow(page)
+            return
+
+        before = SystemSettingsManager().settings
+        restart_keys = ("enable_api_server", "api_server_port", "custom_models_dir")
+        self._settings_old_values = {k: getattr(before, k) for k in restart_keys}
+        self._settings_old_shortcuts = dict(before.shortcuts or {})
+
+        self._settings_return_home = (self.stack.currentIndex() == 0)
+        self.show_workspace()
+
+        if self._settings_dialog is None:
+            dlg = SystemSettingsDialog(self.settings_host, ai_panel=self.dynamic_panel, start_page=page)
+            dlg.setWindowFlags(Qt.Widget)
+            dlg.setMinimumSize(0, 0)
+            dlg.setMaximumSize(16777215, 16777215)
+            dlg.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            dlg.accepted.connect(lambda: self._finish_settings(True))
+            dlg.rejected.connect(lambda: self._finish_settings(False))
+            self._settings_dialog = dlg
+            self.settings_host_layout.addWidget(dlg)
+            dlg.show()
+        else:
+            self._settings_dialog.prepare_open(start_page=page)
+
+        self._settings_open = True
+        self.content_stack.setUpdatesEnabled(False)
+        try:
+            self.content_stack.setCurrentIndex(1)
+            self.sidebar_nav.set_settings_active(True)
+            for idx in range(len(SidebarNav.PAGES)):
+                self.sidebar_nav.set_button_checked(idx, False)
+        finally:
+            self.content_stack.setUpdatesEnabled(True)
+
+    def _toggle_theme_mode(self):
+        """Đổi sáng/tối một chạm từ sidebar và lưu nền bất đồng bộ để giao diện phản hồi 0ms."""
+        from src.ui.theme_manager import theme
+        from src.core.system_settings import SystemSettingsManager
+        manager = SystemSettingsManager()
+        manager.settings.theme_mode = "light" if theme.mode == "dark" else "dark"
+        theme.set_mode(manager.settings.theme_mode)
+        QTimer.singleShot(30, lambda: manager.save() or event_bus.notify.emit(
+            "warning", "Đã đổi giao diện nhưng không lưu được vào cài đặt.", 3500
+        ))
+
+    def _toggle_config_overlay(self):
+        from src.ui.components.system_settings_dialog import AI_PAGE_INDEX
+        self._open_system_settings_dialog(AI_PAGE_INDEX)
+
+    def _toggle_ai_panel(self):
+        if self.ai_chat_panel.isVisible():
+            self.ai_chat_panel.hide()
+        else:
+            self.ai_chat_panel.show()
+            self.side_splitter.setSizes([450, 250])
+
+    def _action_clean_memory(self):
+        self.task_manager.clear_memory()
+        event_bus.notify.emit("success", "Đã giải phóng thành công VRAM GPU và RAM đệm hệ thống!", 2500)
+
+    def _show_about_dialog(self):
+        about_text = (
+            f"<b>{APP_TITLE}</b><br>"
+            "Phiên bản Studio Enterprise cấp độ Doanh nghiệp.<br><br>"
+            "🚀 Kiến trúc: CTranslate2 + Faster-Whisper GPU Engine<br>"
+            "🎨 Giao diện: Apple Human Interface Guidelines & Springs Physics<br>"
+            "⚡ Tối ưu: Zero VRAM Leakage & Sub-second Response"
+        )
+        QMessageBox.about(self, "Về Script Extractor Studio", about_text)
+
+    def _action_install_premiere_extension(self):
+        from src.services.premiere_installer import PremiereExtensionInstaller
+        msg_box = QMessageBox(self)
+        msg_box.setWindowTitle("Cài đặt Extension Premiere Pro")
+        msg_box.setText(
+            "<b>Cài đặt Auto Caption Studio Extension vào Adobe Premiere Pro</b><br><br>"
+            "Hệ thống sẽ tự động cấu hình Registry (PlayerDebugMode) và cài đặt Extension "
+            "vào thư mục User (%APPDATA%\\Adobe\\CEP\\extensions) - <i>hoàn toàn không cần quyền Quản trị viên (Admin)</i>.<br><br>"
+            "Chọn phương thức bạn muốn sử dụng:"
+        )
+        btn_dev = msg_box.addButton("Liên kết trực tiếp", QMessageBox.ActionRole)
+        btn_copy = msg_box.addButton("Sao chép độc lập", QMessageBox.ActionRole)
+        btn_cancel = msg_box.addButton("Hủy bỏ", QMessageBox.RejectRole)
+        msg_box.setDefaultButton(btn_dev)
+        msg_box.exec()
+
+        clicked = msg_box.clickedButton()
+        if clicked == btn_cancel:
+            return
+
+        mode = "symlink" if clicked == btn_dev else "copy"
+        success, message, installed_path = PremiereExtensionInstaller.install(mode=mode)
+        if success:
+            event_bus.notify.emit("success", f"Đã cài đặt Extension ({mode}) thành công!", 4000)
+            QMessageBox.information(
+                self,
+                "Cài đặt hoàn tất",
+                f"<b>Thành công!</b><br>{message}<br><br>"
+                f"<b>Đường dẫn:</b> <code>{installed_path}</code><br><br>"
+                "<b>Cách mở Extension trong Premiere Pro:</b><br>"
+                "1. Khởi động lại Adobe Premiere Pro.<br>"
+                "2. Mở Sequence trên Timeline.<br>"
+                "3. Chọn menu: <b>Window &gt; Extensions &gt; Auto Caption Studio Panel</b>."
+            )
+        else:
+            event_bus.notify.emit("error", f"Cài đặt thất bại: {message}", 4000)
+            QMessageBox.critical(self, "Lỗi cài đặt", f"Không thể cài đặt Extension:<br>{message}")
+
+    def _action_add_and_sync_files(self):
+        self.queue_panel._action_add_files()
+        if not self.queue_manager.is_empty():
+            self.show_workspace()
+            self._preview_first_available_file()
+
+    def _sync_primary_action_state(self):
+        """Nút trích xuất ở chân Media Pool đã gỡ (dùng menu chuột phải); chỉ hiện nút Hủy khi AI đang chạy."""
+        is_running = self.task_manager.is_running
+        self.media_footer.set_button_visible(is_running)
+        if not is_running:
+            return
+        self.btn_run.setText("Hủy tiến trình")
+        self.btn_run.setIcon(get_icon("stop", "on_primary", 15))
+        if self.btn_run.property("variant") != "danger":
+            self.btn_run.setProperty("variant", "danger")
+            self.btn_run.style().unpolish(self.btn_run)
+            self.btn_run.style().polish(self.btn_run)
+        self.btn_run.setEnabled(True)
+
+    def _load_sidecar_script_if_any(self, media_paths: list[str]) -> bool:
+        """
+        Media đã có phụ đề trích xuất từ trước (SRT cạnh tệp / theo cấu hình xuất) thì tự mở luôn khi sang tab Biên tập,
+        thay vì để trình biên tập trống và các nút bị mờ như thể chưa từng trích xuất.
+        """
+        paths_ord, blocks, title, _err = AssetService.prepare_captions_for_editing(
+            media_paths, self.queue_manager.get_overrides()
+        )
+        if not blocks:
+            return False
+        self.script_editor_panel.load_blocks_direct(blocks, title)
+        event_bus.notify.emit("info", f"Đã mở phụ đề có sẵn của {len(paths_ord)} clip.", 2500)
+        return True
+
+    def _on_main_action_clicked(self):
+        self._start_processing()
+
+    def _on_worker_finished(self, result: dict):
+        self._set_ui_running_lock(False)
+        self._clear_activity()
+        
+        if getattr(self, "_is_regenerating", False):
+            self._is_regenerating = False
+            temp_file = getattr(self, "_regen_temp_file", "")
+            start_ms = getattr(self, "_regen_start_ms", 0)
+            end_ms = getattr(self, "_regen_end_ms", 0)
+            
+            outputs = result.get("outputs", [])
+            is_cancelled = result.get("cancelled", False)
+            
+            if is_cancelled:
+                self._update_progress("Đã dừng Regenerate.", 0)
+                event_bus.notify.emit("warning", "Đã dừng Regenerate.", 3000)
+            elif outputs:
+                out_srt = outputs[0]
+                try:
+                    with open(out_srt, "r", encoding="utf-8") as f:
+                        srt_content = f.read()
+                    from src.processors.subtitle_formatter import SubtitleFormatter
+                    from src.core.types import SubtitleBlock
+                    raw_dicts = SubtitleFormatter.parse_srt(srt_content)
+                    new_blocks = [SubtitleBlock.from_dict(d) for d in raw_dicts if not d.get("metadata_block", False)]
+                    
+                    count = self.script_editor_panel.vm.inject_regenerated_blocks(start_ms, end_ms, new_blocks)
+                    self._update_progress("Hoàn tất Regenerate.", 100)
+                    event_bus.notify.emit("success", f"Đã tái tạo {count} khối phụ đề thành công!", 3000)
+                    
+                    if os.path.exists(temp_file): os.remove(temp_file)
+                    if os.path.exists(out_srt): os.remove(out_srt)
+                    self.show_workspace()
+                    self._focus_script_editor()
+                    self._sync_splitter_sizes()
+                except Exception as e:
+                    event_bus.notify.emit("error", f"Lỗi chèn phụ đề: {str(e)}", 3000)
+            else:
+                self._update_progress("Không có kết quả.", 0)
+                event_bus.notify.emit("warning", "AI không trả về kết quả cho đoạn này.", 3000)
+                
+            if hasattr(self, "queue_panel"):
+                self.queue_panel._update_control_states()
+            self._sync_primary_action_state()
+            return
+
+        region_jobs, self._region_jobs = getattr(self, "_region_jobs", None), None
+        if region_jobs:
+            self._finish_marked_regions(region_jobs, result.get("outputs", []), result.get("cancelled", False))
+            self.queue_panel._update_control_states()
+            self._sync_primary_action_state()
+            return
+
+        outputs = result.get("outputs", [])
+        is_cancelled = result.get("cancelled", False)
+        timeline_asr_paths, self._timeline_asr_paths = getattr(self, "_timeline_asr_paths", None), None
+
+        if outputs:
+            self.last_output_dir = os.path.dirname(outputs[0])
+
+        # So với _run_paths: cờ có thể còn sót nếu lần khởi chạy cho clip thả bị dừng trước khi chạy (thiếu model...)
+        if timeline_asr_paths and not is_cancelled and timeline_asr_paths == getattr(self, "_run_paths", None):
+            # Nhận dạng cho clip trên timeline: chèn phụ đề vào đúng chỗ và mở tab Kịch bản
+            from src.core.sequence import media_key
+            self._update_progress("Hoàn tất.", 100)
+            self.queue_panel.tree_widget.refresh_caption_bin()
+            run_keys = {media_key(p) for p in timeline_asr_paths}
+            matched = [c for c in self.media_studio.timeline_sequence.audio_main.clips if media_key(c["path"]) in run_keys]
+            self._load_timeline_captions(matched, force=True)
+            self.show_workspace()
+            self._focus_script_editor()
+            self._sync_splitter_sizes()
+            self.queue_panel._update_control_states()
+            self._sync_primary_action_state()
+            return
+
+        if is_cancelled:
+            self._update_progress("Đã dừng tiến trình.", 0)
+            event_bus.notify.emit("warning", "Đã dừng tiến trình theo yêu cầu của bạn.", 3000)
+        else:
+            self.is_script_committed = True
+            self._update_progress("Hoàn tất.", 100)
+            try:
+                clean_audio_paths = [AssetService.clean_unicode_path(p) for p in getattr(self, "_run_paths", [])]
+                self.queue_panel.tree_widget.refresh_caption_bin()
+                self._place_extracted_captions(clean_audio_paths)
+            except Exception as ex:
+                logger.error(f"[PostGenerate] Lỗi tự nạp phụ đề vào trình biên tập: {ex}", exc_info=True)
+                event_bus.notify.emit("error", f"Đã tạo phụ đề nhưng lỗi khi tự nạp: {ex}", 3500)
+
+            self.show_workspace()
+            self._focus_script_editor()
+            self._sync_splitter_sizes()
+
+        self.queue_panel._update_control_states()
+        self._sync_primary_action_state()
+
+    def _place_extracted_captions(self, run_paths: list[str]):
+        """
+        Tự động nạp phụ đề vừa tạo vào cả timeline (track C1) và tab Biên tập:
+        1. Clip đã có trên timeline -> nạp vào đúng khoảng clip đó.
+        2. Timeline đang trống -> đưa các clip vừa chạy lên timeline và nạp phụ đề.
+        3. Timeline đang chứa clip khác -> nạp trực tiếp phụ đề vừa tạo vào tab Biên tập.
+        """
+        from src.core.sequence import media_key
+        valid_paths = [p for p in run_paths if p and os.path.exists(p)]
+        run_keys = {media_key(p) for p in valid_paths}
+        seq = self.media_studio.timeline_sequence
+        on_seq = [c for c in seq.audio_main.clips if media_key(c["path"]) in run_keys]
+        if on_seq:
+            if self._load_timeline_captions(on_seq, force=True):
+                event_bus.notify.emit("success", f"Đã nạp phụ đề cho {len(on_seq)} clip trên timeline.", 3000)
+            else:
+                event_bus.notify.emit("info", "Đã tạo xong nhưng không phát hiện lời thoại để nạp lên timeline.", 3000)
+        elif not seq.all_clips() and valid_paths:
+            self.media_studio.set_timeline_clips(valid_paths)
+            if self._load_timeline_captions(self.media_studio.timeline_sequence.audio_main.clips, force=True):
+                event_bus.notify.emit("success", f"Đã đưa {len(valid_paths)} clip lên timeline và nạp phụ đề.", 3000)
+            else:
+                event_bus.notify.emit("info", "Đã tạo xong nhưng không phát hiện lời thoại để nạp lên timeline.", 3000)
+            self._reset_timeline_history()
+        elif valid_paths:
+            paths_ord, blocks, title, _err = AssetService.prepare_captions_for_editing(
+                valid_paths, self.queue_manager.get_overrides()
+            )
+            if blocks:
+                self.script_editor_panel.load_blocks_direct(blocks, title)
+                self._set_editor_sources(paths_ord or valid_paths)
+                self.script_editor_panel._update_timeline_blocks()
+                event_bus.notify.emit("success", f"Đã tạo và mở phụ đề cho {len(valid_paths)} clip.", 3000)
+            else:
+                event_bus.notify.emit("info", "Đã tạo xong nhưng không phát hiện lời thoại.", 3000)
+
+    def _on_script_ejected(self):
+        self.is_script_committed = False
+        self._sync_primary_action_state()
+
+    def _start_processing(self, paths: list[str] | None = None):
+        if self.task_manager.is_running:
+            if QMessageBox.question(self, "Xác nhận", "Hủy tiến trình đang chạy?") == QMessageBox.Yes:
+                self.task_manager.request_cancel()
+                self.btn_run.setEnabled(False)
+            return
+        self.btn_run.setText("Đang khởi tạo...")
+        self.btn_run.setEnabled(False)
+        self._show_activity("Đang khởi tạo mô hình AI...", PROGRESS_BUSY)
+        QTimer.singleShot(20, lambda: self._execute_start_processing(paths))
+
+    def _regenerate_clips(self, paths: list[str]):
+        """Chuột phải trong Media Pool > Tạo lại phụ đề: chạy trích xuất cho đúng các clip được chọn."""
+        if self.task_manager.is_running:
+            event_bus.notify.emit("warning", "Hệ thống đang xử lý. Vui lòng thử lại sau.", 2500)
+            return
+        overrides = self.queue_manager.get_overrides()
+        existing = sum(1 for p in paths if AssetService.has_valid_subtitles(p, overrides)[0])
+        if existing and QMessageBox.question(
+                self, "Tạo lại phụ đề",
+                f"{existing}/{len(paths)} clip đã có phụ đề. Tạo lại sẽ ghi đè tệp phụ đề cũ. Tiếp tục?") != QMessageBox.Yes:
+            return
+        # Kết thúc sẽ nạp kịch bản mới vào trình biên tập, thay cho kịch bản đang mở. Kịch bản của chính timeline
+        # thì chỉ thay câu của các clip này (_load_timeline_captions), phần đã sửa của clip khác vẫn giữ: không cần hỏi
+        if self.script_editor_panel.vm.blocks and self.script_editor_panel.vm.is_dirty and not self._editor_follows_timeline() and QMessageBox.question(
+                self, "Tạo lại phụ đề",
+                "Kịch bản đang mở có chỉnh sửa chưa lưu và sẽ bị thay bằng phụ đề mới. Tiếp tục?") != QMessageBox.Yes:
+            return
+        self._start_processing(paths)
+
+    def _generate_marked_regions(self, paths: list[str], only_lang: str | None = None):
+        """
+        Timeline > chuột phải > Tạo phụ đề vùng đã đánh dấu: chỉ nhận dạng các vùng ngôn ngữ (mỗi vùng theo
+        ngôn ngữ của nó; only_lang: chỉ vùng của ngôn ngữ đó) rồi thay câu thoại trong đúng các vùng đó trên
+        timeline; phần còn lại của kịch bản giữ nguyên.
+        """
+        from src.core.sequence import media_key
+        from src.services import timeline_mapping
+        options = self._region_generate_options()
+        if options is None:
+            return
+
+        # Mỗi vùng: đoạn media [s, e) (giờ của media) và chỗ của nó trên timeline [g1, g2) theo vị trí + tốc độ clip
+        keys = {media_key(p) for p in paths}
+        tree = self.queue_panel.tree_widget
+        jobs = []
+        for c in self.media_studio.timeline_sequence.audio_main.clips:
+            if media_key(c["path"]) in keys:
+                jobs += timeline_mapping.language_region_jobs(c, tree.get_language_regions(c["path"]), only_lang)
+        if not jobs:
+            event_bus.notify.emit("warning", "Không có vùng ngôn ngữ nào nằm trên clip A1 của timeline.", 3000)
+            return
+        self._run_region_jobs(jobs, options, f"Đang cắt {len(jobs)} vùng đã đánh dấu ngôn ngữ...")
+
+    def _generate_in_out(self, in_ms: int, out_ms: int, prompt_override: str = ""):
+        """
+        Timeline > chuột phải > Tạo phụ đề > Vùng In/Out: nhận dạng ngay đoạn In/Out theo ngôn ngữ ở Cài đặt,
+        không cần gán vùng ngôn ngữ trước; câu cũ trong vùng được thay, phần còn lại của kịch bản giữ nguyên.
+        """
+        import dataclasses
+        from src.services import timeline_mapping
+        options = self._region_generate_options()
+        if options is None:
+            return
+        extra_prompt = (prompt_override or "").strip()
+        if extra_prompt:
+            base_p = (options.custom_initial_prompt or "").strip()
+            merged = f"{base_p} {extra_prompt}".strip() if base_p else extra_prompt
+            options = dataclasses.replace(options, custom_initial_prompt=merged[:220])
+        jobs = timeline_mapping.in_out_region_jobs(self.media_studio.timeline_sequence.audio_main.clips, in_ms, out_ms)
+        if not jobs:
+            event_bus.notify.emit("warning", "Vùng In/Out không chạm clip nào trên A1 (track lời thoại).", 3000)
+            return
+        self._run_region_jobs(jobs, options, f"Đang cắt vùng In/Out ({len(jobs)} clip)...")
+
+    def _generate_marker_region(self, in_ms: int, out_ms: int, note: str):
+        """Tạo phụ đề vùng Marker và truyền ghi chú làm từ khóa gợi ý (initial_prompt) cho Whisper."""
+        self._generate_in_out(in_ms, out_ms, prompt_override=note)
+
+    def _ai_fix_subtitles_by_markers(self, marker_regions: list):
+        """Dùng AI (LLM) sửa phụ đề trong các Marker vùng theo ghi chú/comment của người dùng."""
+        if self.task_manager.is_running:
+            event_bus.notify.emit("warning", "Hệ thống đang bận xử lý. Vui lòng thử lại sau.", 2500)
+            return
+        if not marker_regions:
+            event_bus.notify.emit("warning", "Chưa có marker vùng nào có ghi chú/comment.", 2500)
+            return
+        if not self._editor_follows_timeline():
+            self._load_timeline_captions([], force=True)
+        vm = self.script_editor_panel.vm
+        blocks = list(vm.blocks)
+        if not blocks:
+            event_bus.notify.emit("warning", "Kịch bản hiện đang trống — hãy tạo hoặc nạp phụ đề trước.", 2500)
+            return
+
+        from src.processors.marker_ai_fixer import fix_subtitles_with_marker_comments
+        from src.ui.background import run_in_background
+
+        self.media_studio.set_timeline_edit_locked(True, "AI đang sửa phụ đề theo ghi chú Marker — tạm khoá timeline.")
+        self._show_activity(f"AI đang sửa phụ đề theo {len(marker_regions)} marker...", PROGRESS_BUSY)
+
+        def worker():
+            return fix_subtitles_with_marker_comments(blocks, marker_regions, base_dir=self.paths.base_dir)
+
+        def on_done(res):
+            self._clear_activity()
+            self.media_studio.set_timeline_edit_locked(False)
+            updated_blocks, stats = res
+            mod_n = int(stats.get("blocks_modified", 0))
+            del_n = int(stats.get("blocks_deleted", 0))
+            reg_n = int(stats.get("regions_processed", 0))
+            if reg_n == 0:
+                event_bus.notify.emit("info", "Không có câu phụ đề nào nằm trong các marker đã chọn.", 2500)
+                return
+            if mod_n == 0 and del_n == 0:
+                event_bus.notify.emit("info", f"AI đã kiểm tra {reg_n} marker nhưng không cần thay đổi câu nào.", 2500)
+                return
+            vm.apply_ai_corrected_blocks(updated_blocks)
+            self.timeline_history.sync_base()
+            event_bus.notify.emit(
+                "success",
+                f"AI đã sửa {mod_n} câu, xoá {del_n} câu ảo giác theo {reg_n} marker (Ctrl+Z để hoàn tác).",
+                4000,
+            )
+
+        def on_err(err: Exception):
+            self._clear_activity()
+            self.media_studio.set_timeline_edit_locked(False)
+            event_bus.notify.emit("error", f"AI sửa phụ đề thất bại: {err}", 4000)
+
+        run_in_background(worker, on_done, on_err)
+
+    def _split_media_in_out(self, in_ms: int, out_ms: int):
+        """Tương thích ngược cho tín hiệu split_media_in_out_requested cũ."""
+        self._export_timeline_media("media_copy", in_ms, out_ms, None)
+
+    def _export_timeline_media(
+        self,
+        mode: str,
+        in_ms: int | None,
+        out_ms: int | None,
+        target_clips: list[dict] | None = None,
+        with_captions: bool = False,
+    ):
+        """
+        Xuất media thống nhất (Stream Copy hoặc trích xuất Audio/Video riêng):
+          - mode: "media_copy" | "audio_copy" | "audio_wav" | "audio_mp3" | "video_only"
+          - Tôn trọng in_ms (clip đã trim), speed, bỏ qua clip bị tắt (disabled) và khử trùng clip V1+A1 liên kết.
+          - with_captions: "Video + phụ đề khớp nhau" — ghi thêm .srt cùng tên, gốc 0 đặt đúng khung hình đầu của
+            đoạn video (keyframe trước điểm In, không phải điểm In) để phụ đề không hiện sớm.
+        """
+        from PySide6.QtWidgets import QFileDialog
+        from src.audio import media_io
+        from src.services import timeline_mapping
+        from src.ui.background import run_in_background
+
+        if self._media_export_busy:
+            event_bus.notify.emit("warning", "Đang có tác vụ xuất media chạy ngầm. Vui lòng đợi hoàn tất.", 2500)
+            return
+
+        has_range = in_ms is not None and out_ms is not None
+        if has_range and out_ms <= in_ms:
+            event_bus.notify.emit("warning", "Khoảng In/Out không hợp lệ (Out phải lớn hơn In).", 2500)
+            return
+
+        raw_clips = list(target_clips) if target_clips is not None else self.media_studio.timeline_sequence.all_clips()
+        planned_jobs, skipped_disabled, has_speed_change = timeline_mapping.media_export_jobs(
+            raw_clips, mode, in_ms, out_ms, media_io.resolve_media_path, media_io.probe_media_streams)
+        jobs = [(j["path"], j["s"], j["e"], j["name"], j["probe"]) for j in planned_jobs]
+        job_maps = [(j["g1"], j["g2"], j["c_start"], j["clip_in"], j["speed"]) for j in planned_jobs]
+
+        if not jobs:
+            if skipped_disabled and not has_range:
+                event_bus.notify.emit("warning", "Tất cả clip trong phạm vi chọn đang bị tắt (Enable/Disable).", 3000)
+            elif mode == "video_only":
+                event_bus.notify.emit("warning", "Không có clip chứa luồng video hợp lệ trong phạm vi đã chọn.", 3000)
+            elif mode.startswith("audio_"):
+                event_bus.notify.emit("warning", "Không có clip chứa luồng âm thanh hợp lệ trong phạm vi đã chọn.", 3000)
+            else:
+                event_bus.notify.emit("warning", "Không có clip media nào nằm trong phạm vi đã chọn để xuất.", 3000)
+            return
+
+        if with_captions:
+            # Phụ đề đi kèm chỉ khớp được khi vùng xuất là 1 đoạn video liền, tốc độ gốc (Stream Copy không đổi tốc độ)
+            if len(jobs) != 1:
+                event_bus.notify.emit("warning", "Video + phụ đề chỉ hỗ trợ vùng nằm trong 1 clip. Hãy xuất riêng từng phần.", 3500)
+                return
+            if abs(job_maps[0][4] - 1.0) > 1e-3:
+                event_bus.notify.emit("warning", "Clip đang đổi tốc độ: video Stream Copy giữ tốc độ gốc nên phụ đề sẽ lệch.", 3500)
+                return
+
+        def _fmt_tag(ms: int) -> str:
+            s = max(0.0, ms / 1000.0)
+            return f"{int(s // 60):02d}m{s % 60:05.2f}s".replace(".", "_")
+
+        def _target_ext(src_path: str, probe: dict) -> tuple[str, str, str]:
+            src_ext = os.path.splitext(src_path)[1] or ".mp4"
+            if mode == "audio_wav":
+                return ".wav", "_audio", "Audio WAV (*.wav);;Tất cả (*.*)"
+            if mode == "audio_mp3":
+                return ".mp3", "_audio", "Audio MP3 (*.mp3);;Tất cả (*.*)"
+            if mode == "audio_copy":
+                a_ext = probe.get("audio_ext") or ".m4a"
+                return a_ext, "_audio", f"Audio gốc (*{a_ext});;Tất cả (*.*)"
+            if mode == "video_only":
+                return src_ext, "_video_nosound", f"Video (*{src_ext});;Tất cả (*.*)"
+            return src_ext, "", f"Media (*{src_ext});;Tất cả (*.*)"
+
+        planned: list[tuple[str, int, int, str]] = []
+        if len(jobs) == 1:
+            src, s_ms, e_ms, _name, probe = jobs[0]
+            stem = os.path.splitext(os.path.basename(src))[0]
+            ext, mode_tag, file_filter = _target_ext(src, probe)
+            suggested_name = f"{stem}{mode_tag}_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}{ext}"
+            dst, _ = QFileDialog.getSaveFileName(
+                self,
+                "Lưu tệp media đã xuất",
+                os.path.join(os.path.dirname(src), suggested_name),
+                file_filter,
+            )
+            if not dst:
+                return
+            if not os.path.splitext(dst)[1]:
+                dst += ext
+            if os.path.normcase(os.path.abspath(dst)) == os.path.normcase(os.path.abspath(src)):
+                event_bus.notify.emit("warning", "Không thể ghi đè lên tệp media nguồn. Hãy chọn tên khác.", 3500)
+                return
+            planned.append((src, s_ms, e_ms, dst))
+        else:
+            out_dir = QFileDialog.getExistingDirectory(
+                self,
+                f"Chọn thư mục lưu {len(jobs)} tệp media xuất",
+                os.path.dirname(jobs[0][0]),
+            )
+            if not out_dir:
+                return
+            for idx, (src, s_ms, e_ms, _name, probe) in enumerate(jobs, 1):
+                stem = os.path.splitext(os.path.basename(src))[0]
+                ext, mode_tag, _filter = _target_ext(src, probe)
+                dst = os.path.join(out_dir, f"{idx:02d}_{stem}{mode_tag}_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}{ext}")
+                if os.path.normcase(os.path.abspath(dst)) == os.path.normcase(os.path.abspath(src)):
+                    dst = os.path.join(out_dir, f"{idx:02d}_{stem}{mode_tag}_export_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}{ext}")
+                planned.append((src, s_ms, e_ms, dst))
+
+        cut_info: dict = {}
+
+        def _worker() -> tuple[list[str], list[str]]:
+            ok_paths, errs = [], []
+            for src, s_ms, e_ms, dst in planned:
+                if mode == "media_copy":
+                    ok, res = media_io.lossless_cut_media(src, s_ms, e_ms, dst, stream_mode="both", info=cut_info)
+                elif mode == "video_only":
+                    ok, res = media_io.lossless_cut_media(src, s_ms, e_ms, dst, stream_mode="video_only")
+                elif mode == "audio_copy":
+                    ok, res = media_io.extract_audio_media(src, s_ms, e_ms, dst, audio_format="copy")
+                elif mode == "audio_wav":
+                    ok, res = media_io.extract_audio_media(src, s_ms, e_ms, dst, audio_format="wav")
+                elif mode == "audio_mp3":
+                    ok, res = media_io.extract_audio_media(src, s_ms, e_ms, dst, audio_format="mp3")
+                else:
+                    ok, res = False, f"Chế độ xuất không hỗ trợ: {mode}"
+                if ok:
+                    ok_paths.append(res)
+                else:
+                    errs.append(f"{os.path.basename(src)}: {res}")
+            return ok_paths, errs
+
+        def _done(result: tuple[list[str], list[str]]):
+            self._media_export_busy = False
+            self.media_studio.audio_station.timeline_canvas.set_media_export_busy(False)
+            self._clear_activity()
+            ok_paths, errs = result
+            speed_note = (
+                " (Stream Copy giữ tốc độ gốc 1.0x)"
+                if has_speed_change and mode in ("media_copy", "audio_copy", "video_only")
+                else ""
+            )
+            if ok_paths and not errs and with_captions:
+                g1, g2, c_start, clip_in, _sp = job_maps[0]
+                anchor_ms = int(cut_info.get("anchor_ms", jobs[0][1]))
+                # Giờ timeline ứng với khung hình đầu của file video (speed = 1 đã kiểm tra ở trên)
+                origin_ms = c_start + (anchor_ms - clip_in)
+                srt_path = os.path.splitext(ok_paths[0])[0] + ".srt"
+                if not self._export_timeline_captions(g1, g2, "srt", origin_ms=origin_ms, path=srt_path):
+                    event_bus.notify.emit("warning", f"Đã xuất video {os.path.basename(ok_paths[0])} nhưng vùng này không có phụ đề.", 3500)
+                else:
+                    event_bus.notify.emit("success", f"Đã xuất {os.path.basename(ok_paths[0])} + phụ đề .srt khớp nhau", 3500)
+            elif ok_paths and not errs:
+                target = os.path.basename(ok_paths[0]) if len(ok_paths) == 1 else f"{len(ok_paths)} tệp"
+                event_bus.notify.emit("success", f"Đã xuất thành công: {target}{speed_note}", 3500)
+            elif ok_paths and errs:
+                event_bus.notify.emit("warning", f"Xuất được {len(ok_paths)}/{len(planned)} tệp. Lỗi: {errs[0]}", 4500)
+            else:
+                event_bus.notify.emit("error", f"Không xuất được media: {errs[0] if errs else 'Lỗi không xác định'}", 4500)
+
+        def _failed(err: Exception):
+            self._media_export_busy = False
+            self.media_studio.audio_station.timeline_canvas.set_media_export_busy(False)
+            self._clear_activity()
+            event_bus.notify.emit("error", f"Lỗi xuất media: {err}", 4000)
+
+        self._media_export_busy = True
+        self.media_studio.audio_station.timeline_canvas.set_media_export_busy(True)
+        mode_desc = {
+            "media_copy": "Đang tách Video + Audio (Stream Copy - không render lại)...",
+            "video_only": "Đang trích xuất Video không tiếng (Stream Copy)...",
+            "audio_copy": "Đang trích xuất Audio gốc (Stream Copy)...",
+            "audio_wav": "Đang trích xuất Audio WAV 48kHz...",
+            "audio_mp3": "Đang trích xuất Audio MP3 192kbps...",
+        }.get(mode, "Đang xuất media...")
+        self._show_activity(mode_desc, PROGRESS_BUSY)
+        run_in_background(_worker, _done, _failed)
+
+    def _export_selected_captions(self, block_indices: set[int], fmt: str, rebase: bool = False):
+        """Xuất đúng tập chỉ số khối phụ đề đang chọn trên timeline."""
+        self._export_timeline_captions(None, None, fmt, block_indices=block_indices, rebase=rebase)
+
+    def _export_timeline_captions(self, in_ms, out_ms, fmt: str, block_indices: set[int] | None = None,
+                                  rebase: bool = True, origin_ms: int | None = None, path: str | None = None) -> bool:
+        """
+        Timeline > chuột phải > Xuất > Phụ đề.
+        Bỏ qua khối đã tắt (Shift+E). Vùng In/Out: cắt theo mép, bỏ mảnh < 20ms.
+        rebase: dời gốc về 0 tại điểm In (hoặc câu đầu tiên của các câu chọn); False = giữ giờ timeline.
+        origin_ms: mốc gốc chỉ định sẵn (Video + phụ đề khớp nhau dùng mốc keyframe của đoạn video cắt ra).
+        path: ghi thẳng ra đường dẫn này, không hỏi (dùng khi xuất kèm video). Trả về True nếu đã ghi.
+        """
+        import re
+        from PySide6.QtWidgets import QFileDialog
+        from src.processors.subtitle_formatter import SubtitleFormatter
+        from src.services import project_service
+        from src.services.subtitle_document_service import SubtitleDocumentService
+        panel = self.script_editor_panel
+        panel.vm.update_blocks_cache(panel.virtual_list.get_blocks())
+        blocks = [
+            b for b in panel.vm.blocks
+            if not b.is_metadata and not getattr(b, "is_header_metadata", False)
+        ]
+        has_range = in_ms is not None and out_ms is not None
+        if origin_ms is None and rebase:
+            if has_range:
+                origin_ms = int(in_ms)
+            elif block_indices is not None:
+                starts = [b.start_ms for i, b in enumerate(blocks)
+                          if i in block_indices and not getattr(b, "disabled", False)]
+                origin_ms = min(starts) if starts else None
+        chunks = SubtitleDocumentService.export_chunks(
+            blocks, in_ms if has_range else None, out_ms if has_range else None, block_indices, origin_ms)
+        if not chunks:
+            event_bus.notify.emit("warning", "Không có câu phụ đề hoạt động nào trong phạm vi này để xuất.", 2500)
+            return False
+        media = self.media_studio.timeline_media_paths()
+        folder = os.path.dirname(media[0]) if media else project_service.projects_root()
+        name = re.sub(r'[<>:"/\\|?*]', " ", self.media_studio.timeline_sequence.name).strip() or "phu_de"
+        if in_ms is not None and out_ms is not None:
+            name += f"_{in_ms / 1000:.1f}s-{out_ms / 1000:.1f}s"
+        elif block_indices is not None:
+            name += f"_chon_{len(chunks)}cau"
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, "Xuất phụ đề", os.path.join(folder, f"{name}.{fmt}"),
+                                                  f"{fmt.upper()} (*.{fmt})")
+            if not path:
+                return False
+        shift_ms = int(origin_ms) if origin_ms is not None else 0
+        export_markers: list[dict] = []
+        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
+        if canvas is not None and fmt in ("srt", "vtt", "txt") and getattr(self.media_studio.timeline_sequence, "markers_enabled", True):
+            sel_min_ms = min(int(c["start"] * 1000) for c in chunks) + shift_ms if (block_indices is not None and in_ms is None and out_ms is None) else None
+            sel_max_ms = max(int(c["end"] * 1000) for c in chunks) + shift_ms if (block_indices is not None and in_ms is None and out_ms is None) else None
+            for m, _clip, g1, g2 in canvas._marker_entries():
+                s_ms, e_ms = int(g1), int(g2)
+                if in_ms is not None and out_ms is not None:
+                    if e_ms < int(in_ms) or s_ms > int(out_ms):
+                        continue
+                    s_ms = max(int(in_ms), s_ms) - shift_ms
+                    e_ms = min(int(out_ms), e_ms) - shift_ms
+                elif sel_min_ms is not None and sel_max_ms is not None:
+                    if e_ms < sel_min_ms or s_ms > sel_max_ms:
+                        continue
+                    s_ms, e_ms = max(0, s_ms - shift_ms), max(0, e_ms - shift_ms)
+                note = (m.get("note") or "").strip()
+                if e_ms > s_ms or note:
+                    export_markers.append({
+                        "start_ms": s_ms,
+                        "end_ms": e_ms,
+                        "name": (m.get("name") or "Marker").strip(),
+                        "note": note,
+                    })
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                if fmt in ("srt", "vtt", "txt"):
+                    getattr(SubtitleFormatter, f"to_{fmt}")(f, chunks, markers=export_markers)
+                else:
+                    getattr(SubtitleFormatter, f"to_{fmt}")(f, chunks)
+        except OSError as ex:
+            event_bus.notify.emit("error", f"Không ghi được tệp: {ex}", 3500)
+            return False
+        mk_info = f" (kèm {len(export_markers)} marker)" if export_markers else ""
+        event_bus.notify.emit("success", f"Đã xuất {len(chunks)} câu{mk_info} ra {os.path.basename(path)}", 2500)
+        return True
+
+    def _region_generate_options(self):
+        """Kiểm tra chung trước khi tạo phụ đề theo vùng; trả về ProcessingOptions hoặc None nếu không chạy được."""
+        if self.task_manager.is_running:
+            event_bus.notify.emit("warning", "Hệ thống đang xử lý. Vui lòng thử lại sau.", 2500)
+            return None
+        if self.script_editor_panel.vm.blocks and not self._editor_follows_timeline() and self.script_editor_panel.vm.is_dirty:
+            event_bus.notify.emit("warning", "Kịch bản đang mở chưa lưu và không thuộc timeline này: lưu hoặc đóng trước khi tạo phụ đề vùng.", 4000)
+            return None
+        dynamic_config = self.dynamic_panel.get_config()
+        model_key = dynamic_config.get("model_size") or dynamic_config.get("model_label")
+        if not model_key or model_key == "Chưa tìm thấy Model":
+            event_bus.notify.emit("error", "Vui lòng chọn Model AI trong Cài đặt!", 3000)
+            return None
+        dynamic_config["model_size"] = model_key
+        dynamic_config["model_label"] = dynamic_config.get("model_label") or model_key
+        dynamic_config["connect_outputs"] = False
+        return ProcessingOptions.from_dict(dynamic_config)
+
+    def _run_region_jobs(self, jobs: list, options, activity: str):
+        """Cắt đoạn âm thanh từng vùng rồi nhận dạng; _finish_marked_regions ghép kết quả vào đúng vùng trên timeline."""
+        from src.audio import media_io
+        from src.services import timeline_mapping
+        from src.ui.background import run_in_background
+
+        def extract() -> list:
+            for j in jobs:
+                # Cắt kèm ngữ cảnh hai bên từ chính media của clip (xem SubtitleService._transcribe_keep); sát đầu/cuối
+                # media thì bù phần bị cụt sang bên kia để tổng ngữ cảnh vẫn ~20s
+                dur = media_io.get_accurate_audio_duration_ms(j["path"]) or (j["e"] + timeline_mapping.REGION_CONTEXT_MS)
+                ps, pe = timeline_mapping.context_window(j["s"], j["e"], dur)
+                j["lead"] = j["s"] - ps
+                j["wav"] = media_io.extract_segment_to_wav(j["path"], ps, pe)
+            return [j for j in jobs if j["wav"]]
+
+        def on_extracted(ready: list):
+            self._clear_activity()
+            if not ready:
+                event_bus.notify.emit("error", "Không cắt được đoạn âm thanh của các vùng đã đánh dấu.", 3000)
+                return
+            if self.task_manager.is_running:
+                event_bus.notify.emit("warning", "Hệ thống đang xử lý. Vui lòng thử lại sau.", 2500)
+                return
+            self._region_jobs = ready
+            self.task_manager.start_processing(
+                queue_snapshot=[{"path": j["wav"], "language": j["lang"],
+                                 "keep_ms": [j["lead"], j["lead"] + j["e"] - j["s"]]} for j in ready],
+                options=options, output_formats=["srt"], output_configs={})
+            self._set_ui_running_lock(True)
+            self._sync_primary_action_state()
+
+        def on_failed(err: Exception):
+            self._clear_activity()
+            event_bus.notify.emit("error", f"Lỗi cắt âm thanh: {err}", 3000)
+
+        self._show_activity(activity, PROGRESS_BUSY)
+        run_in_background(extract, on_extracted, on_failed)
+
+    def _finish_marked_regions(self, jobs: list, outputs: list[str], cancelled: bool):
+        """Ghép phụ đề của từng vùng vào timeline (thay câu cũ trong vùng), dọn file tạm."""
+        from src.processors.subtitle_formatter import SubtitleFormatter
+        from src.core.types import SubtitleBlock
+        from src.services import timeline_mapping
+        by_root = {os.path.splitext(os.path.basename(o))[0]: o for o in outputs}
+        new_blocks, ranges = [], []
+        for j in jobs:
+            out = by_root.get(os.path.splitext(os.path.basename(j["wav"]))[0])
+            if out and not cancelled:
+                try:
+                    with open(out, "r", encoding="utf-8-sig") as f:
+                        raw = SubtitleFormatter.parse_srt(f.read()) or []
+                    source = AssetService.clean_unicode_path(j["path"])
+                    for d in raw:
+                        b = SubtitleBlock.from_dict(d)
+                        if b.is_metadata or getattr(b, "is_header_metadata", False):
+                            continue
+                        # Giờ trong đoạn cắt (gồm ngữ cảnh phía trước dài "lead") -> giờ timeline (dời theo vùng, co giãn
+                        # theo tốc độ clip); không tràn khỏi vùng
+                        s, e = timeline_mapping.region_result_to_timeline(j, b.start_ms, b.end_ms)
+                        if e > s:
+                            new_blocks.append(SubtitleBlock.from_seconds(s / 1000.0, e / 1000.0, b.text, source=source))
+                    ranges.append((j["g1"], j["g2"]))
+                except Exception as ex:
+                    event_bus.notify.emit("error", f"Không đọc được phụ đề vùng {j['s'] / 1000:.1f}s: {ex}", 3000)
+            for p in (j["wav"], out):
+                if p and os.path.exists(p):
+                    os.remove(p)
+        if cancelled:
+            event_bus.notify.emit("warning", "Đã dừng tạo phụ đề các vùng.", 3000)
+            return
+        if not ranges:
+            event_bus.notify.emit("warning", "AI không trả về kết quả cho vùng đã chọn.", 3000)
+            return
+        if not self._editor_follows_timeline():
+            self._load_timeline_captions([], force=True)  # Kịch bản đang mở không phải của timeline: nạp kịch bản timeline trước
+        if self.script_editor_panel.vm.blocks and not self._editor_follows_timeline():
+            event_bus.notify.emit("warning", "Kịch bản đang mở không thuộc timeline này: chưa ghép phụ đề vùng.", 4000)
+            return
+        if not self.script_editor_panel.vm.blocks:
+            self._set_editor_sources(self.media_studio.timeline_media_paths())
+        self.script_editor_panel.vm.replace_blocks_in_ranges(ranges, new_blocks)
+        self.timeline_history.sync_base()
+        self._update_progress("Hoàn tất.", 100)
+        event_bus.notify.emit("success", f"Đã tạo {len(new_blocks)} câu thoại cho {len(ranges)} vùng, phần còn lại giữ nguyên.", 3500)
+        self.show_workspace()
+        self._focus_script_editor()
+        self._sync_splitter_sizes()
+
+    def _handle_regenerate_request(self, start_ms: int, end_ms: int):
+        if self.task_manager.is_running:
+            event_bus.notify.emit("warning", "Hệ thống đang xử lý. Vui lòng thử lại sau.", 2500)
+            return
+            
+        active_audios = self.script_editor_panel.active_audio_files
+        if not active_audios:
+            active_audios = self.script_editor_panel.vm.active_audio_files
+        
+        if not active_audios:
+            event_bus.notify.emit("warning", "Chưa có audio nguồn để trích xuất.", 2500)
+            return
+            
+        sources = [p for p in active_audios if os.path.exists(p)]
+        if len(sources) != len(active_audios):
+            event_bus.notify.emit("error", "Không tìm thấy file audio gốc.", 2500)
+            return
+
+        # Kiểm tra model TRƯỚC khi tốn công cắt âm thanh
+        dynamic_config = self.dynamic_panel.get_config()
+        model_key = dynamic_config.get("model_size") or dynamic_config.get("model_label")
+        if not model_key or model_key == "Chưa tìm thấy Model":
+            event_bus.notify.emit("error", "Vui lòng chọn Model AI trong Cài đặt!", 3000)
+            return
+        dynamic_config["model_size"] = model_key
+        dynamic_config["model_label"] = dynamic_config.get("model_label") or model_key
+        dynamic_config["connect_outputs"] = False
+        options = ProcessingOptions.from_dict(dynamic_config)
+
+        from src.audio import media_io
+        from src.ui.background import run_in_background
+
+        windows = AssetService.clip_windows(sources)
+
+        def extract() -> str:
+            # Mốc thời gian nằm trên timeline (clip có thể đổi chỗ/có khoảng trống): cắt từ âm thanh dựng theo vị trí clip
+            if len(windows) == 1 and AssetService.is_identity_window(windows[0]):
+                source = sources[0]
+            else:
+                # durationSec là độ dài đoạn nguồn: thời lượng trên timeline nhân lại tốc độ
+                source = media_io.render_timeline_clips_to_wav([
+                    {"mediaPath": p, "startSec": s / 1000.0, "durationSec": d * speed / 1000.0, "inSec": 0.0, "speed": speed}
+                    for p, s, d, speed in windows])
+            return media_io.extract_segment_to_wav(source, start_ms, end_ms)
+
+        def on_extracted(segment_wav: str):
+            self._clear_activity()
+            if not segment_wav:
+                event_bus.notify.emit("error", "Không cắt được đoạn âm thanh cần nhận dạng lại.", 3000)
+                return
+            if self.task_manager.is_running:
+                event_bus.notify.emit("warning", "Hệ thống đang xử lý. Vui lòng thử lại sau.", 2500)
+                return
+            self._is_regenerating = True
+            self._regen_start_ms = start_ms
+            self._regen_end_ms = end_ms
+            self._regen_temp_file = segment_wav
+            self.task_manager.start_processing(
+                queue_snapshot=[segment_wav],
+                options=options,
+                output_formats=["srt"],
+                output_configs={}
+            )
+            self._set_ui_running_lock(True)
+            self._sync_primary_action_state()
+
+        def on_failed(err: Exception):
+            self._clear_activity()
+            event_bus.notify.emit("error", f"Lỗi cắt âm thanh: {err}", 3000)
+
+        self._show_activity("Đang cắt đoạn âm thanh cần nhận dạng lại...", PROGRESS_BUSY)
+        run_in_background(extract, on_extracted, on_failed)
+
+    def _execute_start_processing(self, paths: list[str] | None = None):
+        if self.queue_manager.is_empty():
+            self._clear_activity()
+            self._sync_primary_action_state()
+            event_bus.notify.emit("warning", "Hàng đợi đang trống. Vui lòng thêm tệp âm thanh!", 2500)
+            return
+
+        ordered_queue = [{"path": p} for p in paths] if paths else self.queue_panel.get_ordered_audio_paths(only_selected=True)
+        if not ordered_queue:
+            self._sync_primary_action_state()
+            event_bus.notify.emit("warning", "Chọn ít nhất một clip trong Media Pool để trích xuất!", 3000)
+            return
+        tree = self.queue_panel.tree_widget
+        for it in ordered_queue:
+            lang = tree.get_language(it["path"])
+            if lang:
+                it["language"] = lang  # Ngôn ngữ đánh dấu riêng (chuột phải > Ngôn ngữ của clip)
+            regions = tree.get_language_regions(it["path"])
+            if regions:
+                it["language_regions"] = regions  # Vùng In/Out đánh dấu ngôn ngữ (giờ của media)
+
+        dynamic_config = self.dynamic_panel.get_config()
+        model_key = dynamic_config.get("model_size") or dynamic_config.get("model_label")
+        if not model_key or model_key == "Chưa tìm thấy Model":
+            self._sync_primary_action_state()
+            event_bus.notify.emit("error", "Vui lòng chọn Model AI trong Cài đặt!", 3000)
+            self._toggle_config_overlay()
+            return
+
+        dynamic_config["model_size"] = model_key
+        dynamic_config["model_label"] = dynamic_config.get("model_label") or model_key
+        output_formats = dynamic_config.get("output_formats") or [dynamic_config.get("output_format", "srt")]
+
+        self.queue_panel.reset_all_status()
+        options = ProcessingOptions.from_dict(dynamic_config)
+        self._run_paths = [it["path"] for it in ordered_queue]
+
+        self.task_manager.start_processing(
+            queue_snapshot=ordered_queue,
+            options=options,
+            output_formats=output_formats,
+            output_configs=self.queue_manager.get_overrides()
+        )
+        self._set_ui_running_lock(True)
+        self._sync_primary_action_state()
+
+    def _on_notify(self, level: str, message: str, duration_ms: int = 3000):
+        # duration 0 = trạng thái "đang làm" kéo dài: hiện ở chân trang thay vì toast không tự tắt
+        if duration_ms <= 0:
+            self._show_activity(message, None)
+            return
+        from src.core.system_settings import SystemSettingsManager
+        if level in ("info", "success") and not SystemSettingsManager().settings.show_info_toasts:
+            return
+        self.toast_manager.show_toast(level, message, duration_ms)
+
+    def _show_activity(self, message: str, progress: int | None = None):
+        # Hiện ở chân MỌI trang: người dùng chuyển trang khi đang chạy vẫn thấy tiến trình
+        for footer in self._footers:
+            footer.set_activity(message, progress)
+
+    def _on_activity(self, message: str, progress: int):
+        if message:
+            self._show_activity(message, progress)
+        else:
+            self._clear_activity()
+
+    def _clear_activity(self):
+        for footer in self._footers:
+            footer.clear_activity()
+
+    def _update_progress(self, msg, val=None):
+        self._show_activity(msg, int(val) if val is not None else 0)
+
+    def _on_file_status(self, audio_path: str, status_code: str, detail: str | None):
+        self.queue_panel.set_file_status(audio_path, status_code, detail)
+
+    def _set_ui_running_lock(self, is_running: bool):
+        if hasattr(self.dynamic_panel, "set_running_state"):
+            self.dynamic_panel.set_running_state(is_running)
+        self.queue_panel.set_running_lock(is_running)
+        if hasattr(self, "media_studio") and self.media_studio:
+            self.media_studio.set_timeline_edit_locked(
+                is_running,
+                "Đang tạo phụ đề — tạm khoá chỉnh sửa timeline cho đến khi hoàn tất.",
+            )
+
+    def _on_dispatch_to_caption(self, paths: list[str]):
+        if not paths:
+            return
+        self._set_timeline_media(paths)
+        self._focus_script_editor()
+
+    def _on_dispatch_to_audio(self, paths: list[str]):
+        if not paths:
+            return
+        self.show_workspace()
+        self._show_page(2)
+        if os.path.exists(paths[0]):
+            self._set_timeline_media([paths[0]])
+
+    def _sync_script_to_autoedit(self):
+        """Đồng bộ kịch bản thời gian thực từ ScriptEditorViewModel sang AutoEditPanel."""
+        media_paths, raw_srt = self._resolve_active_media_and_script()
+        if hasattr(self, "auto_edit_panel"):
+            self.auto_edit_panel.set_active_media(media_paths, raw_srt)
+
+    def _on_dispatch_to_autoedit(self, paths: list[str], srt_text: str = ""):
+        if not paths:
+            return
+        self.show_workspace()
+        self._show_page(3)
+        clean_paths = [AssetService.clean_unicode_path(p) for p in paths if os.path.exists(AssetService.clean_unicode_path(p))]
+
+        final_srt = srt_text
+        if not final_srt.strip():
+            # Ưu tiên lấy kịch bản đang biên tập trên giao diện trước khi fallback đọc đĩa
+            _, final_srt = self._resolve_active_media_and_script()
+
+        if hasattr(self, "auto_edit_panel"):
+            self.auto_edit_panel.set_active_media(clean_paths, final_srt)
+
+    def _action_transition_to_autoedit(self):
+        media_paths, raw_srt = self._resolve_active_media_and_script()
+        if self._timeline_has_gaps():
+            # Dựng phim vẫn ghép media nối đuôi: khoảng trống trên timeline làm phụ đề lệch về trước
+            event_bus.notify.emit("warning", "Timeline có khoảng trống giữa các clip: tab Dựng phim chưa hỗ trợ, phụ đề sẽ lệch.", 4500)
+        self.auto_edit_panel.set_active_media(media_paths, raw_srt)
+        self._show_page(3)
+
+    def _resolve_active_media_and_script(self) -> tuple[list[str], str]:
+        # Media của sequence đang mở (track A1, theo thời gian); chưa có thì clip đang chọn, rồi toàn bộ Media Pool
+        timeline_paths = self.media_studio.timeline_media_paths()
+        ordered = ([{"path": p} for p in timeline_paths] or self.queue_panel.get_ordered_audio_paths(only_selected=True)
+                   or self.queue_panel.get_ordered_audio_paths())
+        media_paths = [AssetService.clean_unicode_path(it["path"] if isinstance(it, dict) else str(it)) for it in ordered]
+        media_paths = [p for p in media_paths if os.path.exists(p)]
+
+        # Ép đồng bộ dữ liệu UI mới nhất xuống ViewModel trước khi lấy để đảm bảo Auto Edit dùng đúng bản nháp
+        if hasattr(self, "script_editor_panel") and self.script_editor_panel.editor_stack.currentIndex() == 0:
+            self.script_editor_panel.vm.update_blocks_cache(self.script_editor_panel.virtual_list.get_blocks())
+
+        # Single Source of Truth: Ưu tiên tuyệt đối kịch bản đang hiển thị/chỉnh sửa trong ScriptEditorViewModel (bỏ qua khối bị tắt)
+        blocks = [
+            b for b in self.script_editor_panel.vm.blocks
+            if not getattr(b, "is_header_metadata", False) and not b.is_metadata and not getattr(b, "disabled", False)
+        ]
+        raw_srt = ""
+        if not blocks and len(media_paths) > 0:
+            # Chỉ đọc đĩa khi ScriptEditor hoàn toàn chưa nạp dữ liệu nào
+            _, full_merged_blocks, _, _ = AssetService.prepare_captions_for_editing(
+                media_paths, self.queue_manager.get_overrides()
+            )
+            if full_merged_blocks:
+                blocks = full_merged_blocks
+
+        if blocks:
+            srt_lines = []
+            for i, b in enumerate(blocks, 1):
+                srt_lines.append(f"{i}\n{b.start} --> {b.end}\n{b.text.strip()}\n")
+            raw_srt = "\n".join(srt_lines)
+        return media_paths, raw_srt
+
+    def _open_output_dir(self):
+        if self.last_output_dir and os.path.exists(self.last_output_dir):
+            open_directory(self.last_output_dir)
+
+    def _on_worker_error(self, err_msg: str):
+        # Lỗi giữa chừng khi tạo phụ đề vùng: bỏ danh sách vùng để lần trích xuất sau không bị ghép nhầm
+        jobs, self._region_jobs = getattr(self, "_region_jobs", None), None
+        for j in jobs or []:
+            if os.path.exists(j["wav"]):
+                os.remove(j["wav"])
+        self._set_ui_running_lock(False)
+        self._clear_activity()
+        self._sync_primary_action_state()
+        QMessageBox.critical(self, "Lỗi", err_msg)
+
+    def eventFilter(self, watched, event):
+        etype = event.type()
+        if etype not in (QEvent.ShortcutOverride, QEvent.KeyPress):
+            return super().eventFilter(watched, event)
+
+        # Không chặn phím khi menu ngữ cảnh / menu bar hoặc hộp thoại modal đang mở
+        if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
+            return super().eventFilter(watched, event)
+
+        video_preview = getattr(getattr(self, "media_studio", None), "video_preview", None)
+        is_fullscreen = bool(video_preview and getattr(video_preview, "_is_fullscreen", False))
+        active_win = QApplication.activeWindow()
+        if active_win is not self and not (is_fullscreen and active_win is video_preview):
+            return super().eventFilter(watched, event)
+
+        key = event.key()
+        mods = clean_modifiers(event.modifiers())
+        is_typing = is_typing_in_text_input()
+
+        if key == Qt.Key_Escape and not event.isAutoRepeat():
+            if is_fullscreen:
+                if etype == QEvent.ShortcutOverride:
+                    event.accept()
+                    return True
+                video_preview.toggle_fullscreen()
+                event.accept()
+                return True
+            if self._settings_open and not is_typing:
+                if etype == QEvent.ShortcutOverride:
+                    event.accept()
+                    return True
+                self._cancel_settings()
+                event.accept()
+                return True
+            return super().eventFilter(watched, event)
+
+        if self._settings_open:
+            return super().eventFilter(watched, event)
+
+        dispatcher = getattr(self, "_shortcut_dispatcher", None)
+        if dispatcher is not None:
+            media_loaded = bool(hasattr(self, "media_studio") and self.media_studio and self.media_studio.is_loaded)
+            if dispatcher.handle_event(
+                event,
+                is_typing=is_typing,
+                media_loaded=media_loaded,
+                is_fullscreen=is_fullscreen,
+            ):
+                return True
+
+        return super().eventFilter(watched, event)
+
+    def _toggle_system_xray(self):
+        """Context-Aware UI Inspector (Kích hoạt toàn cục bằng Ctrl+Alt+D)"""
+        if not hasattr(self, '_xray_enabled'):
+            self._xray_enabled = False
+            self._xray_target_panel = None
+            self._xray_original_css = ""
+            self._xray_tooltips = {}
+
+        if self._xray_enabled:
+            # Tắt X-Ray
+            if self._xray_target_panel:
+                self._xray_target_panel.setStyleSheet(self._xray_original_css)
+                for w in self._xray_target_panel.findChildren(QWidget):
+                    w.setToolTip(self._xray_tooltips.get(id(w), ""))
+            self._xray_enabled = False
+            event_bus.notify.emit("info", "🛠 X-Ray Inspector: ĐÃ TẮT", 1500)
+            return
+
+        # Bật X-Ray: Chọn đúng Panel theo ngữ cảnh
+        self._xray_enabled = True
+        idx = self._get_effective_tab_index()
+        if idx == 0:
+            self._xray_target_panel = self.queue_panel
+            panel_name = "File Queue"
+        elif idx == 1:
+            self._xray_target_panel = self.script_editor_panel
+            panel_name = "Script Editor"
+        elif idx == 2:
+            self._xray_target_panel = self.audio_panel
+            panel_name = "Audio Studio"
+        elif idx == 3:
+            self._xray_target_panel = self.auto_edit_panel
+            panel_name = "Auto Edit"
+        else:
+            return
+
+        self._xray_original_css = self._xray_target_panel.styleSheet()
+        self._xray_tooltips.clear()
+        
+        self._xray_target_panel.setStyleSheet(self._xray_original_css + """
+            QWidget { border: 1px solid rgba(255, 0, 0, 0.4); }
+            QPushButton { border: 1px solid rgba(0, 255, 0, 0.8); background-color: rgba(0, 255, 0, 0.1); }
+            QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit { border: 1px solid rgba(0, 0, 255, 0.8); background-color: rgba(0, 0, 255, 0.1); }
+            QLabel { border: 1px dashed rgba(255, 0, 255, 0.5); background-color: transparent; }
+        """)
+        
+        for w in self._xray_target_panel.findChildren(QWidget):
+            self._xray_tooltips[id(w)] = w.toolTip()
+            geom = w.geometry()
+            cname = w.__class__.__name__
+            oname = w.objectName() or 'None'
+            pname = w.parentWidget().objectName() if w.parentWidget() else 'Root'
+            w.setToolTip(f"[{cname}]\nID: {oname}\nParent: {pname}\nSize: {geom.width()} x {geom.height()}\nPos: ({geom.x()}, {geom.y()})")
+            
+        event_bus.notify.emit("success", f"🛠 X-Ray BẬT [{panel_name}] (Di chuột xem thông số)", 3000)
+
+    def _jump_timeline_edge(self, to_end: bool):
+        """Shift+1 / Shift+3: ưu tiên nhảy tới Mark In / Mark Out nếu đang tồn tại; không thì về đầu / cuối timeline."""
+        canvas = self.media_studio.audio_station.timeline_canvas
+        if not to_end:
+            if canvas.mark_in is not None:
+                self._safe_media_seek(int(canvas.mark_in), "Điểm In")
+                return
+            self._safe_media_seek(0, "Đầu timeline")
+            return
+        if canvas.mark_out is not None:
+            self._safe_media_seek(int(canvas.mark_out), "Điểm Out")
+            return
+        self._safe_media_seek(-1, "Cuối timeline")
+
+    def _safe_media_seek(self, target_ms: int, msg: str):
+        if target_ms == -1:
+            target_ms = getattr(self.media_studio.audio_station.audio_engine, "real_duration_ms", 0)
+        self.media_studio.seek(target_ms)
+        event_bus.notify.emit("info", msg, 1000)
+
+    def _jump_subtitle_boundary(self, direction: str):
+        """Ctrl+1 / Ctrl+3: nhảy tới mốc đầu/cuối khối phụ đề trước/sau playhead trên C1."""
+        station = self.media_studio.audio_station
+        # Đang phát thì dừng trước rồi mới nhảy: seek giữa lúc phát làm kim giật (vị trí engine trễ hơn kim đang
+        # chạy) rồi chạy tiếp, người dùng không kịp tinh chỉnh tại mốc
+        station.pause()
+        target = station.timeline_canvas.adjacent_boundary(direction)
+        if target is None:
+            event_bus.notify.emit("info", "Đã ở đầu timeline." if direction == "prev" else "Đã ở cuối timeline.", 1000)
+            return
+        self.media_studio.seek(target)
+        label = "trước" if direction == "prev" else "sau"
+        event_bus.notify.emit("info", f"Mốc cắt {label}: {target / 1000.0:.2f}s", 1000)
+
+    def _jump_marker(self, direction: str):
+        """Shift+M / Ctrl+Shift+M: dừng phát rồi tới đầu marker sau / trước (như Ctrl+1 / Ctrl+3)."""
+        station = self.media_studio.audio_station
+        station.pause()
+        target = station.timeline_canvas.adjacent_marker(direction)
+        if target is None:
+            event_bus.notify.emit("info", "Không còn marker phía sau." if direction == "next" else "Không còn marker phía trước.", 1200)
+            return
+        self.media_studio.seek(target)
+
+    def _timeline_trim(self, op):
+        """Q/E/W: trim khối phụ đề theo playhead; không làm được gì thì báo lý do ngắn."""
+        msg = op(self.media_studio.audio_station.timeline_canvas)
+        if msg:
+            event_bus.notify.emit("info", msg, 2000)
+
+    def _safe_razor_cut(self):
+        if self._is_ai_busy():
+            event_bus.notify.emit("warning", "Đang xử lý AI — không thể cắt khối phụ đề lúc này.", 2500)
+            return
+        if self._get_effective_tab_index() == 1 and hasattr(self, "script_editor_panel"):
+            self.script_editor_panel._action_cut_at_playhead()
+
+    def closeEvent(self, event):
+        if self.task_manager.is_running:
+            from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+            ok = ThemedConfirmDialog.ask_confirm(
+                self,
+                title="Tiến trình AI đang chạy",
+                message="Hệ thống đang trích xuất phụ đề. Thoát ứng dụng ngay bây giờ sẽ hủy tiến trình hiện tại.",
+                icon_name="stop",
+                tone="danger",
+                primary_text="Vẫn thoát",
+                cancel_text="Tiếp tục chạy",
+            )
+            if not ok:
+                event.ignore()
+                return
+        if not self._confirm_leave_project(exiting=True):
+            event.ignore()
+            return
+        QApplication.instance().removeEventFilter(self)
+        if hasattr(self, "api_server") and self.api_server:
+            self.api_server.stop()
+        self.task_manager.clear_memory()
+        event.accept()

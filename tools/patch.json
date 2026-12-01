@@ -1,0 +1,20 @@
+[
+  {
+    "action": "patch_block",
+    "path": "src/ui/theme.py",
+    "search": "QFrame#davinciCapsule QToolButton:checked,\nQFrame#davinciCapsule QToolButton:checked:focus {\n    background-color: #FFFFFF;\n    color: #D97757;\n    border: 1px solid #D6D0C4;\n    margin: 0px;\n    padding: 0px;\n    outline: none;\n    z-index: 1;\n}",
+    "replace": "QFrame#davinciCapsule QToolButton:checked,\nQFrame#davinciCapsule QToolButton:checked:focus {\n    background-color: #FFFFFF;\n    color: #D97757;\n    border: 1px solid #D6D0C4;\n    margin: 0px;\n    padding: 0px;\n    outline: none;\n}"
+  },
+  {
+    "action": "patch_block",
+    "path": "src/services/autoedit/timeline_engine.py",
+    "search": "    if not source_files or not srt_text.strip():\n        logger.info(\"Dữ liệu đầu vào Video hoặc SRT chưa sẵn sàng, giữ Timeline ở trạng thái chờ.\")\n        default_state = {",
+    "replace": "    if not source_files or not srt_text.strip():\n        logger.debug(\"Dữ liệu đầu vào Video hoặc SRT chưa sẵn sàng, giữ Timeline ở trạng thái chờ.\")\n        default_state = {"
+  },
+  {
+    "action": "patch_block",
+    "path": "src/ui/viewmodels/auto_edit_vm.py",
+    "search": "    def recompute_timeline(self, bg: str, settings: dict):\n        state, state_json = AutoEditService.calculate_timeline(\n            selected_bg=bg,\n            runtime_settings=settings,\n            source_video=self.active_media_paths,\n            srt_text=self.active_srt_text,\n            events_json=self.events_json_content\n        )",
+    "replace": "    def recompute_timeline(self, bg: str, settings: dict):\n        if not self.active_media_paths and not self.active_srt_text.strip():\n            return\n        state, state_json = AutoEditService.calculate_timeline(\n            selected_bg=bg,\n            runtime_settings=settings,\n            source_video=self.active_media_paths,\n            srt_text=self.active_srt_text,\n            events_json=self.events_json_content\n        )"
+  }
+]

@@ -1,0 +1,430 @@
+# -*- coding: utf-8 -*-
+"""Headless subtitle parsing, editing, and export operations."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+from typing import Any
+
+from cli_anything.script_extractor.core.session import Session
+from cli_anything.script_extractor.utils.backend import ensure_project_env
+
+ensure_project_env()
+from src.core.types import SubtitleBlock, Word
+from src.processors.acoustic_aligner import block_tokens
+from src.processors.subtitle_formatter import SubtitleFormatter
+from src.processors.text_sanitizer import TextSanitizer
+from src.services.subtitle_document_service import SubtitleDocumentService
+
+
+def _parse_file_to_blocks(path: str) -> list[SubtitleBlock]:
+    abs_p = os.path.abspath(path)
+    if not os.path.isfile(abs_p):
+        raise FileNotFoundError(f"Subtitle file not found: {path}")
+    with open(abs_p, "r", encoding="utf-8-sig", errors="replace") as f:
+        raw = f.read()
+
+    ext = os.path.splitext(abs_p)[1].lower()
+    if ext == ".json":
+        data = json.loads(raw)
+        items = data.get("chunks", data) if isinstance(data, dict) else data
+        blocks = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            it = dict(it)
+            for key in ("start", "end"):
+                if it.get(key) is None and it.get(f"{key}_sec") is not None:
+                    it[key] = float(it[f"{key}_sec"])
+            # from_dict nhận cả giây (float, do transcribe -f json ghi) lẫn "HH:MM:SS,mmm" và giữ mốc
+            # từng từ; mất 'words' thì rechunk/snap về sau chỉ còn nội suy chia đều.
+            blocks.append(SubtitleBlock.from_dict(it))
+        return blocks
+
+    parsed = SubtitleFormatter.parse_srt(raw)
+    return [
+        SubtitleBlock(start=d["start"], end=d["end"], text=d.get("text", ""))
+        for d in parsed
+        if d.get("start") and d.get("end")
+    ]
+
+
+def _sync_words(block: SubtitleBlock) -> None:
+    SubtitleDocumentService.sync_words_to_text(block)
+
+
+def clean_blocks(session: Session, *, fillers: bool = True, hallucinations: bool = True,
+                 target_indices: set[int] | None = None) -> dict[str, Any]:
+    """Xoá câu ảo giác/lặp vòng (TextSanitizer) rồi từ đệm (logic chung với nút "Xoá từ đệm" của GUI)."""
+    session.push_undo()
+    blocks = session.subtitle_blocks
+    dropped: list[dict[str, Any]] = []
+    in_scope = [i for i, b in enumerate(blocks)
+                if not (b.is_metadata or b.locked or b.disabled) and (target_indices is None or i in target_indices)]
+    if hallucinations:
+        bad = {i for i in in_scope if TextSanitizer.is_hallucination(blocks[i].text.strip())}
+        dropped += [{"index": i, "text": blocks[i].text, "reason": "hallucination"} for i in sorted(bad)]
+        keep_idx = [i for i in range(len(blocks)) if i not in bad]
+        blocks = [blocks[i] for i in keep_idx]
+        in_scope = {keep_idx.index(i) for i in in_scope if i not in bad}
+        orig_index = keep_idx
+    else:
+        in_scope, orig_index = set(in_scope), list(range(len(blocks)))
+    removed_fillers = 0
+    if fillers:
+        blocks, removed_fillers, filler_only = SubtitleDocumentService.remove_fillers(blocks, in_scope)
+        dropped += [{"index": orig_index[i], "text": session.subtitle_blocks[orig_index[i]].text,
+                     "reason": "filler_only"} for i in filler_only]
+    session.subtitle_blocks = blocks
+    return {"removed_fillers": removed_fillers, "dropped_blocks": sorted(dropped, key=lambda d: d["index"]),
+            "count": len(blocks)}
+
+
+def blocks_to_dicts(blocks: list[SubtitleBlock]) -> list[dict[str, Any]]:
+    out = []
+    for idx, b in enumerate(blocks):
+        out.append({
+            "index": idx,
+            "start": b.start,
+            "end": b.end,
+            "start_ms": b.start_ms,
+            "end_ms": b.end_ms,
+            "duration_ms": max(0, b.end_ms - b.start_ms),
+            "text": b.text,
+            "locked": b.locked,
+            "disabled": b.disabled,
+            "is_metadata": b.is_metadata,
+        })
+    return out
+
+
+def _blocks_to_chunks(blocks: list[SubtitleBlock]) -> list[dict[str, Any]]:
+    chunks = []
+    for b in blocks:
+        if b.is_metadata or b.disabled:
+            continue
+        c: dict[str, Any] = {"start": b.start_ms / 1000.0, "end": b.end_ms / 1000.0, "text": b.text}
+        if b.words:
+            # Chỉ JSON ghi trường này (SRT/VTT/TXT bỏ qua) để vòng nạp → sửa → xuất không rơi mốc từ
+            c["words"] = [{"start": w.start, "end": w.end, "word": w.word} for w in b.words]
+        chunks.append(c)
+    return chunks
+
+
+def load_subtitles(session: Session, path: str) -> dict[str, Any]:
+    blocks = _parse_file_to_blocks(path)
+    session.push_undo()
+    session.subtitle_path = os.path.abspath(path)
+    session.subtitle_blocks = blocks
+    return inspect_subtitles(session)
+
+
+def inspect_subtitles(session: Session) -> dict[str, Any]:
+    blocks = session.subtitle_blocks
+    total_ms = max((b.end_ms for b in blocks if not b.is_metadata), default=0)
+    return {
+        "subtitle_path": session.subtitle_path,
+        "count": len(blocks),
+        "total_duration_ms": total_ms,
+        "disabled_count": sum(1 for b in blocks if b.disabled),
+        "locked_count": sum(1 for b in blocks if b.locked),
+    }
+
+
+def list_blocks(session: Session, limit: int = 0, offset: int = 0) -> dict[str, Any]:
+    items = blocks_to_dicts(session.subtitle_blocks)
+    sliced = items[offset: offset + limit] if limit > 0 else items[offset:]
+    return {"total": len(items), "offset": offset, "count": len(sliced), "blocks": sliced}
+
+
+def edit_block(
+    session: Session,
+    index: int,
+    *,
+    text: str | None = None,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    locked: bool | None = None,
+    disabled: bool | None = None,
+) -> dict[str, Any]:
+    blocks = session.subtitle_blocks
+    if index < 0 or index >= len(blocks):
+        raise IndexError(f"Block index out of range: {index}")
+    b = blocks[index]
+    if b.locked and locked is not False and any(v is not None for v in (text, start_ms, end_ms, disabled)):
+        raise ValueError(f"Block {index} is locked.")
+    session.push_undo()
+    b = session.subtitle_blocks[index]
+    if text is not None:
+        b.text = text
+        _sync_words(b)
+    if start_ms is not None:
+        b.start = SubtitleBlock.ms_to_srt_time(max(0, int(start_ms)))
+    if end_ms is not None:
+        b.end = SubtitleBlock.ms_to_srt_time(max(b.start_ms + 40, int(end_ms)))
+    if locked is not None:
+        b.locked = bool(locked)
+    if disabled is not None:
+        b.disabled = bool(disabled)
+    return blocks_to_dicts(session.subtitle_blocks)[index]
+
+
+def split_block(session: Session, index: int, at_ms: int) -> dict[str, Any]:
+    if index < 0 or index >= len(session.subtitle_blocks):
+        raise IndexError(f"Block index out of range: {index}")
+    b = session.subtitle_blocks[index]
+    if not (b.start_ms < at_ms < b.end_ms):
+        raise ValueError(f"at_ms ({at_ms}) must lie strictly inside [{b.start_ms}, {b.end_ms}].")
+    session.push_undo()
+    new_blocks, new_idx = SubtitleDocumentService.split_block_at_time(session.subtitle_blocks, int(at_ms), min_slice_ms=40)
+    if new_idx == -1:
+        session.undo()
+        raise ValueError(f"Could not split block {index} at {at_ms}ms.")
+    session.subtitle_blocks = new_blocks
+    return {"new_index": new_idx, "count": len(new_blocks), "blocks": blocks_to_dicts(new_blocks)[index:new_idx + 1]}
+
+
+def merge_blocks(session: Session, indices: list[int]) -> dict[str, Any]:
+    idx_set = set(indices)
+    if len(idx_set) < 2:
+        raise ValueError("Provide at least 2 block indices to merge.")
+    session.push_undo()
+    new_blocks, merged_idx = SubtitleDocumentService.merge_blocks(session.subtitle_blocks, idx_set)
+    if merged_idx == -1:
+        session.undo()
+        raise ValueError("Failed to merge selected blocks.")
+    session.subtitle_blocks = new_blocks
+    return {"merged_index": merged_idx, "count": len(new_blocks), "block": blocks_to_dicts(new_blocks)[merged_idx]}
+
+
+def snap_blocks(session: Session, gap_ms: int = 800, target_indices: set[int] | None = None) -> dict[str, Any]:
+    session.push_undo()
+    new_blocks, snapped = SubtitleDocumentService.snap_adjacent_blocks(
+        session.subtitle_blocks, int(gap_ms), target_indices=target_indices)
+    session.subtitle_blocks = new_blocks
+    return {"snapped_count": snapped, "count": len(new_blocks)}
+
+
+def rechunk(session: Session, audio_paths: list[str], method: str, target_indices: set[int] | None = None,
+            **params: Any) -> dict[str, Any]:
+    """Tái cấu trúc khối bằng SubtitleDocumentService.rechunk_blocks (cùng engine với hộp thoại Rechunk của GUI).
+
+    params: các tham số còn lại của rechunk_blocks (đã quy đổi sẵn ở tầng CLI). Khối khoá/tắt giữ nguyên chỗ.
+    """
+    audio_list = []
+    for p in audio_paths:
+        abs_p = os.path.abspath(p)
+        if not os.path.isfile(abs_p):
+            raise FileNotFoundError(f"Audio/video file not found: {p}")
+        audio_list.append(abs_p)
+    if method == "smart" and not audio_list:
+        raise ValueError("--method smart cần --audio <file audio/video gốc> để đo nhịp thở.")
+
+    # Engine có thể sửa tại chỗ trên object khối (GUI cũng đưa bản sao vào) nên chạy trên bản sao
+    new_blocks, old_n, new_n = SubtitleDocumentService.rechunk_blocks(
+        copy.deepcopy(session.subtitle_blocks), audio_list,
+        method=method, smart_pacing_mode=(method == "smart"), target_indices=target_indices, **params
+    )
+    changed = new_n > 0
+    # Chỉ ghi lịch sử hoàn tác khi thật sự đổi, giống GUI
+    if changed:
+        session.push_undo()
+        session.subtitle_blocks = new_blocks
+    return {
+        "method": method,
+        "changed": changed,
+        "rebuilt_from": old_n,
+        "rebuilt_to": new_n,
+        "count": len(session.subtitle_blocks),
+    }
+
+
+def replace_text(session: Session, find: str, replace: str, *, match_case: bool = False, is_regex: bool = False) -> dict[str, Any]:
+    session.push_undo()
+    new_blocks, total, affected = SubtitleDocumentService.replace_all(
+        session.subtitle_blocks, find, replace, match_case, is_regex
+    )
+    for i in affected:
+        if 0 <= i < len(new_blocks):
+            _sync_words(new_blocks[i])
+    session.subtitle_blocks = new_blocks
+    return {"replacements": total, "affected_blocks": sorted(affected)}
+
+
+def delete_blocks(session: Session, indices: list[int]) -> dict[str, Any]:
+    idx_set = set(indices)
+    session.push_undo()
+    new_blocks = SubtitleDocumentService.delete_blocks(session.subtitle_blocks, idx_set)
+    removed = len(session.subtitle_blocks) - len(new_blocks)
+    session.subtitle_blocks = new_blocks
+    return {"removed": removed, "count": len(new_blocks)}
+
+
+def transform_case(session: Session, mode: str, target_indices: set[int] | None = None) -> dict[str, Any]:
+    """Kiểu chữ giống menu "Kiểu chữ" của GUI (SubtitleDocumentService.transform_string_case)."""
+    if mode not in ("sentence", "title", "upper", "lower"):
+        raise ValueError("mode must be one of: sentence | title | upper | lower")
+    changes: dict[int, str] = {}
+    for idx, b in enumerate(session.subtitle_blocks):
+        if target_indices is not None and idx not in target_indices:
+            continue
+        if b.is_metadata or b.locked or b.disabled or not b.text.strip():
+            continue
+        new_txt = SubtitleDocumentService.transform_string_case(b.text, mode)
+        if new_txt != b.text:
+            changes[idx] = new_txt
+    if changes:  # Chỉ ghi lịch sử hoàn tác khi thật sự đổi, giống GUI
+        session.push_undo()
+        for idx, new_txt in changes.items():
+            b = session.subtitle_blocks[idx]
+            b.text = new_txt
+            _sync_words(b)
+    return {"mode": mode, "changed_blocks": len(changes)}
+
+
+def indices_in_range(session: Session, start_ms: int | None, end_ms: int | None) -> set[int] | None:
+    """Câu chạm khoảng [start, end) như phạm vi "In/Out (N câu)" của GUI (VisualTimeline._blocks_in_range).
+
+    None = không giới hạn (toàn bộ). Thiếu một đầu thì lấy tới đầu/cuối kịch bản.
+    """
+    if start_ms is None and end_ms is None:
+        return None
+    s = 0 if start_ms is None else int(start_ms)
+    e = (1 << 62) if end_ms is None else int(end_ms)
+    if e <= s:
+        raise ValueError(f"Khoảng không hợp lệ: Out ({e}ms) phải lớn hơn In ({s}ms).")
+    return {i for i, b in enumerate(session.subtitle_blocks) if b.end_ms > s and b.start_ms < e}
+
+
+def _range_chunks(blocks: list[SubtitleBlock], in_ms: int, out_ms: int, rebase: bool) -> list[dict[str, Any]]:
+    """Câu trong [in, out) như Xuất > Phụ đề của vùng In/Out (AppWindow._export_timeline_captions).
+
+    Cắt theo mép vùng, bỏ mảnh < 20ms, rebase = dời gốc về 0 tại điểm In để khớp đoạn media xuất cùng vùng.
+    """
+    shift = in_ms / 1000.0 if rebase else 0.0
+    out = []
+    for b in blocks:
+        if b.is_metadata or b.disabled or b.end_ms <= in_ms or b.start_ms >= out_ms:
+            continue
+        s_cut, e_cut = max(b.start_ms, in_ms), min(b.end_ms, out_ms)
+        if e_cut - s_cut < 20:
+            continue
+        c: dict[str, Any] = {"start": s_cut / 1000.0 - shift, "end": e_cut / 1000.0 - shift, "text": b.text}
+        if b.words:
+            kept = [w for w in b.words if s_cut / 1000.0 <= (w.start + w.end) / 2.0 < e_cut / 1000.0]
+            if kept:
+                c["words"] = [{"start": round(w.start - shift, 3), "end": round(w.end - shift, 3), "word": w.word}
+                              for w in kept]
+        out.append(c)
+    return out
+
+
+def _collect_project_markers(
+    session: Session,
+    start_ms: int | None,
+    end_ms: int | None,
+    rebase: bool,
+) -> list[dict[str, Any]]:
+    """Thu thập marker của sequence/clip để xuất kèm SRT/VTT/TXT; cắt theo vùng nếu có start_ms/end_ms."""
+    seq = getattr(session, "sequence", None)
+    if seq is None or not getattr(seq, "markers_enabled", True):
+        return []
+    entries: list[tuple[int, int, str, str]] = []
+    for m in getattr(seq, "markers", []) or []:
+        s = int(m.get("start", 0))
+        e = int(m.get("end", s))
+        entries.append((s, e, (m.get("name") or "Marker").strip(), (m.get("note") or "").strip()))
+    for c in seq.all_clips() if hasattr(seq, "all_clips") else []:
+        c_start = int(c.get("start_ms", 0))
+        c_in = int(c.get("in_ms", 0) or 0)
+        sp = float(c.get("speed", 1.0) or 1.0)
+        for m in c.get("markers", []) or []:
+            s = c_start + int(round((int(m.get("start", 0)) - c_in) / sp))
+            e = c_start + int(round((int(m.get("end", m.get("start", 0))) - c_in) / sp))
+            entries.append((s, e, (m.get("name") or "Marker").strip(), (m.get("note") or "").strip()))
+
+    out: list[dict[str, Any]] = []
+    has_range = start_ms is not None or end_ms is not None
+    r_s = int(start_ms or 0)
+    r_e = int(end_ms) if end_ms is not None else (1 << 62)
+    for s_ms, e_ms, name, note in entries:
+        if has_range:
+            if e_ms < r_s or s_ms > r_e:
+                continue
+            s_ms = max(r_s, s_ms)
+            e_ms = min(r_e, e_ms)
+            if rebase:
+                s_ms -= r_s
+                e_ms -= r_s
+        if e_ms > s_ms or note:
+            out.append({"start_ms": s_ms, "end_ms": e_ms, "name": name, "note": note})
+    return out
+
+
+def ai_fix_markers(session: Session, marker_index: int | None = None) -> dict[str, Any]:
+    """Dùng AI (LLM) sửa phụ đề trong các marker vùng có ghi chú/comment trên project đang mở."""
+    from src.processors.marker_ai_fixer import fix_subtitles_with_marker_comments
+
+    seq = getattr(session, "sequence", None)
+    if seq is None:
+        raise ValueError("Chưa nạp project (--project) chứa marker.")
+    markers = _collect_project_markers(session, None, None, False)
+    if marker_index is not None:
+        all_seq = sorted(getattr(seq, "markers", []) or [], key=lambda x: int(x.get("start", 0)))
+        if marker_index < 0 or marker_index >= len(all_seq):
+            raise IndexError(f"Marker index out of range: {marker_index}")
+        m = all_seq[marker_index]
+        markers = [{
+            "start_ms": int(m.get("start", 0)),
+            "end_ms": int(m.get("end", m.get("start", 0))),
+            "name": (m.get("name") or "Marker").strip(),
+            "note": (m.get("note") or "").strip(),
+        }]
+    regions = [r for r in markers if r["end_ms"] > r["start_ms"] and r["note"]]
+    if not regions:
+        raise ValueError("Không có marker vùng nào có ghi chú/comment để AI sửa.")
+
+    updated_blocks, stats = fix_subtitles_with_marker_comments(list(session.subtitle_blocks), regions)
+    if stats.get("blocks_modified", 0) > 0 or stats.get("blocks_deleted", 0) > 0:
+        session.push_undo()
+        session.subtitle_blocks = updated_blocks
+    return {**stats, "count": len(session.subtitle_blocks)}
+
+
+def export_subtitles(session: Session, output_path: str, fmt: str | None = None, *,
+                     start_ms: int | None = None, end_ms: int | None = None, rebase: bool = True) -> dict[str, Any]:
+    out_abs = os.path.abspath(output_path)
+    resolved_fmt = (fmt or os.path.splitext(out_abs)[1].lstrip(".") or "srt").lower()
+    if resolved_fmt not in ("srt", "vtt", "txt", "json"):
+        raise ValueError(f"Unsupported subtitle format: {resolved_fmt}")
+    if start_ms is None and end_ms is None:
+        chunks = _blocks_to_chunks(session.subtitle_blocks)
+    else:
+        s = int(start_ms or 0)
+        e = int(end_ms) if end_ms is not None else max((b.end_ms for b in session.subtitle_blocks), default=0)
+        if e <= s:
+            raise ValueError(f"Khoảng không hợp lệ: Out ({e}ms) phải lớn hơn In ({s}ms).")
+        chunks = _range_chunks(session.subtitle_blocks, s, e, rebase)
+        if not chunks:
+            raise ValueError(f"Không có câu phụ đề hoạt động nào trong [{s}..{e}]ms để xuất.")
+    export_markers = _collect_project_markers(session, start_ms, end_ms, rebase) if resolved_fmt in ("srt", "vtt", "txt") else []
+    os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
+    with open(out_abs, "w", encoding="utf-8") as f:
+        if resolved_fmt == "srt":
+            SubtitleFormatter.to_srt(f, chunks, markers=export_markers)
+        elif resolved_fmt == "vtt":
+            SubtitleFormatter.to_vtt(f, chunks, markers=export_markers)
+        elif resolved_fmt == "txt":
+            SubtitleFormatter.to_txt(f, chunks, markers=export_markers)
+        else:
+            SubtitleFormatter.to_json(f, chunks)
+    return {
+        "output": out_abs,
+        "format": resolved_fmt,
+        **({"range_ms": [start_ms, end_ms], "rebased": rebase} if (start_ms is not None or end_ms is not None) else {}),
+        "exported_blocks": len(chunks),
+        **({"exported_markers": len(export_markers)} if export_markers else {}),
+        "size_bytes": os.path.getsize(out_abs),
+    }

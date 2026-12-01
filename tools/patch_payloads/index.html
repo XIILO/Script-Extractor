@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Biên tập Kịch bản</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: "Adobe Clean", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            font-size: 11px;
+            background-color: #1e1e1e;
+            color: #c8c8c8;
+            user-select: none;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* --- NATIVE PREMIERE SCROLLBAR --- */
+        ::-webkit-scrollbar {
+            width: 5px;
+            height: 5px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #1e1e1e;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #383838;
+            border-radius: 2px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #4a4a4a;
+        }
+
+        /* --- HEADER BAR --- */
+        .header-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 5px 8px;
+            background: #252525;
+            border-bottom: 1px solid #303030;
+            flex-shrink: 0;
+            gap: 4px;
+        }
+        .header-title {
+            font-weight: 600;
+            font-size: 11px;
+            letter-spacing: 0.3px;
+            color: #d6d6d6;
+            text-transform: uppercase;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .status-badge {
+            display: flex;
+            align-items: center;
+            font-size: 10px;
+            color: #858585;
+            background: #1a1a1a;
+            padding: 2px 5px;
+            border-radius: 2px;
+            border: 1px solid #333333;
+            flex-shrink: 0;
+        }
+        .status-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background-color: #6e6e6e;
+            margin-right: 4px;
+        }
+        .status-dot.online {
+            background-color: #388e3c;
+        }
+
+        /* --- AUDIO SOURCE SELECTOR BAR --- */
+        .source-bar {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px 6px;
+            background: #222222;
+            border-bottom: 1px solid #2a2a2a;
+            flex-shrink: 0;
+            flex-wrap: wrap;
+        }
+        .source-label {
+            font-size: 10px;
+            color: #888888;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            flex-shrink: 0;
+        }
+        .source-select {
+            flex: 1;
+            min-width: 90px;
+            background: #181818;
+            border: 1px solid #363636;
+            border-radius: 2px;
+            color: #d0d0d0;
+            padding: 2px 4px;
+            font-size: 11px;
+            outline: none;
+        }
+        .source-select:focus {
+            border-color: #1473e6;
+        }
+        .btn-refresh-sources {
+            background: transparent;
+            border: 1px solid #363636;
+            border-radius: 2px;
+            color: #999999;
+            padding: 2px 5px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            height: 20px;
+        }
+        .btn-refresh-sources:hover {
+            background: #2d2d2d;
+            color: #ffffff;
+        }
+        .target-clip-badge {
+            font-size: 10px;
+            color: #8cb8ff;
+            background: #1c2430;
+            border: 1px solid #2a3a50;
+            border-radius: 2px;
+            padding: 2px 5px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            width: 100%;
+            margin-top: 2px;
+        }
+
+        /* --- TOOLBAR --- */
+        .toolbar {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            padding: 3px 6px;
+            background: #202020;
+            border-bottom: 1px solid #2c2c2c;
+            flex-shrink: 0;
+            position: relative;
+            z-index: 50;
+        }
+        .tool-btn {
+            background: transparent;
+            color: #b0b0b0;
+            border: 1px solid transparent;
+            border-radius: 2px;
+            padding: 3px 5px;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            font-size: 11px;
+            height: 22px;
+            flex-shrink: 0;
+            transition: background 0.1s, border-color 0.1s;
+        }
+        .tool-btn:hover:not(:disabled) {
+            background: #2f2f2f;
+            border-color: #3d3d3d;
+            color: #f0f0f0;
+        }
+        .tool-btn:active:not(:disabled) {
+            background: #181818;
+            border-color: #1473e6;
+        }
+        .tool-btn:disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+        }
+        .tool-btn svg {
+            width: 12px;
+            height: 12px;
+            fill: currentColor;
+            flex-shrink: 0;
+            pointer-events: none;
+        }
+        .tool-btn span {
+            pointer-events: none;
+        }
+        .tool-separator {
+            width: 1px;
+            height: 14px;
+            background: #333333;
+            margin: 0 2px;
+            flex-shrink: 0;
+        }
+        .spacer { flex: 1; min-width: 4px; }
+
+        /* --- DROPDOWN MENU --- */
+        .dropdown {
+            position: relative;
+            display: inline-block;
+            flex-shrink: 0;
+        }
+        .dropdown-menu {
+            display: none;
+            position: fixed;
+            background: #252525;
+            border: 1px solid #3d3d3d;
+            border-radius: 3px;
+            box-shadow: 0 6px 16px rgba(0,0,0,0.65);
+            min-width: 200px;
+            z-index: 99999;
+            padding: 4px 0;
+        }
+        .dropdown-menu.show {
+            display: block;
+        }
+        .dropdown-item {
+            padding: 5px 12px;
+            color: #cccccc;
+            font-size: 11px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .dropdown-item:hover {
+            background: #1473e6;
+            color: #ffffff;
+        }
+        .dropdown-divider {
+            height: 1px;
+            background: #353535;
+            margin: 4px 0;
+        }
+
+        /* --- INLINE SEARCH BAR --- */
+        .search-bar {
+            display: none;
+            align-items: center;
+            gap: 3px;
+            padding: 3px 6px;
+            background: #252525;
+            border-bottom: 1px solid #303030;
+            flex-shrink: 0;
+        }
+        .search-bar.active {
+            display: flex;
+        }
+        .search-input {
+            flex: 1;
+            min-width: 50px;
+            background: #181818;
+            border: 1px solid #383838;
+            border-radius: 2px;
+            color: #d8d8d8;
+            padding: 2px 4px;
+            font-size: 11px;
+            outline: none;
+        }
+        .search-input:focus {
+            border-color: #1473e6;
+        }
+
+        /* --- MAIN VIEWPORTS --- */
+        .main-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            position: relative;
+        }
+        .blocks-container {
+            flex: 1;
+            overflow-y: auto;
+            padding: 4px 6px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            scroll-behavior: smooth;
+        }
+        .subtitle-card {
+            background: #252525;
+            border: 1px solid #2f2f2f;
+            border-radius: 2px;
+            padding: 4px 6px;
+            transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+        }
+        .subtitle-card:hover {
+            border-color: #3f3f3f;
+            background-color: #272727;
+        }
+        .subtitle-card.active {
+            border-left: 2px solid #1473e6;
+            background-color: #292929;
+        }
+        /* --- PLAYHEAD ACTIVE HIGHLIGHT (DAW LIVE TRACKING) --- */
+        .subtitle-card.active-playback {
+            border-left: 3px solid #00c853 !important;
+            background-color: #212c22 !important;
+            box-shadow: 0 0 8px rgba(0, 200, 83, 0.25);
+        }
+        .card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 3px;
+            gap: 4px;
+        }
+        .card-time-group {
+            display: flex;
+            align-items: center;
+            gap: 2px;
+            overflow: hidden;
+        }
+        .card-idx {
+            color: #707070;
+            font-size: 10px;
+            font-family: monospace;
+            flex-shrink: 0;
+        }
+        .time-badge {
+            background: #1a1a1a;
+            border: 1px solid #333333;
+            border-radius: 2px;
+            color: #8cb8ff;
+            font-family: monospace;
+            font-size: 9.5px;
+            padding: 1px 3px;
+            cursor: ew-resize;
+            white-space: nowrap;
+            transition: background 0.1s, border-color 0.1s;
+        }
+        .time-badge:hover {
+            border-color: #1473e6;
+            color: #ffffff;
+        }
+        .time-badge.scrubbing {
+            background: #1473e6 !important;
+            color: #ffffff !important;
+            border-color: #3d8bfd !important;
+        }
+        .time-arrow {
+            color: #555555;
+            font-size: 9px;
+        }
+        .card-tools {
+            display: flex;
+            gap: 1px;
+            flex-shrink: 0;
+        }
+        .btn-card {
+            background: transparent;
+            border: 1px solid transparent;
+            color: #888888;
+            border-radius: 2px;
+            cursor: pointer;
+            padding: 1px 3px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 18px;
+        }
+        .btn-card:hover {
+            background: #333333;
+            color: #d8d8d8;
+            border-color: #404040;
+        }
+        .btn-card svg {
+            width: 10px;
+            height: 10px;
+            fill: currentColor;
+        }
+        .card-textarea {
+            width: 100%;
+            background: #1a1a1a;
+            border: 1px solid #303030;
+            border-radius: 2px;
+            color: #e0e0e0;
+            font-size: 11px;
+            line-height: 1.35;
+            padding: 4px;
+            resize: vertical;
+            outline: none;
+            min-height: 36px;
+            font-family: inherit;
+        }
+        .card-textarea:focus {
+            border-color: #1473e6;
+        }
+
+        /* --- DOCUMENT VIEW --- */
+        .doc-container {
+            flex: 1;
+            display: none;
+            padding: 6px;
+        }
+        .doc-textarea {
+            width: 100%;
+            height: 100%;
+            background: #181818;
+            border: 1px solid #303030;
+            border-radius: 2px;
+            color: #e0e0e0;
+            font-family: Consolas, monospace;
+            font-size: 11px;
+            line-height: 1.4;
+            padding: 6px;
+            outline: none;
+            resize: none;
+        }
+        .doc-textarea:focus {
+            border-color: #1473e6;
+        }
+
+        /* --- EMPTY STATE --- */
+        .empty-placeholder {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #606060;
+            gap: 6px;
+            text-align: center;
+            padding: 12px;
+        }
+        .empty-placeholder h4 { color: #858585; font-weight: 500; font-size: 11px; }
+        .empty-placeholder p { font-size: 10px; max-width: 220px; line-height: 1.35; }
+
+        /* --- FOOTER STATUS --- */
+        .footer-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 3px 6px;
+            background: #252525;
+            border-top: 1px solid #303030;
+            font-size: 9.5px;
+            color: #808080;
+            flex-shrink: 0;
+            gap: 4px;
+        }
+        .status-container {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            overflow: hidden;
+            flex: 1;
+        }
+        #status-msg {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        #stats-msg {
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .btn-status-undo {
+            background: #333333;
+            border: 1px solid #444444;
+            color: #8cb8ff;
+            border-radius: 2px;
+            padding: 0 4px;
+            font-size: 9px;
+            cursor: pointer;
+            display: none;
+            flex-shrink: 0;
+        }
+
+        @media (max-width: 320px) {
+            .tool-btn span { display: none; }
+            .tool-btn { padding: 3px 4px; }
+            .header-title { font-size: 10px; }
+        }
+        @media (max-width: 240px) {
+            .source-label { display: none; }
+            .header-bar { padding: 3px 4px; }
+            .time-arrow { display: none; }
+            .time-badge { font-size: 8.5px; }
+            .card-tools .btn-card:not(:last-child):not(:first-child) { display: none; }
+        }
+        @media (max-height: 380px) {
+            .header-bar { display: none; }
+            .target-clip-badge { display: none; }
+            .card-textarea { min-height: 26px; }
+        }
+    </style>
+</head>
+<body>
+    <!-- 1. Header Bar -->
+    <div class="header-bar">
+        <div class="header-title" id="header-title">Biên tập Kịch bản</div>
+        <div class="status-badge">
+            <div class="status-dot" id="backend-dot"></div>
+            <span id="backend-text">AI Offline</span>
+        </div>
+    </div>
+
+    <!-- 2. Audio Source & Track Selector Bar -->
+    <div class="source-bar">
+        <span class="source-label">Nguồn:</span>
+        <select class="source-select" id="select-audio-source">
+            <option value="selection">Clip đang chọn (Selection)</option>
+            <option value="track_0">Track A1 (Toàn bộ)</option>
+        </select>
+        <button class="btn-refresh-sources" id="btn-refresh-sources" title="Quét lại danh sách Clip / Track trên Timeline">↻</button>
+        <div class="target-clip-badge" id="badge-target-clip" title="Clip âm thanh mục tiêu">Đang quét...</div>
+    </div>
+
+    <!-- 3. Toolbar -->
+    <div class="toolbar">
+        <button class="tool-btn" id="btn-import-sequence" title="Nhập phụ đề có sẵn từ Sequence hiện tại để biên tập">
+            <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+            <span>Lấy từ Timeline</span>
+        </button>
+
+        <button class="tool-btn" id="btn-ai-transcribe" title="Nhận diện toàn bộ clip âm thanh theo Nguồn đã chọn">
+            <svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>
+            <span>Trích xuất AI</span>
+        </button>
+
+        <button class="tool-btn" id="btn-open-file" title="Mở tệp kịch bản (*.srt)">
+            <svg viewBox="0 0 24 24"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
+            <span>Mở</span>
+        </button>
+
+        <button class="tool-btn" id="btn-undo" title="Hoàn tác (Ctrl+Z)" disabled>
+            <svg viewBox="0 0 24 24"><path d="M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg>
+        </button>
+        <button class="tool-btn" id="btn-redo" title="Làm lại (Ctrl+Shift+Z / Ctrl+Y)" disabled>
+            <svg viewBox="0 0 24 24"><path d="M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"/></svg>
+        </button>
+
+        <div class="dropdown">
+            <button class="tool-btn" id="btn-format-menu" title="Định dạng và tái cấu trúc">
+                <svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>
+                <span>Định dạng ▾</span>
+            </button>
+            <div class="dropdown-menu" id="format-dropdown">
+                <div class="dropdown-item" id="act-snap-captions">Snap khít khoảng hở (&lt; 800ms)</div>
+                <div class="dropdown-item" id="act-clean-fillers">Dọn từ đệm rác (ờ, ừm, à thì...)</div>
+                <div class="dropdown-divider"></div>
+                <div class="dropdown-item" id="act-case-sentence">Viết hoa đầu câu (Sentence case)</div>
+                <div class="dropdown-item" id="act-case-title">Viết hoa từng từ (Title Case)</div>
+                <div class="dropdown-item" id="act-case-upper">VIẾT HOA TOÀN BỘ</div>
+                <div class="dropdown-item" id="act-case-lower">viết thường toàn bộ</div>
+                <div class="dropdown-divider"></div>
+                <div class="dropdown-item" id="act-rechunk">Tái cấu trúc 10 từ / khối</div>
+                <div class="dropdown-divider"></div>
+                <div class="dropdown-item" id="act-restore-original">Khôi phục bản gốc ban đầu</div>
+                <div class="dropdown-item" id="act-restore-session">Khôi phục phiên làm việc trước</div>
+            </div>
+        </div>
+
+        <div class="tool-separator"></div>
+
+        <button class="tool-btn" id="btn-search-toggle" title="Tìm kiếm & Thay thế (Ctrl+F)">
+            <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+        </button>
+
+        <button class="tool-btn" id="btn-view-toggle" title="Chuyển chế độ Khối / Văn bản">
+            <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
+        </button>
+
+        <div class="spacer"></div>
+
+        <button class="tool-btn" id="btn-apply-timeline" title="Cập nhật kịch bản vào Caption Track của Premiere">
+            <svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+            <span>Gắn vào Timeline</span>
+        </button>
+
+        <button class="tool-btn" id="btn-clear-script" title="Đóng kịch bản hiện tại">
+            <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+    </div>
+
+    <!-- 4. Search Bar -->
+    <div class="search-bar" id="search-bar">
+        <input type="text" class="search-input" id="input-find" placeholder="Tìm kiếm...">
+        <input type="text" class="search-input" id="input-replace" placeholder="Thay thế...">
+        <button class="tool-btn" id="btn-do-find">Tìm</button>
+        <button class="tool-btn" id="btn-do-replace-all">Thay hết</button>
+        <button class="tool-btn" id="btn-close-search">✕</button>
+    </div>
+
+    <!-- 5. Main Body -->
+    <div class="main-container">
+        <div class="blocks-container" id="blocks-view">
+            <div class="empty-placeholder" id="empty-view">
+                <h4>CHƯA CÓ KỊCH BẢN</h4>
+                <p>Chọn các clip trên Timeline rồi bấm <b>[Trích xuất AI]</b>, hoặc bấm <b>[Lấy từ Timeline]</b> nếu Sequence đã có phụ đề.</p>
+            </div>
+        </div>
+
+        <div class="doc-container" id="doc-view">
+            <textarea class="doc-textarea" id="doc-text-area" placeholder="Soạn thảo kịch bản văn bản tại đây..."></textarea>
+        </div>
+    </div>
+
+    <!-- 6. Footer Status -->
+    <div class="footer-bar">
+        <div class="status-container">
+            <span id="status-msg">Sẵn sàng.</span>
+            <button class="btn-status-undo" id="btn-quick-undo">Hoàn tác</button>
+        </div>
+        <span id="stats-msg">0 khối | 00:00</span>
+    </div>
+
+    <input type="file" id="file-picker" accept=".srt,.vtt,.txt" style="display: none;">
+
+    <script src="./CSInterface.js"></script>
+    <script src="./main.js"></script>
+</body>
+</html>

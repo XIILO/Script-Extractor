@@ -1,0 +1,59 @@
+<clipitem id="clipitem_v_{{ item.id }}">
+    <name>{{ item.name }}</name>
+    <enabled>TRUE</enabled>
+    <duration>{{ item.file.duration | default(item.duration) }}</duration>
+    <rate>
+        <timebase>{{ fps }}</timebase>
+        <ntsc>FALSE</ntsc>
+    </rate>
+    <start>{{ item.start }}</start>
+    <end>{{ item.end }}</end>
+    <in>{{ item.in_point | default(0) }}</in>
+    <out>{{ item.out_point | default(item.duration) }}</out>
+    
+    {% if item.is_overlay %}
+    <alphatype>straight</alphatype>
+    {% endif %}
+
+    {% if item.is_first_occurrence | default(true) %}
+    <file id="file_{{ item.file.id }}">
+        <name>{{ item.file.name }}</name>
+        <pathurl>{{ item.file.path }}</pathurl>
+        <rate>
+            <timebase>{{ fps }}</timebase>
+            <ntsc>FALSE</ntsc>
+        </rate>
+        <duration>{{ item.file.duration | default(item.duration) }}</duration>
+        <media>
+            <video>
+                <samplecharacteristics>
+                    <rate><timebase>{{ fps }}</timebase><ntsc>FALSE</ntsc></rate>
+                    <width>{{ item.file.width | default(master_width) }}</width>
+                    <height>{{ item.file.height | default(master_height) }}</height>
+                    <pixelaspectratio>square</pixelaspectratio>
+                    <fielddominance>none</fielddominance>
+                </samplecharacteristics>
+            </video>
+            {% if item.has_audio %}
+            <audio>
+                <samplecharacteristics>
+                    <depth>16</depth>
+                    <samplerate>48000</samplerate>
+                </samplecharacteristics>
+                <channelcount>1</channelcount>
+            </audio>
+            {% endif %}
+        </media>
+    </file>
+    {% else %}
+    <file id="file_{{ item.file.id }}" />
+    {% endif %}
+
+    {% if item.filters %}
+        {% for filter in item.filters %}
+            {% if filter.type == 'motion' %}
+                {% include 'components/comp_filter_motion.xml' %}
+            {% endif %}
+        {% endfor %}
+    {% endif %}
+</clipitem>

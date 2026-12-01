@@ -1,0 +1,204 @@
+# -*- coding: utf-8 -*-
+"""
+File dự án (.sesproj, JSON) như project của Premiere: lưu Media Pool + các Sequence.
+Phụ đề KHÔNG nằm trong dự án: nguồn sự thật vẫn là file SRT cạnh từng media (Media Pool tự dò lại khi mở dự án),
+nên mở dự án ở máy khác hay sửa SRT bằng công cụ khác vẫn khớp.
+"""
+import json
+import os
+import re
+import time
+
+from src.core.logger import logger
+from src.core.sequence import Sequence, Track
+
+PROJECT_EXT = ".sesproj"
+PROJECT_FILTER = "Dự án Script Extractor (*.sesproj)"
+PROJECT_VERSION = 1
+MAX_RECENT = 12
+
+_CLIP_KEYS = ("path", "name", "start_ms", "end_ms", "in_ms", "media_dur_ms", "has_video", "speed", "src_dur_ms", "captions_linked", "locked", "disabled")
+
+
+def _clip_to_dict(clip: dict) -> dict:
+    data = {k: clip[k] for k in _CLIP_KEYS if k in clip}
+    if clip.get("markers"):
+        # Chép từng marker: snapshot hoàn tác không được dùng chung list với clip đang sửa
+        data["markers"] = [dict(m) for m in clip["markers"]]
+    color = clip.get("color")
+    # QColor (dựng từ Media Pool) hoặc chuỗi hex (nạp từ dự án): canvas nhận cả hai
+    data["color"] = color.name() if hasattr(color, "name") else color
+    return data
+
+
+def sequence_to_dict(seq: Sequence) -> dict:
+    """Clip có hình nằm trên MỘT track video và MỘT track âm thanh bằng chính một dict: lưu theo chỉ số để giữ liên kết."""
+    index: dict[int, int] = {}
+    clips: list[dict] = []
+    for t in seq.tracks:
+        for c in t.clips:
+            if id(c) not in index:
+                index[id(c)] = len(clips)
+                clips.append(_clip_to_dict(c))
+    tracks = [{"kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "locked": t.locked,
+               "targeted": bool(getattr(t, "targeted", True)),
+               "caption_source": getattr(t, "caption_source", "") or "",
+               "clips": [index[id(c)] for c in t.clips]} for t in seq.tracks]
+    main = [seq.tracks.index(t) for t in (seq.caption_main, seq.video_main, seq.audio_main)]
+    active_cap = getattr(seq, "active_caption_track", seq.caption_main)
+    active_cap_idx = seq.tracks.index(active_cap) if active_cap in seq.tracks else main[0]
+    return {"name": seq.name, "tracks": tracks, "clips": clips, "main": main, "active_caption": active_cap_idx,
+            "counters": dict(seq._counters),
+            "markers": [dict(m) for m in seq.markers],
+            "markers_enabled": bool(getattr(seq, "markers_enabled", True)),
+            "markers_targeted": bool(getattr(seq, "markers_targeted", True)),
+            "markers_locked": bool(getattr(seq, "markers_locked", False)),
+            "markers_synced": bool(getattr(seq, "markers_synced", True)),
+            "in_out_synced": bool(getattr(seq, "in_out_synced", True))}
+
+
+def sequence_from_dict(data: dict) -> Sequence:
+    seq = Sequence(data.get("name") or "Sequence")
+    clips = [dict(c) for c in data.get("clips", [])]
+    for c in clips:
+        if "markers" in c:
+            c["markers"] = [dict(m) for m in c["markers"]]  # Không dùng chung với snapshot hoàn tác
+    tracks = []
+    for td in data.get("tracks", []):
+        t = Track(td["kind"], td["name"], [clips[i] for i in td.get("clips", []) if 0 <= i < len(clips)],
+                  bool(td.get("muted")), bool(td.get("hidden")), bool(td.get("locked")),
+                  bool(td.get("targeted", True)), str(td.get("caption_source") or ""))
+        tracks.append(t)
+    main = data.get("main") or []
+    if len(tracks) >= 3 and len(main) == 3:
+        seq.tracks = tracks
+        seq.caption_main, seq.video_main, seq.audio_main = (tracks[i] for i in main)
+        active_idx = data.get("active_caption")
+        if isinstance(active_idx, int) and 0 <= active_idx < len(tracks) and tracks[active_idx].kind == "caption":
+            seq.active_caption_track = tracks[active_idx]
+        else:
+            seq.active_caption_track = seq.caption_main
+    seq._counters.update({k: int(v) for k, v in (data.get("counters") or {}).items()})
+    seq.markers = [dict(m) for m in data.get("markers", [])]
+    seq.markers_enabled = bool(data.get("markers_enabled", True))
+    seq.markers_targeted = bool(data.get("markers_targeted", True))
+    seq.markers_locked = bool(data.get("markers_locked", False))
+    seq.markers_synced = bool(data.get("markers_synced", True))
+    seq.in_out_synced = bool(data.get("in_out_synced", True))
+    seq.edited = True
+    return seq
+
+
+def save_project(path: str, pool_state: list, overrides: dict, timeline: Sequence) -> bool:
+    seq_dict = sequence_to_dict(timeline)
+    data = {
+        "app": "Script Extractor Studio",
+        "version": PROJECT_VERSION,
+        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "media_pool": pool_state,
+        "output_overrides": overrides,
+        "timeline": seq_dict,
+    }
+    tmp = path + ".tmp"
+    try:
+        # Ghi atomic: mất điện/lỗi giữa chừng không làm hỏng file dự án đang có
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, default=str)
+        os.replace(tmp, path)
+        return True
+    except OSError as ex:
+        logger.error(f"[Project] Không lưu được dự án '{path}': {ex}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def load_project(path: str) -> dict | None:
+    """{'media_pool', 'output_overrides', 'timeline'}; None nếu file hỏng/không đọc được."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data.get("timeline"), dict):
+            timeline = sequence_from_dict(data["timeline"])
+        else:
+            # Tương thích ngược với tệp dự án cũ có danh sách sequences
+            seqs = data.get("sequences") or []
+            open_idx = int(data.get("open_sequence", 0))
+            if 0 <= open_idx < len(seqs):
+                timeline = sequence_from_dict(seqs[open_idx])
+            elif seqs:
+                timeline = sequence_from_dict(seqs[0])
+            else:
+                timeline = Sequence("Timeline")
+        return {
+            "media_pool": data.get("media_pool", []),
+            "output_overrides": data.get("output_overrides", {}),
+            "timeline": timeline,
+        }
+    except (OSError, ValueError, KeyError, TypeError) as ex:
+        logger.error(f"[Project] Không đọc được dự án '{path}': {ex}")
+        return None
+
+
+def projects_root() -> str:
+    """Nơi app tự tạo thư mục dự án (người dùng chỉ đặt tên, không phải tự chọn chỗ lưu)."""
+    return os.path.join(os.path.expanduser("~"), "Documents", "Script Extractor Studio")
+
+
+def _safe_folder_name(name: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", name).strip().rstrip(". ")
+    return re.sub(r"\s+", " ", cleaned) or "Dự án mới"
+
+
+def suggest_project_name(base: str = "Dự án mới") -> str:
+    """Tên chưa có thư mục trùng: 'Dự án mới', 'Dự án mới 2', ..."""
+    root = projects_root()
+    name, n = base, 1
+    while os.path.exists(os.path.join(root, name)):
+        n += 1
+        name = f"{base} {n}"
+    return name
+
+
+def create_project_folder(name: str) -> str:
+    """Tạo <gốc dự án>/<tên>/ (trùng thì thêm số) và trả về đường dẫn file .sesproj bên trong."""
+    safe = suggest_project_name(_safe_folder_name(name))
+    folder = os.path.join(projects_root(), safe)
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, safe + PROJECT_EXT)
+
+
+def project_name(path: str) -> str:
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+# ---------------- Dự án gần đây (lưu trong system_settings.json) ----------------
+def recent_projects() -> list[dict]:
+    """Dự án gần đây còn tồn tại: [{'path', 'name', 'modified'}], mới mở nhất trước."""
+    from src.core.system_settings import SystemSettingsManager
+    result = []
+    for p in SystemSettingsManager().settings.recent_projects:
+        if os.path.isfile(p):
+            result.append({"path": p, "name": project_name(p),
+                           "modified": time.strftime("%d/%m/%Y %H:%M", time.localtime(os.path.getmtime(p)))})
+    return result
+
+
+def remember_recent(path: str):
+    from src.core.system_settings import SystemSettingsManager
+    manager = SystemSettingsManager()
+    key = os.path.normcase(os.path.abspath(path))
+    items = [p for p in manager.settings.recent_projects if os.path.normcase(os.path.abspath(p)) != key]
+    manager.settings.recent_projects = [os.path.abspath(path)] + items[:MAX_RECENT - 1]
+    manager.save()
+
+
+def forget_recent(path: str):
+    from src.core.system_settings import SystemSettingsManager
+    manager = SystemSettingsManager()
+    key = os.path.normcase(os.path.abspath(path))
+    manager.settings.recent_projects = [p for p in manager.settings.recent_projects
+                                        if os.path.normcase(os.path.abspath(p)) != key]
+    manager.save()

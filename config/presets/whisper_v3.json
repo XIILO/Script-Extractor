@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "updated_at": "2026-11-26T16:44:40+00:00",
+  "presets": {
+    "Mặc Định": {
+      "name": "Mặc Định",
+      "config": {
+        "model_label": "CTranslate2 - Whisper_v3 - large-turbo-v3",
+        "model_size": "D:\\Apps\\Development\\py_projects\\Speech-To-Text-Ctranslate2_GPU\\models\\ctranslate2\\Whisper_v3\\large-turbo-v3",
+        "connect_outputs": false,
+        "language_code": null,
+        "multilingual": false,
+        "auto_vad_language": false,
+        "output_format": "srt",
+        "output_formats": [
+          "srt"
+        ],
+        "break_mode": "natural",
+        "natural_break_use_punctuation": true,
+        "device": "auto",
+        "compute_type": "int8",
+        "cpu_threads": 8,
+        "capitalize_first_letter": false,
+        "capitalize_each_word": false,
+        "uppercase_all": false,
+        "max_words": 15,
+        "max_lines": 2,
+        "line_break_pause_duration_ms": 50,
+        "timestamp_offset_start": 0.0,
+        "timestamp_offset_end": 0.0,
+        "without_timestamps": false,
+        "word_timestamps": true,
+        "add_metadata": false,
+        "beam_size": 2,
+        "temperature": 0.0,
+        "temperature_fallback": true,
+        "hallucination_silence_threshold": 2.0,
+        "repetition_penalty": 1.0,
+        "no_repeat_ngram_size": 3,
+        "condition_on_previous_text": true,
+        "audio_normalization": false,
+        "vad_filter": false,
+        "vad_model": "firered",
+        "vad_threshold": 0.5,
+        "vad_min_silence_duration_ms": 120,
+        "speech_pad_ms": 300,
+        "no_speech_threshold": 0.6,
+        "log_prob_threshold": -1.0,
+        "compression_ratio_threshold": 2.4,
+        "custom_initial_prompt": ""
+      },
+      "updated_at": "2026-11-26T16:40:00+00:00"
+    }
+  }
+}

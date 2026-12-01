@@ -1,0 +1,17 @@
+# ========================================================
+# PRODUCTION LEAN REQUIREMENTS (STRICT RUNTIME ONLY)
+# Python 3.11 (numpy 1.26.4 không có wheel cho 3.12+)
+# ========================================================
+
+Pillow==11.3.0
+PySide6==6.11.1
+av==17.1.0
+ctranslate2==4.8.0
+faster-whisper==1.2.1
+httpx==0.28.1
+huggingface_hub==2.3.0
+jinja2==3.1.6
+numpy==1.26.4
+nvidia-cublas-cu12==12.9.2.10
+onnxruntime==1.23.2
+psutil==7.2.2

@@ -1,0 +1,888 @@
+# -*- coding: utf-8 -*-
+import os
+import re
+import time
+from typing import Tuple, List, Set, Optional
+from src.core.logger import logger
+from src.core.types import SubtitleBlock, TranscriptionSegment, Word, shift_words
+from src.processors.chunk_builder import _looks_like_cjk_text, ChunkBuilder
+from src.processors.acoustic_aligner import AcousticAligner, block_tokens, _is_metadata_block as _is_meta
+from src.services.asset_service import AssetService
+from src.services import word_timing_store
+
+
+class RechunkAudioError(Exception):
+    """Chế độ nhịp thở cần sóng âm nhưng không đọc được audio nào: dừng hẳn thay vì lặng lẽ đổi sang chế độ khác."""
+
+
+def _same_blocks(a: List[SubtitleBlock], b: List[SubtitleBlock]) -> bool:
+    # Dung sai 2ms: đường đa clip quy đổi giờ cục bộ <-> giờ chung qua float nên mốc có thể lệch 1ms dù không tách gì
+    return len(a) == len(b) and all(
+        x.text == y.text and abs(x.start_ms - y.start_ms) <= 2 and abs(x.end_ms - y.end_ms) <= 2
+        for x, y in zip(a, b))
+
+
+class SubtitleDocumentService:
+    """
+    Domain Service chuyên biệt xử lý mọi logic nghiệp vụ của văn bản phụ đề.
+    Đảm bảo an toàn tuyệt đối chống ReDoS, bảo toàn mốc thời gian không chồng chéo (Non-overlapping).
+    """
+
+    @staticmethod
+    def split_block(
+        blocks: List[SubtitleBlock],
+        target_index: int,
+        cursor_position: int = -1
+    ) -> List[SubtitleBlock]:
+        """Tách một khối phụ đề làm hai tại vị trí con trỏ và bảo vệ mốc thời gian không bị âm."""
+        if not (0 <= target_index < len(blocks)):
+            return blocks
+
+        target = blocks[target_index]
+        if getattr(target, "locked", False) or getattr(target, "disabled", False):
+            return blocks
+        text = target.text.strip()
+        if not text:
+            return blocks
+
+        if 0 < cursor_position < len(text):
+            split_idx = cursor_position
+        else:
+            mid = len(text) // 2
+            space_idx = text.find(" ", mid)
+            split_idx = space_idx if space_idx != -1 else mid
+
+        part1 = text[:split_idx].strip()
+        part2 = text[split_idx:].strip()
+        if not part1 or not part2:
+            return blocks
+
+        for i, c in enumerate(part2):
+            if c.isalpha():
+                part2 = part2[:i] + c.upper() + part2[i + 1:]
+                break
+
+        start_ms = target.start_ms
+        end_ms = target.end_ms
+        total_dur = max(0, end_ms - start_ms)
+
+        min_dur = 100
+        if total_dur < (2 * min_dur):
+            mid_ms = start_ms + min_dur
+            final_end_ms = max(end_ms, mid_ms + min_dur)
+        else:
+            total_len = len(part1) + len(part2)
+            ratio = len(part1) / total_len if total_len > 0 else 0.5
+            calc_mid = start_ms + int(total_dur * ratio)
+            mid_ms = max(start_ms + min_dur, min(end_ms - min_dur, calc_mid))
+            final_end_ms = end_ms
+
+        block1 = SubtitleBlock(
+            start=target.start,
+            end=SubtitleBlock.ms_to_srt_time(mid_ms),
+            text=part1,
+            is_metadata=target.is_metadata,
+            source=target.source,
+            locked=target.locked,
+            disabled=target.disabled,
+        )
+        block2 = SubtitleBlock(
+            start=SubtitleBlock.ms_to_srt_time(mid_ms),
+            end=SubtitleBlock.ms_to_srt_time(final_end_ms),
+            text=part2,
+            is_metadata=target.is_metadata,
+            source=target.source,
+            locked=target.locked,
+            disabled=target.disabled,
+        )
+
+        new_blocks = list(blocks)
+        new_blocks[target_index] = block1
+        new_blocks.insert(target_index + 1, block2)
+        return new_blocks
+
+    @staticmethod
+    def split_block_at_time(
+        blocks: List[SubtitleBlock],
+        cut_time_ms: int,
+        min_slice_ms: int = 80
+    ) -> Tuple[List[SubtitleBlock], int]:
+        """
+        Tách đôi khối phụ đề tại mốc thời gian Playhead cut_time_ms (Chuẩn Razor Tool Premiere Pro).
+        Bảo toàn Word Timestamps nếu có, tự động phân chia văn bản và viết hoa đầu khối sau.
+        """
+        if not blocks:
+            return blocks, -1
+
+        target_idx = -1
+        for idx, b in enumerate(blocks):
+            if b.is_metadata or getattr(b, "is_header_metadata", False) or getattr(b, "locked", False) or getattr(b, "disabled", False):
+                continue
+            if (b.start_ms + min_slice_ms) <= cut_time_ms <= (b.end_ms - min_slice_ms):
+                target_idx = idx
+                break
+
+        if target_idx == -1:
+            return blocks, -1
+
+        target = blocks[target_idx]
+        start_ms = target.start_ms
+        end_ms = target.end_ms
+        cut_sec = cut_time_ms / 1000.0
+
+        w1: Optional[List[Word]] = None
+        w2: Optional[List[Word]] = None
+        part1 = ""
+        part2 = ""
+
+        words = target.words
+        if words and (words[0].start < start_ms / 1000.0 - 1.0 or words[-1].end > end_ms / 1000.0 + 1.0):
+            # Khối của phiên cũ (trước khi sửa _shift_chunks) mang mốc từ theo giờ trong clip, lệch cả đoạn so với
+            # giờ timeline của khối: kéo về đầu khối để vẫn chia đúng chữ thay vì chỉ tách chữ cuối
+            words = shift_words(words, start_ms / 1000.0 - words[0].start)
+        if words:
+            words_before = [w for w in words if ((w.start + w.end) / 2.0) <= cut_sec]
+            words_after = [w for w in words if ((w.start + w.end) / 2.0) > cut_sec]
+            if not words_before and words_after:
+                words_before = [words_after[0]]
+                words_after = words_after[1:]
+            elif not words_after and words_before:
+                words_after = [words_before[-1]]
+                words_before = words_before[:-1]
+
+            if words_before and words_after:
+                w1 = words_before
+                w2 = words_after
+                part1 = " ".join(w.word for w in w1).strip()
+                part2 = " ".join(w.word for w in w2).strip()
+
+        if not part1 or not part2:
+            tokens = target.text.strip().split()
+            if len(tokens) >= 2:
+                total_dur = max(1, end_ms - start_ms)
+                ratio = max(0.1, min(0.9, (cut_time_ms - start_ms) / float(total_dur)))
+                split_tok_idx = max(1, min(len(tokens) - 1, int(round(len(tokens) * ratio))))
+                part1 = " ".join(tokens[:split_tok_idx]).strip()
+                part2 = " ".join(tokens[split_tok_idx:]).strip()
+            else:
+                part1 = target.text.strip()
+                part2 = target.text.strip()
+
+        for i, c in enumerate(part2):
+            if c.isalpha():
+                part2 = part2[:i] + c.upper() + part2[i + 1:]
+                break
+
+        block1 = SubtitleBlock(
+            start=target.start,
+            end=SubtitleBlock.ms_to_srt_time(cut_time_ms),
+            text=part1,
+            is_metadata=target.is_metadata,
+            words=w1,
+            source=target.source,
+            locked=target.locked,
+            disabled=target.disabled,
+        )
+        block2 = SubtitleBlock(
+            start=SubtitleBlock.ms_to_srt_time(cut_time_ms),
+            end=target.end,
+            text=part2,
+            is_metadata=target.is_metadata,
+            words=w2,
+            source=target.source,
+            locked=target.locked,
+            disabled=target.disabled,
+        )
+
+        new_blocks = list(blocks)
+        new_blocks[target_idx] = block1
+        new_blocks.insert(target_idx + 1, block2)
+        return new_blocks, target_idx + 1
+
+    @staticmethod
+    def merge_blocks(
+        blocks: List[SubtitleBlock],
+        selected_indices: Set[int]
+    ) -> Tuple[List[SubtitleBlock], int]:
+        """
+        Gộp các khối đang chọn thành một khối duy nhất.
+        Tự động khử bỏ các khối nằm xen giữa dải chọn để triệt tiêu hoàn toàn lỗi chồng chéo timecode.
+        """
+        if len(selected_indices) < 2:
+            return blocks, -1
+
+        sorted_indices = [
+            i for i in sorted(list(selected_indices))
+            if 0 <= i < len(blocks) and not getattr(blocks[i], "locked", False) and not getattr(blocks[i], "disabled", False)
+        ]
+        if len(sorted_indices) < 2:
+            return blocks, -1
+        first_idx = sorted_indices[0]
+        last_idx = sorted_indices[-1]
+        if any(getattr(blocks[i], "locked", False) or getattr(blocks[i], "disabled", False) for i in range(first_idx, last_idx + 1)):
+            return blocks, -1
+
+        merged_start = blocks[first_idx].start
+        merged_end = blocks[last_idx].end
+
+        texts_to_merge = [blocks[i].text.strip() for i in range(first_idx, last_idx + 1) if blocks[i].text.strip()]
+        if not texts_to_merge:
+            return blocks, -1
+
+        is_cjk = _looks_like_cjk_text(texts_to_merge[0])
+        processed_parts = [texts_to_merge[0]]
+        for txt in texts_to_merge[1:]:
+            if not is_cjk:
+                for i, c in enumerate(txt):
+                    if c.isalpha():
+                        txt = txt[:i] + c.lower() + txt[i + 1:]
+                        break
+            processed_parts.append(txt)
+
+        joiner = "" if is_cjk else " "
+        merged_text = joiner.join(processed_parts)
+
+        # Gộp câu của hai clip khác nhau thì không còn một nguồn rõ ràng: để trống, lúc lưu suy theo vị trí
+        sources = {blocks[i].source for i in range(first_idx, last_idx + 1)}
+        merged_block = SubtitleBlock(
+            start=merged_start,
+            end=merged_end,
+            text=merged_text,
+            is_metadata=blocks[first_idx].is_metadata,
+            source=sources.pop() if len(sources) == 1 else "",
+            locked=all(blocks[i].locked for i in range(first_idx, last_idx + 1)),
+            disabled=all(blocks[i].disabled for i in range(first_idx, last_idx + 1)),
+        )
+
+        new_blocks = blocks[:first_idx] + [merged_block] + blocks[last_idx + 1:]
+        return new_blocks, first_idx
+
+    @staticmethod
+    def delete_blocks(
+        blocks: List[SubtitleBlock],
+        selected_indices: Set[int]
+    ) -> List[SubtitleBlock]:
+        """Xóa các khối được chọn (bảo vệ khối đang bị khoá hoặc bị tắt)."""
+        return [
+            block for i, block in enumerate(blocks)
+            if i not in selected_indices or getattr(block, "locked", False) or getattr(block, "disabled", False)
+        ]
+
+    @staticmethod
+    def find_next(
+        blocks: List[SubtitleBlock],
+        find_str: str,
+        start_index: int,
+        match_case: bool,
+        is_regex: bool
+    ) -> int:
+        """Tìm vị trí khối tiếp theo khớp với chuỗi tìm kiếm an toàn."""
+        if not blocks or not find_str:
+            return -1
+
+        flags = 0 if match_case else re.IGNORECASE
+        pattern = find_str if is_regex else re.escape(find_str)
+        try:
+            rx = re.compile(pattern, flags)
+        except re.error:
+            return -1
+
+        total = len(blocks)
+        for i in range(total):
+            idx = (start_index + i) % total
+            try:
+                if rx.search(blocks[idx].text):
+                    return idx
+            except Exception:
+                return -1
+        return -1
+
+    @staticmethod
+    def replace_all(
+        blocks: List[SubtitleBlock],
+        find_str: str,
+        replace_str: str,
+        match_case: bool,
+        is_regex: bool
+    ) -> Tuple[List[SubtitleBlock], int, List[int]]:
+        """Thay thế văn bản có bẫy lỗi escape character và zero-allocation an toàn."""
+        if not blocks or not find_str:
+            return blocks, 0, []
+
+        flags = 0 if match_case else re.IGNORECASE
+        pattern = find_str if is_regex else re.escape(find_str)
+        try:
+            rx = re.compile(pattern, flags)
+        except re.error:
+            return blocks, 0, []
+
+        new_blocks = []
+        total_replacements = 0
+        modified_indices = []
+
+        for idx, block in enumerate(blocks):
+            if getattr(block, "locked", False) or getattr(block, "disabled", False):
+                new_blocks.append(block)
+                continue
+            try:
+                new_text, count = rx.subn(replace_str, block.text)
+            except re.error:
+                try:
+                    safe_repl = replace_str.replace('\\', r'\\\\')
+                    new_text, count = rx.subn(safe_repl, block.text)
+                except Exception:
+                    new_text, count = block.text, 0
+            except Exception:
+                new_text, count = block.text, 0
+
+            if count > 0:
+                new_blocks.append(SubtitleBlock(
+                    start=block.start,
+                    end=block.end,
+                    text=new_text,
+                    is_metadata=block.is_metadata,
+                    words=block.words,
+                    source=block.source,
+                    locked=block.locked,
+                    disabled=block.disabled,
+                ))
+                total_replacements += count
+                modified_indices.append(idx)
+            else:
+                new_blocks.append(block)
+
+        if total_replacements == 0:
+            return blocks, 0, []
+
+        return new_blocks, total_replacements, modified_indices
+
+    @staticmethod
+    def snap_adjacent_blocks(
+        blocks: List[SubtitleBlock],
+        max_gap_ms: int = 800,
+        target_indices: Optional[Set[int]] = None
+    ) -> Tuple[List[SubtitleBlock], int]:
+        """
+        Kéo dãn đuôi của block [i] chạm vào đầu của block [i+1] nếu khoảng hở (gap)
+        nằm trong ngưỡng an toàn [1, max_gap_ms].
+        Nếu khoảng cách quá xa (> max_gap_ms), giữ nguyên khoảng trống tự nhiên.
+        Khi có target_indices, chỉ snap các cặp liền kề cùng nằm trong phạm vi.
+        """
+        if not blocks or len(blocks) < 2:
+            return blocks, 0
+
+        new_blocks = list(blocks)
+        snapped_count = 0
+
+        for i in range(len(new_blocks) - 1):
+            if target_indices is not None and (i not in target_indices or (i + 1) not in target_indices):
+                continue
+            curr_b = new_blocks[i]
+            next_b = new_blocks[i + 1]
+
+            if getattr(curr_b, "is_header_metadata", False) or getattr(next_b, "is_header_metadata", False):
+                continue
+            if curr_b.is_metadata or next_b.is_metadata:
+                continue
+            if (
+                getattr(curr_b, "locked", False)
+                or getattr(curr_b, "disabled", False)
+                or getattr(next_b, "locked", False)
+                or getattr(next_b, "disabled", False)
+            ):
+                continue
+
+            curr_end = curr_b.end_ms
+            next_start = next_b.start_ms
+            gap = next_start - curr_end
+
+            if 0 < gap <= max_gap_ms:
+                new_blocks[i] = SubtitleBlock(
+                    start=curr_b.start,
+                    end=next_b.start,
+                    text=curr_b.text,
+                    is_metadata=curr_b.is_metadata,
+                    words=curr_b.words,
+                    source=curr_b.source,
+                    locked=curr_b.locked,
+                    disabled=curr_b.disabled,
+                )
+                snapped_count += 1
+
+        return new_blocks, snapped_count
+
+    @staticmethod
+    def sync_words_to_text(block: SubtitleBlock) -> None:
+        """Giữ mốc từng từ khớp với text sau khi sửa tay (sửa chữ / thay thế / kiểu chữ / xoá từ đệm).
+
+        Rechunk/aligner chỉ dùng `words` khi số từ khớp số token của text (AcousticAligner.words_matching_tokens).
+        Cùng số từ: giữ mốc, thay chữ theo text mới. Khác số từ: bỏ words để engine tự nội suy thay vì khớp nhầm.
+        """
+        if not block.words:
+            return
+        tokens, _ = block_tokens(block.text)
+        if len(tokens) == len(block.words):
+            block.words = [Word(start=w.start, end=w.end, word=t) for w, t in zip(block.words, tokens)]
+        else:
+            block.words = None
+
+    @staticmethod
+    def remove_fillers(blocks: List[SubtitleBlock], target_indices: Optional[Set[int]] = None
+                       ) -> Tuple[List[SubtitleBlock], int, List[int]]:
+        """Xoá từ đệm (text_sanitizer.FILLER_RE). Trả về (khối mới, số từ đệm đã xoá, chỉ số khối bị bỏ vì chỉ còn từ đệm).
+
+        Khối khoá/tắt/metadata và khối ngoài target_indices giữ nguyên. Dọn luôn dấu câu mồ côi ("Um, okay" -> "okay")
+        và đồng bộ mốc từng từ; khối gốc không bị sửa tại chỗ (an toàn cho Undo).
+        """
+        from src.processors.text_sanitizer import FILLER_RE
+        out: List[SubtitleBlock] = []
+        removed, dropped = 0, []
+        for idx, b in enumerate(blocks):
+            if (_is_meta(b) or getattr(b, "locked", False) or getattr(b, "disabled", False)
+                    or (target_indices is not None and idx not in target_indices)):
+                out.append(b)
+                continue
+            new_text, n = FILLER_RE.subn("", b.text.strip())
+            if not n:
+                out.append(b)
+                continue
+            new_text = re.sub(r"\s+([,.!?;:])", r"\1", re.sub(r"\s+", " ", new_text))
+            new_text = re.sub(r"^[\s,;:]+", "", new_text).strip()
+            removed += n
+            if not new_text or not any(ch.isalnum() for ch in new_text):
+                dropped.append(idx)
+                continue
+            nb = SubtitleBlock(start=b.start, end=b.end, text=new_text, is_metadata=b.is_metadata,
+                               words=list(b.words) if b.words else None, source=b.source,
+                               locked=b.locked, disabled=b.disabled)
+            SubtitleDocumentService.sync_words_to_text(nb)
+            out.append(nb)
+        return out, removed, dropped
+
+    @staticmethod
+    def export_chunks(
+        blocks: List[SubtitleBlock],
+        in_ms: Optional[int] = None,
+        out_ms: Optional[int] = None,
+        block_indices: Optional[Set[int]] = None,
+        origin_ms: Optional[int] = None,
+    ) -> List[dict]:
+        """Các câu để xuất phụ đề (Timeline > Xuất > Phụ đề), giờ tính bằng giây.
+
+        Bỏ khối tắt/metadata; có [in_ms, out_ms) thì cắt theo mép và bỏ mảnh < 20ms; block_indices = chỉ các câu chọn.
+        origin_ms: giờ timeline ứng với 0 trong file xuất (None = giữ nguyên giờ timeline). Vùng In/Out thường lấy
+        in_ms; "Video + phụ đề khớp nhau" lấy mốc keyframe thực tế của đoạn video cắt ra.
+        """
+        base = int(origin_ms) if origin_ms is not None else 0
+        chunks: List[dict] = []
+        for idx, b in enumerate(blocks):
+            if _is_meta(b) or getattr(b, "disabled", False):
+                continue
+            if block_indices is not None and idx not in block_indices:
+                continue
+            s_cut, e_cut = b.start_ms, b.end_ms
+            if in_ms is not None and out_ms is not None:
+                if e_cut <= in_ms or s_cut >= out_ms:
+                    continue
+                s_cut, e_cut = max(s_cut, int(in_ms)), min(e_cut, int(out_ms))
+                if e_cut - s_cut < 20:
+                    continue
+            s_rel, e_rel = max(0, s_cut - base), max(0, e_cut - base)
+            if e_rel <= s_rel:
+                continue
+            chunks.append({"start": s_rel / 1000.0, "end": e_rel / 1000.0, "text": b.text})
+        return chunks
+
+    @staticmethod
+    def transform_string_case(text: str, mode: str) -> str:
+        """Biến đổi kiểu chữ cho chuỗi văn bản tự do, bảo toàn nguyên vẹn ngắt dòng.
+
+        mode: 'line'/'sentence' (Viết hoa đầu câu), 'title' (Viết Hoa Từng Từ), 'upper', 'lower'.
+        Dùng chung cho Script Editor (GUI) và CLI để hai bên cho cùng kết quả.
+        """
+        if not text:
+            return ""
+        if mode == "upper":
+            return text.upper()
+        if mode == "lower":
+            return text.lower()
+        if mode == "title":
+            # Không dùng str.title(): nó viết hoa cả chữ sau dấu nháy ("don't" -> "Don'T")
+            return re.sub(r"\S+", lambda m: SubtitleDocumentService._capitalize_first_letter(m.group(0).lower()), text)
+        if mode in ("line", "sentence"):
+            # Viết hoa đầu mỗi dòng caption: hạ phần còn lại để đổi mượt từ VIẾT HOA / Từng Từ
+            return "\n".join(SubtitleDocumentService._capitalize_first_letter(line.lower()) for line in text.split("\n"))
+        return text
+
+    @staticmethod
+    def _capitalize_first_letter(word: str) -> str:
+        # Chữ cái đầu tiên, bỏ qua ký tự mở đầu như "-", "“", "(" (hội thoại, trích dẫn trong phụ đề)
+        for i, ch in enumerate(word):
+            if ch.isalpha():
+                return word[:i] + ch.upper() + word[i + 1:]
+        return word
+
+    RECHUNK_PRESETS = {
+        "shorts": {
+            "label": "Shorts / TikTok (1 dòng)",
+            "max_words": 4,
+            "max_lines": 1,
+            "max_chars_per_line": 18,
+            "max_cps": 22.0,
+            "min_duration_sec": 0.40,
+            "max_duration_sec": 2.5,
+            "min_gap_sec": 0.02,
+        },
+        "youtube": {
+            "label": "YouTube / Podcast (2 dòng)",
+            "max_words": 14,
+            "max_lines": 2,
+            "max_chars_per_line": 42,
+            "max_cps": 20.0,
+            "min_duration_sec": 1.0,
+            "max_duration_sec": 6.0,
+            "min_gap_sec": 0.04,
+        },
+        "netflix": {
+            "label": "Broadcast / Netflix",
+            "max_words": 16,
+            "max_lines": 2,
+            "max_chars_per_line": 42,
+            "max_cps": 17.0,
+            "min_duration_sec": 0.83,
+            "max_duration_sec": 7.0,
+            "min_gap_sec": 0.08,
+        },
+    }
+
+    @staticmethod
+    def rechunk_blocks(
+        blocks: List[SubtitleBlock],
+        audio_list: List[str],
+        smart_pacing_mode: bool = True,
+        target_indices: Optional[Set[int]] = None,
+        max_words: int = 15,
+        max_lines: int = 2,
+        use_punctuation: bool = True,
+        pause_ms: int = 120,
+        energy_drop_ratio: float = 0.45,
+        protect_connectors: bool = True,
+        merge_runs: bool = False,
+        method: Optional[str] = None,
+        use_vad_pacing: bool = False,
+        hybrid_max_words: int = 0,
+        max_chars_per_line: Optional[int] = None,
+        max_cps: float = 21.0,
+        min_duration_sec: float = 0.120,
+        max_duration_sec: Optional[float] = None,
+        min_gap_sec: float = 0.005,
+        scene_cut_aware: bool = False,
+        use_mms_align: bool = False,
+    ) -> Tuple[List[SubtitleBlock], int, int]:
+        """[DOMAIN LOGIC]: Tái cấu trúc khối phụ đề (Nhịp thở thông minh, Chuẩn hiển thị DP, hoặc Ngữ nghĩa AI).
+
+        target_indices: chỉ dựng lại các khối này (mỗi dải liền nhau xử lý riêng); None = toàn bộ kịch bản.
+        Khối metadata và khối đang bị khoá (`locked=True`) luôn giữ nguyên chỗ cũ.
+        Chế độ nhịp thở không đọc được audio thì raise RechunkAudioError.
+        """
+        scope = [i for i, b in enumerate(blocks)
+                 if not _is_meta(b) and not getattr(b, "locked", False) and not getattr(b, "disabled", False)
+                 and (target_indices is None or i in target_indices)]
+        if not scope:
+            return blocks, 0, 0
+        runs: List[List[int]] = []
+        for i in scope:
+            if runs and i == runs[-1][-1] + 1:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+
+        active_method = method or ("smart" if smart_pacing_mode else "text")
+        partial_scope = target_indices is not None
+        t_rechunk_start = time.perf_counter()
+        scope_min_s = max(0.0, min(blocks[r[0]].start_ms for r in runs) / 1000.0 - 2.0)
+        scope_max_s = max(blocks[r[-1]].end_ms for r in runs) / 1000.0 + 2.0
+        logger.info(
+            f"[Rechunk] Bắt đầu: method={active_method}, blocks={len(blocks)}, "
+            f"scope={len(scope)}, runs={len(runs)}, window=[{scope_min_s:.1f}s..{scope_max_s:.1f}s], "
+            f"vad={use_vad_pacing}, merge={merge_runs}, hybrid={hybrid_max_words}, scene_cut={scene_cut_aware}"
+        )
+        if active_method == "smart":
+            # Trước đây thiếu audio thì rơi xuống nhánh dựng lại theo số từ nhưng mang theo max_words=999 của chế độ
+            # nhịp thở -> gộp cả kịch bản thành vài khối khổng lồ mà không báo gì
+            if not audio_list:
+                raise RechunkAudioError("Không có tệp âm thanh để phân tích nhịp thở.")
+            envelopes: dict = {}
+            partial_win = (scope_min_s, scope_max_s)
+
+            def rebuild(run_blocks: List[SubtitleBlock]) -> List[SubtitleBlock]:
+                return SubtitleDocumentService._rechunk_by_pacing(
+                    run_blocks, audio_list, envelopes, max(0.040, pause_ms / 1000.0), energy_drop_ratio,
+                    protect_connectors, merge_runs, use_vad_pacing=use_vad_pacing,
+                    hybrid_max_words=hybrid_max_words, partial_window=partial_win,
+                    use_mms_align=use_mms_align)
+        elif active_method == "llm":
+            from src.processors.semantic_rechunker import rechunk_by_llm
+            cpl = int(max_chars_per_line) if max_chars_per_line else 42
+
+            def rebuild(run_blocks: List[SubtitleBlock]) -> List[SubtitleBlock]:
+                return rechunk_by_llm(
+                    run_blocks, max_words=max_words, max_chars_per_line=cpl, max_lines=max_lines
+                )
+        else:
+            def rebuild(run_blocks: List[SubtitleBlock]) -> List[SubtitleBlock]:
+                return SubtitleDocumentService._rechunk_by_text(
+                    run_blocks, audio_list, max_words, max_lines, use_punctuation,
+                    max_chars_per_line=max_chars_per_line, max_cps=max_cps,
+                    min_duration_sec=min_duration_sec, max_duration_sec=max_duration_sec,
+                    min_gap_sec=min_gap_sec)
+
+        result: List[SubtitleBlock] = []
+        changed_ranges: List[Tuple[int, int]] = []
+        changed, old_n, new_n, prev = False, 0, 0, 0
+        for run in runs:
+            s, e = run[0], run[-1] + 1
+            old = blocks[s:e]
+            new = rebuild(old)
+            # So từng dải: báo "đã đổi" khi giống hệt đầu vào làm UI báo thành công sai và ghi lịch sử hoàn tác thừa
+            if new and not _same_blocks(new, old):
+                changed = True
+            else:
+                new = old
+            result.extend(blocks[prev:s])
+            rs = len(result)
+            result.extend(new)
+            changed_ranges.append((rs, len(result)))
+            old_n += len(old)
+            new_n += len(new)
+            prev = e
+        result.extend(blocks[prev:])
+
+        if scene_cut_aware and audio_list:
+            from src.processors.scene_detector import detect_scene_cuts, snap_blocks_to_scene_cuts
+            raw_min_s = min(blocks[r[0]].start_ms for r in runs) / 1000.0
+            raw_max_s = max(blocks[r[-1]].end_ms for r in runs) / 1000.0
+            all_cuts: List[float] = []
+            for a_path, start_ms, dur_ms, speed in AssetService.clip_windows(
+                [AssetService.clean_unicode_path(p) for p in audio_list]
+            ):
+                offset_sec = start_ms / 1000.0
+                sp = max(0.25, speed)
+                clip_end_s = offset_sec + (dur_ms / 1000.0) / sp
+                if clip_end_s < raw_min_s or offset_sec > raw_max_s:
+                    continue
+                loc_s = max(0.0, (raw_min_s - offset_sec) * sp - 1.0)
+                loc_e = max(loc_s + 1.0, (raw_max_s - offset_sec) * sp + 1.0)
+                cuts = detect_scene_cuts(a_path, start_sec=loc_s, end_sec=loc_e)
+                for c in cuts:
+                    all_cuts.append(round(offset_sec + c / sp, 3))
+            if all_cuts:
+                if not partial_scope:
+                    snapped = snap_blocks_to_scene_cuts(result, all_cuts)
+                    if not _same_blocks(snapped, result):
+                        result = snapped
+                        changed = True
+                else:
+                    for rs, re_ in changed_ranges:
+                        sub = result[rs:re_]
+                        snapped = snap_blocks_to_scene_cuts(sub, all_cuts)
+                        if not _same_blocks(snapped, sub):
+                            result[rs:re_] = snapped
+                            changed = True
+
+        logger.info(
+            f"[Rechunk] Hoàn tất sau {(time.perf_counter() - t_rechunk_start) * 1000:.1f}ms: "
+            f"{old_n} -> {new_n} khối (changed={changed})"
+        )
+        return (result, old_n, new_n) if changed else (blocks, 0, 0)
+
+    @staticmethod
+    def _rechunk_by_pacing(blocks: List[SubtitleBlock], audio_list: List[str], envelopes: dict,
+                           min_dwell: float, drop_ratio: float, protect_connectors: bool,
+                           merge_runs: bool, use_vad_pacing: bool = False,
+                           hybrid_max_words: int = 0,
+                           partial_window: Optional[Tuple[float, float]] = None,
+                           use_mms_align: bool = False) -> List[SubtitleBlock]:
+        """Nhịp thở trên từng clip (sàn nhiễu đo riêng mỗi tệp), rồi quy giờ cục bộ của clip về giờ timeline."""
+        from src.audio import media_io
+        windows = AssetService.clip_windows([AssetService.clean_unicode_path(p) for p in audio_list])
+        if len(audio_list) == 1 and AssetService.is_identity_window(windows[0]):
+            clips = [(audio_list[0], blocks, None, 1.0)]
+        else:
+            # Cùng thứ tự với clip_windows nên ghép cặp được mốc bắt đầu + tốc độ của clip trên timeline
+            clips = [(a_path, clip_blocks, start_ms / 1000.0, speed) for (a_path, clip_blocks), (_p, start_ms, _d, speed)
+                     in zip(AssetService.split_continuous_blocks_by_audio_clips(blocks, audio_list), windows)]
+
+        result: List[SubtitleBlock] = []
+        loaded_any = False
+        for a_path, clip_blocks, offset, speed in clips:
+            if not clip_blocks:
+                continue
+            work_clip_blocks = word_timing_store.attach_words(clip_blocks, a_path)
+            if a_path not in envelopes:
+                t0 = time.perf_counter()
+                if partial_window is not None:
+                    clip_off_s = offset or 0.0
+                    clip_sp = max(0.25, speed)
+                    pad_s = max(0.0, (partial_window[0] - clip_off_s) * clip_sp)
+                    pad_e = max(pad_s + 1.0, (partial_window[1] - clip_off_s) * clip_sp)
+                    pcm_slice = media_io.decode_pcm16_range(a_path, pad_s, pad_e)
+                    t1 = time.perf_counter()
+                    if pcm_slice is not None and len(pcm_slice) > 0:
+                        sub_f32 = pcm_slice.astype("float32") / media_io.PCM_SCALE
+                        env = AcousticAligner.create_envelope(sub_f32)
+                        t2 = time.perf_counter()
+                        if env is not None and use_vad_pacing:
+                            AcousticAligner.attach_vad_probs(env, sub_f32, download_if_missing=False)
+                        t3 = time.perf_counter()
+                        logger.info(
+                            f"[Rechunk] Window '{os.path.basename(a_path)}' [{pad_s:.1f}s..{pad_e:.1f}s]: "
+                            f"decode={(t1 - t0) * 1000:.0f}ms, env={(t2 - t1) * 1000:.0f}ms, vad={(t3 - t2) * 1000:.0f}ms"
+                        )
+                        envelopes[a_path] = (env, pad_s, sub_f32 if use_mms_align else None)
+                    else:
+                        envelopes[a_path] = (None, 0.0, None)
+                else:
+                    samples = AcousticAligner.load_audio_samples(a_path)
+                    t1 = time.perf_counter()
+                    env = AcousticAligner.create_envelope(samples) if samples is not None else None
+                    t2 = time.perf_counter()
+                    if env is not None and use_vad_pacing:
+                        AcousticAligner.attach_vad_probs(env, samples, download_if_missing=False)
+                    t3 = time.perf_counter()
+                    logger.info(
+                        f"[Rechunk] Full '{os.path.basename(a_path)}': "
+                        f"decode={(t1 - t0) * 1000:.0f}ms, env={(t2 - t1) * 1000:.0f}ms, vad={(t3 - t2) * 1000:.0f}ms"
+                    )
+                    envelopes[a_path] = (env, 0.0, samples if use_mms_align else None)
+            env, local_shift, samples_f32 = envelopes[a_path]
+            if env is not None:
+                loaded_any = True
+                if local_shift > 0.0:
+                    work_clip_blocks = [
+                        SubtitleBlock.from_seconds(
+                            max(0.0, b.start_ms / 1000.0 - local_shift),
+                            max(0.05, b.end_ms / 1000.0 - local_shift),
+                            b.text,
+                            words=shift_words(b.words, -local_shift, 1.0),
+                            source=b.source,
+                        )
+                        for b in work_clip_blocks
+                    ]
+                if use_mms_align and samples_f32 is not None:
+                    try:
+                        from src.core.types import RuntimePaths
+                        from src.engines.ctc_aligner import CTCForcedAligner
+                        models_root = RuntimePaths.detect().model_dir
+                        if CTCForcedAligner.is_available(models_root):
+                            t_mms = time.perf_counter()
+                            aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root))
+                            work_clip_blocks = aligner.align_blocks(samples_f32, work_clip_blocks)
+                            logger.info(
+                                f"[Rechunk] MMS Forced Align '{os.path.basename(a_path)}' "
+                                f"({len(work_clip_blocks)} khối) trong {(time.perf_counter() - t_mms):.2f}s"
+                            )
+                        else:
+                            logger.warning("[Rechunk] Chưa có model MMS-FA tại models/aligner/mms_fa, dùng mốc hiện có.")
+                    except Exception as ex:
+                        logger.warning(f"[Rechunk] MMS Forced Align lỗi ({ex}), giữ mốc hiện có.")
+                clip_blocks = AcousticAligner.rechunk_by_smart_pacing(
+                    work_clip_blocks, env, min_dwell_sec=min_dwell,
+                    drop_ratio_thresh=drop_ratio, protect_connectors=protect_connectors,
+                    merge_runs=merge_runs, max_words=hybrid_max_words)
+                if hybrid_max_words and hybrid_max_words > 0:
+                    # Hybrid DP: chẻ mềm các khối vẫn quá dài sau khi ngắt theo nhịp thở
+                    refined: List[SubtitleBlock] = []
+                    for blk in clip_blocks:
+                        toks, _ = block_tokens(blk.text, blk.words)
+                        if len(toks) > hybrid_max_words:
+                            refined.extend(
+                                SubtitleDocumentService._rechunk_by_text(
+                                    [blk], [], max_words=hybrid_max_words, max_lines=2,
+                                    use_punctuation=True, max_chars_per_line=42, envelope_override=env,
+                                    is_forced_aligned=use_mms_align,
+                                )
+                            )
+                        else:
+                            refined.append(blk)
+                    clip_blocks = refined
+                if local_shift > 0.0:
+                    clip_blocks = [
+                        SubtitleBlock.from_seconds(
+                            b.start_ms / 1000.0 + local_shift,
+                            b.end_ms / 1000.0 + local_shift,
+                            b.text,
+                            words=shift_words(b.words, local_shift, 1.0),
+                            source=b.source,
+                        )
+                        for b in clip_blocks
+                    ]
+            if offset is None:
+                result.extend(clip_blocks)
+            else:
+                result.extend(SubtitleBlock.from_seconds(
+                    b.start_ms / 1000.0 / speed + offset, b.end_ms / 1000.0 / speed + offset, b.text,
+                    words=shift_words(b.words, offset, speed), source=a_path) for b in clip_blocks)
+        if not loaded_any:
+            name = os.path.basename(audio_list[0]) if len(audio_list) == 1 else "clip nào"
+            raise RechunkAudioError(f"Không đọc được âm thanh của {name}.")
+        return result
+
+    @staticmethod
+    def _rechunk_by_text(blocks: List[SubtitleBlock], audio_list: List[str], max_words: int, max_lines: int,
+                         use_punctuation: bool, max_chars_per_line: Optional[int] = None,
+                         max_cps: float = 21.0, min_duration_sec: float = 0.120,
+                         max_duration_sec: Optional[float] = None, min_gap_sec: float = 0.005,
+                         envelope_override=None, is_forced_aligned: bool = False) -> List[SubtitleBlock]:
+        """Trải phẳng chữ rồi dựng lại khối bằng ChunkBuilder theo số từ / CPL / số dòng / dấu câu."""
+        # Mốc từng từ trong cache rẻ (không giải mã audio): có thì mốc khối mới khớp lời nói thay vì chia đều theo chữ
+        for a_path, start_ms, _dur, speed in AssetService.clip_windows(audio_list):
+            blocks = word_timing_store.attach_words(blocks, a_path, offset_sec=start_ms / 1000.0, speed=speed)
+
+        all_words: List[Word] = []
+        for b in blocks:
+            tokens, _ = block_tokens(b.text, b.words)
+            if not tokens:
+                continue
+            if b.words and len(b.words) == len(tokens):
+                all_words.extend(Word(start=w.start, end=w.end, word=tok) for w, tok in zip(b.words, tokens))
+            else:
+                b_s, b_e = b.start_ms / 1000.0, b.end_ms / 1000.0
+                span = max(0.06, (b_e - b_s) / len(tokens))
+                all_words.extend(Word(start=b_s + k * span, end=b_s + (k + 1) * span, word=tok)
+                                 for k, tok in enumerate(tokens))
+        if not all_words:
+            return blocks
+
+        groups: List[List[Word]] = [[all_words[0]]]
+        for w in all_words[1:]:
+            if w.start - groups[-1][-1].end > 1.2:
+                groups.append([w])
+            else:
+                groups[-1].append(w)
+        segments = []
+        for g in groups:
+            joiner = "" if _looks_like_cjk_text("".join(w.word for w in g)) else " "
+            segments.append(TranscriptionSegment(start=g[0].start, end=g[-1].end,
+                                                 text=joiner.join(w.word for w in g).strip(), words=g))
+
+        env = envelope_override
+        if env is None and len(audio_list) == 1:
+            windows = AssetService.clip_windows([AssetService.clean_unicode_path(audio_list[0])])
+            if windows and AssetService.is_identity_window(windows[0]):
+                samples = AcousticAligner.load_audio_samples(audio_list[0])
+                env = AcousticAligner.create_envelope(samples) if samples is not None else None
+
+        # language=None: ChunkBuilder tự nhận CJK theo văn bản từng đoạn (trước đây gán cứng "vi")
+        new_raw_chunks = ChunkBuilder().build(
+            segments=segments, max_words=max_words, max_lines=max_lines, language=None, mode="natural",
+            time_offset=0.0, min_pause_duration=0.05, energy_drop_ratio=0.5,
+            use_punctuation_break=use_punctuation, timestamp_offset_start=0.0, timestamp_offset_end=0.0,
+            audio_source=env, max_chars_per_line=max_chars_per_line, max_cps=max_cps,
+            min_duration_sec=min_duration_sec, max_duration_sec=max_duration_sec, min_gap_sec=min_gap_sec,
+            is_forced_aligned=is_forced_aligned)
+        return [
+            SubtitleBlock.from_seconds(c["start"], c["end"], c["text"], words=c.get("words"))
+            for c in new_raw_chunks
+            if c.get("text", "").strip() and (c["end"] - c["start"]) >= 0.08
+        ]

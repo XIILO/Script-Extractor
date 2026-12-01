@@ -1,0 +1,228 @@
+# -*- coding: utf-8 -*-
+import os, sys
+if getattr(sys, 'frozen', False):
+    internal_dir = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
+    for sub in ('', 'av.libs', 'ctranslate2', 'onnxruntime/capi', 'numpy.libs'):
+        dll_dir = os.path.join(internal_dir, sub)
+        if os.path.isdir(dll_dir) and hasattr(os, 'add_dll_directory'):
+            os.add_dll_directory(dll_dir)
+import atexit
+import ctypes
+import traceback
+from src.core.utils import AppEnvironment
+from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QSharedMemory
+from src.core.logger import logger
+from src.ui.theme import APP_QSS
+
+# --- 1. CHẨN ĐOÁN KHỞI ĐỘNG & GHI NHẬN SỰ CỐ NGHIÊM TRỌNG ---
+def show_fatal_startup_error(title: str, message: str):
+    try:
+        with open("crash_log.txt", "w", encoding="utf-8") as f:
+            f.write(f"=== PRODUCTION CRASH LOG ===\n{message}\n")
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        ctypes.windll.user32.MessageBoxW(0, message, title, 0x10 | 0x0)
+    sys.exit(1)
+
+
+# --- 2. HẠ TẦNG PHẦN CỨNG & THIẾT LẬP DLL NATIVE TRỰC TIẾP QUA WINDOWS KERNEL ---
+try:
+    # Kích hoạt bộ hẹn giờ 1ms trên Windows để animation đạt 60-120 FPS không bị khựng nhịp
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.winmm.timeBeginPeriod(1)
+            atexit.register(lambda: ctypes.windll.winmm.timeEndPeriod(1))
+        except Exception:
+            pass
+
+    try:
+        import psutil
+        physical_cores = psutil.cpu_count(logical=False) or 4
+    except ImportError:
+        import multiprocessing
+        physical_cores = max(1, (multiprocessing.cpu_count() // 2))
+
+    cores_str = str(physical_cores)
+    os.environ["OMP_NUM_THREADS"] = cores_str
+    os.environ["OPENBLAS_NUM_THREADS"] = cores_str
+    os.environ["VECLIB_MAXIMUM_THREADS"] = cores_str
+    os.environ["NUMEXPR_NUM_THREADS"] = cores_str
+    os.environ["OMP_WAIT_POLICY"] = "PASSIVE"
+    os.environ["CT2_PACKED_GEMM"] = "1"
+    os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+    os.environ["KMP_INIT_AT_FORK"] = "FALSE"
+    os.environ["CT2_CUDA_ALLOW_FALLBACK"] = "1"
+    os.environ["CUDA_MODULE_LOADING"] = "LAZY"
+
+    if sys.platform == "win32":
+        base_dir = AppEnvironment.get_base_dir()
+        internal_dir = AppEnvironment.get_internal_dir()
+        
+        dll_search_paths = [
+            base_dir,
+            internal_dir,
+            os.path.join(internal_dir, "ctranslate2"),
+        ]
+
+        # Chạy từ source: cuBLAS nằm trong venv (nvidia-cublas-cu12), không được copy ra thư mục gốc như bản build
+        if not AppEnvironment.is_frozen():
+            dll_search_paths.append(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "cublas", "bin"))
+
+        for path in dll_search_paths:
+            if os.path.exists(path):
+                try:
+                    os.add_dll_directory(path)
+                except Exception:
+                    pass
+                if path not in os.environ.get("PATH", ""):
+                    os.environ["PATH"] = path + os.pathsep + os.environ.get("PATH", "")
+
+        ct2_dir = os.path.join(internal_dir, "ctranslate2")
+        if os.path.exists(ct2_dir):
+            try:
+                ctypes.windll.kernel32.SetDllDirectoryW(ct2_dir)
+            except Exception:
+                pass
+
+except Exception:
+    show_fatal_startup_error("Lỗi Khởi Động Nghiêm Trọng", f"Hệ thống không thể tải cấu trúc hạ tầng:\n\n{traceback.format_exc()}")
+
+APP_MUTEX_NAME = "SpeechToText_Ctranslate2_GPU_SingleInstance_SharedMem"
+
+
+def setup_global_exception_handler():
+    def handle_exception(exc_type, exc_value, exc_traceback):
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_traceback)
+            return
+        err_msg = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))
+        logger.critical(f"UNCAUGHT EXCEPTION:\n{err_msg}")
+        msg_box = QMessageBox()
+        msg_box.setIcon(QMessageBox.Critical)
+        msg_box.setWindowTitle("Lỗi Hệ Thống")
+        msg_box.setText(f"Ứng dụng gặp sự cố ngoài dự kiến:\n{exc_value}\n\nThông tin chi tiết đã được ghi vào 'logs'.")
+        msg_box.exec()
+    sys.excepthook = handle_exception
+
+def main():
+    if "--check-cpu" in sys.argv:
+        try:
+            import multiprocessing
+            cores = multiprocessing.cpu_count()
+            print(f"CPU_OK cores={cores}")
+            sys.exit(0)
+        except Exception as e:
+            print(f"CPU_CHECK_ERROR: {e}")
+            sys.exit(1)
+
+    if "--check-gpu" in sys.argv:
+        try:
+            from src.engines.base_engine import BaseCTranslate2Engine
+            import ctranslate2
+            if BaseCTranslate2Engine.is_cuda_available():
+                print(f"GPU_OK count={ctranslate2.get_cuda_device_count()}")
+                sys.exit(0)
+            else:
+                print("GPU_NOT_FOUND")
+                sys.exit(1)
+        except Exception as e:
+            print(f"GPU_CRASH_ERROR: {e}")
+            sys.exit(1)
+
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Enterprise.SpeechToText.ScriptExtractor.Studio")
+        except Exception:
+            pass
+
+    from PySide6.QtGui import QIcon, QFont, QFontDatabase
+    from PySide6.QtCore import QObject, QEvent
+    from PySide6.QtWidgets import QComboBox, QAbstractSpinBox
+
+    class GlobalWheelEventFilter(QObject):
+        """
+        Chặn lăn chuột làm đổi giá trị QComboBox/QSpinBox kể cả khi có Focus,
+        đồng thời chuyển tiếp sự kiện lên Widget cha để cuộn panel mượt mà không bị nhảy thông số.
+        """
+        def eventFilter(self, obj, event):
+            if event.type() == QEvent.Wheel:
+                if isinstance(obj, (QComboBox, QAbstractSpinBox)):
+                    # Cho phép cuộn khi popup dropdown của ComboBox đang mở thực tế
+                    if isinstance(obj, QComboBox) and obj.view() and obj.view().isVisible():
+                        return False
+                    event.ignore()
+                    parent = obj.parentWidget()
+                    if parent:
+                        QApplication.sendEvent(parent, event)
+                    return True
+            return super().eventFilter(obj, event)
+
+    app = QApplication(sys.argv)
+
+    fonts_dir = os.path.join(AppEnvironment.get_base_dir(), "src", "fonts")
+    registered_families = []
+
+    if os.path.exists(fonts_dir):
+        for root, _, files in os.walk(fonts_dir):
+            for file in files:
+                if file.lower().endswith((".ttf", ".otf")):
+                    font_path = os.path.join(root, file)
+                    font_id = QFontDatabase.addApplicationFont(font_path)
+                    if font_id != -1:
+                        fams = QFontDatabase.applicationFontFamilies(font_id)
+                        for f in fams:
+                            if f not in registered_families:
+                                registered_families.append(f)
+
+    chosen_family = "Segoe UI"
+    for pref in ["Roboto", "Montserrat"]:
+        matched = next((f for f in registered_families if pref.lower() == f.lower() or pref.lower() in f.lower()), None)
+        if matched:
+            chosen_family = matched
+            break
+
+    # Compact Typography: 9pt cơ sở giúp toàn bộ UI thanh mảnh và tiết kiệm diện tích
+    app_font = QFont(chosen_family, 9)
+    app_font.setStyleStrategy(QFont.PreferAntialias | QFont.PreferQuality)
+    app_font.setHintingPreference(QFont.PreferFullHinting)
+    app_font.setWeight(QFont.Weight.Normal)
+    app.setFont(app_font)
+
+    wheel_filter = GlobalWheelEventFilter(app)
+    app.installEventFilter(wheel_filter)
+    app._wheel_filter = wheel_filter
+    # Theme phải cài TRƯỚC khi tạo widget: ThemeManager bọc setStyleSheet để mọi stylesheet đổi được Sáng/Tối
+    from src.core.system_settings import SystemSettingsManager
+    from src.ui.theme_manager import theme
+    theme.install(app, APP_QSS, SystemSettingsManager().settings.theme_mode)
+
+    base_dir = AppEnvironment.get_base_dir()
+    for ext in ["app_icon.ico", "app_icon.svg"]:
+        ic_file = os.path.join(base_dir, "config", ext)
+        if os.path.exists(ic_file):
+            app.setWindowIcon(QIcon(ic_file))
+            break
+
+    setup_global_exception_handler()
+
+    shared_mem = QSharedMemory(APP_MUTEX_NAME)
+    if not shared_mem.create(1):
+        shared_mem.attach()
+        shared_mem.detach()
+        if not shared_mem.create(1):
+            sys.exit(0)
+    app._single_instance_mem = shared_mem
+
+    try:
+        from src.ui.main_window import AppWindow
+        window = AppWindow()
+        window.show()
+        sys.exit(app.exec())
+    except Exception:
+        show_fatal_startup_error("Lỗi Khởi Động Giao Diện", f"Không thể dựng cửa sổ ứng dụng:\n\n{traceback.format_exc()}")
+
+
+if __name__ == "__main__":
+    main()

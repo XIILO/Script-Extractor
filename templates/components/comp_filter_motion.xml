@@ -1,0 +1,40 @@
+<filter>
+    <effect>
+        <name>Basic Motion</name>
+        <effectid>basic</effectid>
+        <effectcategory>motion</effectcategory>
+        <effecttype>motion</effecttype>
+        <mediatype>video</mediatype>
+        <pproBypass>false</pproBypass>
+        <parameter authoringApp="PremierePro">
+            <parameterid>scale</parameterid>
+            <name>Scale</name>
+            <valuemin>0</valuemin>
+            <valuemax>1000</valuemax>
+            <value>{{ filter.scale }}</value>
+        </parameter>
+        <parameter authoringApp="PremierePro">
+            <parameterid>rotation</parameterid>
+            <name>Rotation</name>
+            <valuemin>-8640</valuemin>
+            <valuemax>8640</valuemax>
+            <value>{{ filter.rotation }}</value>
+        </parameter>
+        <parameter authoringApp="PremierePro">
+            <parameterid>center</parameterid>
+            <name>Center</name>
+            <value>
+                <horiz>{{ filter.x }}</horiz>
+                <vert>{{ filter.y }}</vert>
+            </value>
+        </parameter>
+        <parameter authoringApp="PremierePro">
+            <parameterid>centerOffset</parameterid>
+            <name>Anchor Point</name>
+            <value>
+                <horiz>{{ filter.anchor_x }}</horiz>
+                <vert>{{ filter.anchor_y }}</vert>
+            </value>
+        </parameter>
+    </effect>
+</filter>

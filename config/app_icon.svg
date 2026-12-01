@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <!-- Background Squircle Soft Shadow -->
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#1e293b" flood-opacity="0.08"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#4285f4" flood-opacity="0.05"/>
+    </filter>
+
+    <!-- Glowing Pill Shadow -->
+    <filter id="glowShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#4285f4" flood-opacity="0.25"/>
+    </filter>
+
+    <!-- 1. Google Blue -> Teal Gradient (Bar 1) -->
+    <linearGradient id="gBlue" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#8ab4f8"/>
+      <stop offset="100%" stop-color="#4285f4"/>
+    </linearGradient>
+
+    <!-- 2. Google Teal -> Green Gradient (Bar 2) -->
+    <linearGradient id="gGreen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#81c995"/>
+      <stop offset="100%" stop-color="#34a853"/>
+    </linearGradient>
+
+    <!-- 3. Google Yellow -> Amber Spectrum (Bar 3 - Center GPU Core) -->
+    <linearGradient id="gYellow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fdd663"/>
+      <stop offset="100%" stop-color="#f29900"/>
+    </linearGradient>
+
+    <!-- 4. Google Coral -> Red Gradient (Bar 4) -->
+    <linearGradient id="gRed" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f28b82"/>
+      <stop offset="100%" stop-color="#ea4335"/>
+    </linearGradient>
+
+    <!-- 5. Google Magenta / AI Violet Accent (Bar 5) -->
+    <linearGradient id="gPurple" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#c58af9"/>
+      <stop offset="100%" stop-color="#a142f4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Google App Container (Squircle Card) -->
+  <rect x="36" y="36" width="440" height="440" rx="104" fill="#ffffff" stroke="#f1f5f9" stroke-width="3" filter="url(#cardShadow)"/>
+
+  <!-- Google AI Speech Spectrum (Geometric Audio Waves to Transcription) -->
+  <g filter="url(#glowShadow)">
+    <!-- Bar 1: Blue (Audio Frequency In) -->
+    <rect x="124" y="206" width="38" height="100" rx="19" fill="url(#gBlue)"/>
+    
+    <!-- Bar 2: Green (VAD Voice Activity Detector) -->
+    <rect x="182" y="136" width="38" height="240" rx="19" fill="url(#gGreen)"/>
+    
+    <!-- Bar 3: Yellow/Amber (GPU CTranslate2 Engine Peak) -->
+    <rect x="240" y="96" width="38" height="320" rx="19" fill="url(#gYellow)"/>
+    
+    <!-- Bar 4: Red (Text Formatting & Parsing) -->
+    <rect x="298" y="166" width="38" height="180" rx="19" fill="url(#gRed)"/>
+    
+    <!-- Bar 5: Purple (AI Assistant / Subtitle Output) -->
+    <rect x="356" y="226" width="38" height="60" rx="19" fill="url(#gPurple)"/>
+  </g>
+</svg>
