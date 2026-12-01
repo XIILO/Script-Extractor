@@ -3190,7 +3190,7 @@ class VisualTimelineCanvas(QWidget):
         return sub
 
     def _add_generate_menu(self, parent_menu, *, clip_paths=None):
-        """Tạo phụ đề (AI) dạng cascade: vùng In/Out · toàn timeline · clip đang chọn (nếu có).
+        """Tạo phụ đề dạng cascade: vùng In/Out · toàn timeline · clip đang chọn (nếu có).
 
         Trước đây mỗi menu tự thêm một action phẳng với nhãn riêng nên cùng một việc có nhiều cách gọi khác nhau.
         """
@@ -3203,7 +3203,7 @@ class VisualTimelineCanvas(QWidget):
         can_all = bool(a1_clips)
         any_enabled = can_io or can_all or bool(clip_paths)
 
-        root = QMenu("Tạo phụ đề (AI)" if any_enabled else "Tạo phụ đề (AI) (chưa có clip A1)", parent_menu)
+        root = QMenu("Tạo phụ đề" if any_enabled else "Tạo phụ đề (chưa có clip A1)", parent_menu)
         root.setIcon(get_icon("sparkles", "primary" if any_enabled else "#48484a"))
         root.setEnabled(any_enabled)
         parent_menu.addMenu(root)
@@ -3672,9 +3672,10 @@ class VisualTimelineCanvas(QWidget):
             menu = QMenu(self)
             track = self.track_at(y)
             if y <= self.RULER_HEIGHT:
-                # Thước đo: bấm trong vùng In/Out thì lệnh In/Out nằm thẳng cấp 1, ngoài vùng thì lệnh dải Marker
-                self._add_in_out_submenu(menu, click_ms=click_ms, inline=in_active_io)
+                # Thước đo: bấm trong vùng In/Out thì lệnh In/Out nằm thẳng cấp 1, ngoài vùng thì lệnh dải Marker.
+                # "Tạo phụ đề" luôn đứng trên "Xuất In/Out" cho dễ tìm.
                 self._add_generate_menu(menu)
+                self._add_in_out_submenu(menu, click_ms=click_ms, inline=in_active_io)
                 self._add_marker_lane_submenu(menu, inline=not in_active_io)
             else:
                 # Chỗ trống trên track: lệnh của Track nằm thẳng cấp 1; Xuất / In/Out / Marker / Vùng ngôn ngữ là menu con
@@ -3848,8 +3849,8 @@ class VisualTimelineCanvas(QWidget):
 
         # 3. Chỉ kèm đối tượng Vùng In/Out khi vị trí bấm chuột nằm trong vùng In/Out đang mở (menu con)
         if in_active_io:
-            self._add_in_out_submenu(menu, click_ms=None)
             self._add_generate_menu(menu)
+            self._add_in_out_submenu(menu, click_ms=None)
 
         # 4. Đối tượng Track chứa mục vừa bấm (menu con: lệnh của mục vừa bấm đã ở cấp 1)
         self._add_track_submenu(menu, track)

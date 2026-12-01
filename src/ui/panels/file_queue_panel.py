@@ -621,7 +621,7 @@ class FileQueuePanel(QWidget):
             tl_sub.addSeparator()
             tl_sub.addAction("Tạo Sequence mới", lambda p=seq_paths: self.create_sequence_requested.emit(p))
 
-            regen_label = "Tạo phụ đề (AI)" if len(seq_paths) == 1 else f"Tạo phụ đề (AI) ({len(seq_paths)} clip)"
+            regen_label = "Tạo phụ đề" if len(seq_paths) == 1 else f"Tạo phụ đề ({len(seq_paths)} clip)"
             menu.addAction(get_icon("sparkles", "#48484a"), regen_label, lambda p=seq_paths: self.regenerate_requested.emit(p))
             self._add_language_menu(menu, seq_paths)
             menu.addSeparator()
