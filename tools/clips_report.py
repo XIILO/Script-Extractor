@@ -49,9 +49,12 @@ def _pick_model(models_dir: str, wanted: str) -> tuple[str, str]:
             if wanted == label or wanted == os.path.basename(info["path"]):
                 return label, info["path"]
         raise SystemExit(f"Không khớp model '{wanted}'. Có: {', '.join(available)}")
-    for label, info in available.items():
-        if "small" in label.lower():
-            return label, info["path"]
+    # Mặc định chọn model mạnh nhất đang có (turbo) vì mục đích của tool là đo chất lượng thật;
+    # muốn chạy nhanh để thử đường ống thì truyền --model small.
+    for key in ("turbo", "small"):
+        for label, info in available.items():
+            if key in label.lower():
+                return label, info["path"]
     label = next(iter(available))
     return label, available[label]["path"]
 
