@@ -508,7 +508,7 @@ class SubtitleService:
         return chunks, duration
 
     def _build_chunks(self, segments, language, options: ProcessingOptions, pause_sec: float, envelope,
-                      is_forced_aligned: bool = False) -> list[dict]:
+                      is_forced_aligned: bool = False) -> Iterable[dict]:
         if not segments:
             return []
         return self._chunk_builder.build(
