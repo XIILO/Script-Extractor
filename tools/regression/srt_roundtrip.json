@@ -1,0 +1,20 @@
+{
+ "parsed": [
+  {
+   "end": "00:00:01,900",
+   "start": "00:00:00,000",
+   "text": "Chào các bạn nhé!"
+  },
+  {
+   "end": "00:00:04,500",
+   "start": "00:00:01,900",
+   "text": "Hôm nay chúng ta cùng xếp ba lô."
+  },
+  {
+   "end": "01:02:07,500",
+   "start": "01:02:05,067",
+   "text": "Qua mốc một giờ."
+  }
+ ],
+ "srt": "1\n00:00:00,000 --> 00:00:01,900\nChào các bạn nhé!\n\n2\n00:00:01,900 --> 00:00:04,500\nHôm nay chúng ta cùng xếp ba lô.\n\n3\n01:02:05,067 --> 01:02:07,500\nQua mốc một giờ.\n\n"
+}
