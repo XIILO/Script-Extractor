@@ -32,6 +32,13 @@ Script Extractor Studio: app desktop PySide6 trích xuất phụ đề bằng fa
 - `_backup/`: bản lưu workflow patch AI cũ (`ctx.py`, `apply_patch.py`, `Systemprompt.txt`). Chỉ để tham khảo.
 - `models/`, `assets/`, `logs/`, `input/`, `output/`: dữ liệu cục bộ của người dùng.
 
+## Menu chuột phải
+
+Trước khi thêm/sửa lệnh trong menu chuột phải (timeline, khối phụ đề, clip, track), đọc `docs/MENU_DESIGN.md`.
+Tóm tắt: mỗi đối tượng một nhóm lệnh; đối tượng vừa bấm thì nhóm của nó nằm thẳng cấp 1; mục không dùng được
+thì hiện mờ kèm lý do (`(chưa đặt I/O)`, `(cần ≥ 2 câu)`, `(trống)`…), không ẩn; một lệnh chỉ có một nhãn và
+một hàm điều kiện dùng chung với handler. Kiểm tra bằng `tools\menu_snapshot.py`.
+
 ## Git & kiểm tra hồi quy
 
 Repo dùng git; mốc sạch đầu tiên là tag `baseline`. Trước khi sửa một mảng lớn, tạo nhánh (`git switch -c <việc>`), xong thì
