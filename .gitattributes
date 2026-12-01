@@ -1,0 +1,14 @@
+# Chuẩn hoá line ending khi clone sang máy khác; khai báo rõ file nhị phân để git không diff/merge theo dòng.
+* text=auto
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.onnx binary
+*.bin binary
+*.mp3 binary
+*.wav binary
+*.mp4 binary
+*.mov binary
