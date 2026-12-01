@@ -11,6 +11,66 @@ from src.ui.components.apple_switch import AppleSwitch
 from src.services.subtitle_document_service import SubtitleDocumentService
 
 
+# Preset cho "thao tác nhanh": dùng chung cho nút trong hộp thoại và menu Tái cấu trúc nhanh,
+# để hai nơi không lệch thông số.
+QUICK_RECHUNK_LABELS: list[tuple[str, str]] = [
+    ("smart", "Nhịp thở"),
+    ("youtube", "Chuẩn YouTube"),
+    ("shorts", "Chuẩn Shorts"),
+    ("llm", "Ngữ nghĩa AI"),
+]
+
+
+def quick_config(kind: str, scope: str = "all") -> Dict[str, Any]:
+    """Cấu hình sẵn cho một preset nhanh, đúng cấu trúc mà script editor panel nhận."""
+    if kind == "smart":
+        try:
+            from src.engines.firered_vad import FireRedVadEngine
+            vad_ok = FireRedVadEngine.is_downloaded()
+        except Exception:
+            vad_ok = False
+        return {
+            "mode": "smart",
+            "dwell_ms": 120,
+            "drop_ratio": 0.45,
+            "protect_connectors": True,
+            # Chỉ chẻ thêm: không phá ranh giới người dùng đã sửa tay
+            "merge_runs": False,
+            "use_vad_pacing": vad_ok,
+            "use_mms_align": False,
+            "hybrid_max_words": 16,
+            "scene_cut_aware": False,
+            "label": "Nhịp thở AI",
+            "scope": scope,
+        }
+    if kind == "llm":
+        return {
+            "mode": "llm",
+            "max_words": 12,
+            "max_chars_per_line": 42,
+            "max_lines": 2,
+            "scene_cut_aware": False,
+            "label": "Ngữ nghĩa AI",
+            "scope": scope,
+        }
+    preset = SubtitleDocumentService.RECHUNK_PRESETS[kind]
+    return {
+        "mode": "text",
+        "preset": kind,
+        "max_words": int(preset["max_words"]),
+        "max_lines": int(preset["max_lines"]),
+        "max_chars_per_line": int(preset["max_chars_per_line"]),
+        "max_cps": preset.get("max_cps", 21.0),
+        "min_duration_sec": preset.get("min_duration_sec", 0.120),
+        "max_duration_sec": preset.get("max_duration_sec"),
+        "min_gap_sec": preset.get("min_gap_sec", 0.005),
+        "use_punctuation": True,
+        "scene_cut_aware": False,
+        "label": preset["label"],
+        "scope": scope,
+    }
+
+
 class RechunkEngineDialog(QDialog):
     """Hộp thoại Tái Cấu Trúc Khối Phụ Đề (Re-chunk Engine Dialog) thiết kế gọn cho InlineCard."""
 
@@ -46,6 +106,27 @@ class RechunkEngineDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
+
+        # 0. Thao tác nhanh: một bấm là áp dụng ngay với thông số gợi ý (không cần chỉnh tay)
+        lbl_quick = QLabel("THAO TÁC NHANH", self)
+        lbl_quick.setObjectName("inlineSectionLabel")
+        lay.addWidget(lbl_quick)
+
+        quick_row = QHBoxLayout()
+        quick_row.setContentsMargins(0, 0, 0, 0)
+        quick_row.setSpacing(6)
+        self.btn_quick_smart = self._quick_button("Nhịp thở", self._quick_smart, quick_row)
+        self.btn_quick_smart.setEnabled(self.has_audio)
+        self._quick_button("Chuẩn YouTube", lambda: self._quick_text("youtube"), quick_row)
+        self._quick_button("Chuẩn Shorts", lambda: self._quick_text("shorts"), quick_row)
+        self._quick_button("Ngữ nghĩa AI", self._quick_llm, quick_row)
+        quick_row.addStretch(1)
+        lay.addLayout(quick_row)
+
+        hint_quick = QLabel("Bấm để áp dụng ngay; muốn chỉnh tay thì dùng các mục bên dưới.", self)
+        hint_quick.setObjectName("settingsHint")
+        hint_quick.setWordWrap(True)
+        lay.addWidget(hint_quick)
 
         # 1. Phương pháp (3 chế độ: Nhịp thở / Chuẩn hiển thị / Ngữ nghĩa AI)
         lbl_method = QLabel("PHƯƠNG PHÁP", self)
@@ -302,6 +383,50 @@ class RechunkEngineDialog(QDialog):
         btn_box.addWidget(btn_apply)
         lay.addLayout(btn_box)
 
+    def _quick_button(self, label: str, handler: Callable[[], None], row: QHBoxLayout) -> QPushButton:
+        btn = QPushButton(label, self)
+        btn.setObjectName("quickPresetBtn")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFixedHeight(30)
+        btn.clicked.connect(handler)
+        row.addWidget(btn)
+        return btn
+
+    def _select_mode(self, index: int) -> None:
+        """Chọn tab phương pháp; SegmentedControl tự phát idToggled để đổi trang stack."""
+        self.btn_grp.button(index).setChecked(True)
+        self.stack.setCurrentIndex(index)
+
+    def _quick_smart(self) -> None:
+        """Một bấm: nhịp thở, chỉ chẻ thêm (không phá ranh giới người dùng đã sửa), rồi áp dụng luôn."""
+        cfg = quick_config("smart", self._selected_scope_key)
+        self._select_mode(0)
+        if cfg["merge_runs"]:
+            self.rb_smart_merge.setChecked(True)
+        else:
+            self.rb_smart_split.setChecked(True)
+        self.spin_smart_dwell.setValue(int(cfg["dwell_ms"]))
+        self.spin_smart_drop.setValue(int(round(cfg["drop_ratio"] * 100)))
+        self.spin_smart_cap.setValue(int(cfg["hybrid_max_words"]))
+        self.chk_smart_protect.setChecked(bool(cfg["protect_connectors"]))
+        self.accept()
+
+    def _quick_text(self, preset_key: str) -> None:
+        """Một bấm: chuẩn hiển thị theo nền tảng (YouTube/Shorts), rồi áp dụng luôn."""
+        self._select_mode(1)
+        idx = self.cmb_preset.findData(preset_key)
+        if idx >= 0:
+            self.cmb_preset.setCurrentIndex(idx)
+        self.accept()
+
+    def _quick_llm(self) -> None:
+        cfg = quick_config("llm", self._selected_scope_key)
+        self._select_mode(2)
+        self.spin_llm_words.setValue(int(cfg["max_words"]))
+        self.spin_llm_cpl.setValue(int(cfg["max_chars_per_line"]))
+        self.spin_llm_lines.setValue(int(cfg["max_lines"]))
+        self.accept()
+
     def _on_preset_changed(self, _idx: int):
         p_key = self.cmb_preset.currentData()
         if not p_key or p_key not in SubtitleDocumentService.RECHUNK_PRESETS:
@@ -330,6 +455,7 @@ class RechunkEngineDialog(QDialog):
             return
         self.has_audio = True
         self.btn_link_source.hide()
+        self.btn_quick_smart.setEnabled(True)
         self.rb_smart.setEnabled(True)
         self.chk_scene_cut.setEnabled(True)
         self.rb_smart.setChecked(True)

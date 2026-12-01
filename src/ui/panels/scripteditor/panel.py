@@ -20,7 +20,7 @@ from src.ui.components.virtual_list import VirtualListManager
 from src.ui.components.empty_state import EmptyState
 from src.ui.components.panel_footer import PanelFooter
 from src.ui.panels.scripteditor.toolbar import ScriptEditorToolbar
-from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog
+from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog, quick_config
 
 
 class ScriptEditorPanel(QWidget):
@@ -329,6 +329,43 @@ class ScriptEditorPanel(QWidget):
                 active_audios = [self.vm.current_file_path]
         return active_audios
 
+    def _rechunk_scope_map(self, in_block_view: bool, default_scope: str | None = None
+                           ) -> tuple[dict[str, tuple[set[int] | None, str]], str]:
+        """Phạm vi tái cấu trúc: khối đang chọn → vùng In/Out → toàn bộ.
+
+        Dùng chung cho hộp thoại và menu 'Tái cấu trúc nhanh' để hai nơi chọn cùng một phạm vi.
+        """
+        scope_map: dict[str, tuple[set[int] | None, str]] = {}
+        sel = set(self.virtual_list.selected_indices) if in_block_view else set()
+        if not sel:
+            sel = self._timeline_selected_full_indices()
+        if sel:
+            scope_map["selected"] = (sel, f"{len(sel)} khối đang chọn")
+        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
+        if canvas is not None and canvas.has_in_out():
+            io_blocks = canvas._blocks_in_range(canvas.mark_in, canvas.mark_out)
+            if io_blocks:
+                span = f"{canvas.mark_in / 1000:.1f}s – {canvas.mark_out / 1000:.1f}s"
+                scope_map["in_out"] = (io_blocks, f"Vùng In/Out ({span}, {len(io_blocks)} câu)")
+        scope_map["all"] = (None, f"Toàn bộ kịch bản ({len(self.vm.blocks)} câu)")
+        if default_scope is None or default_scope not in scope_map:
+            default_scope = "selected" if sel else ("in_out" if "in_out" in scope_map else "all")
+        return scope_map, default_scope
+
+    def rechunk_quick(self, kind: str) -> None:
+        """Menu 'Tái cấu trúc nhanh': áp dụng preset ngay trên phạm vi hiện tại, không mở hộp thoại."""
+        if not self.vm.blocks:
+            return
+        if self.vm.is_rechunking:
+            event_bus.notify.emit("info", "Đang tái cấu trúc, vui lòng chờ xong lượt trước.", 2000)
+            return
+        in_block_view = self.editor_stack.currentIndex() == 0
+        if in_block_view:
+            self.vm.update_blocks_cache(self.virtual_list.get_blocks())
+        scope_map, chosen = self._rechunk_scope_map(in_block_view)
+        targets, label = scope_map[chosen]
+        self._apply_rechunk(quick_config(kind, chosen), targets, label)
+
     def _open_rechunk_dialog(self, scope_map: dict[str, tuple[set[int] | None, str]] | None = None,
                              default_scope: str | None = None):
         if not self.vm.blocks: return
@@ -340,26 +377,7 @@ class ScriptEditorPanel(QWidget):
             self.vm.update_blocks_cache(self.virtual_list.get_blocks())
 
         if scope_map is None:
-            scope_map = {}
-            sel = set(self.virtual_list.selected_indices) if in_block_view else set()
-            if not sel:
-                sel = self._timeline_selected_full_indices()
-            if sel:
-                scope_map["selected"] = (sel, f"{len(sel)} khối đang chọn")
-            canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
-            if canvas is not None and canvas.has_in_out():
-                io_blocks = canvas._blocks_in_range(canvas.mark_in, canvas.mark_out)
-                if io_blocks:
-                    span = f"{canvas.mark_in / 1000:.1f}s – {canvas.mark_out / 1000:.1f}s"
-                    scope_map["in_out"] = (io_blocks, f"Vùng In/Out ({span}, {len(io_blocks)} câu)")
-            scope_map["all"] = (None, f"Toàn bộ kịch bản ({len(self.vm.blocks)} câu)")
-            if default_scope is None:
-                if sel:
-                    default_scope = "selected"
-                elif "in_out" in scope_map:
-                    default_scope = "in_out"
-                else:
-                    default_scope = "all"
+            scope_map, default_scope = self._rechunk_scope_map(in_block_view, default_scope)
         elif default_scope is None or default_scope not in scope_map:
             default_scope = next(iter(scope_map))
 

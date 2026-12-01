@@ -368,6 +368,13 @@ class StudioMenuManager:
         menu_script.addSeparator()
         menu_script.addAction(self.act_find)
         menu_script.addAction(self.act_rechunk)
+        # Preset một bấm: áp dụng ngay trên phạm vi hiện tại (khối đang chọn → In/Out → toàn bộ)
+        from src.ui.panels.scripteditor.rechunk_dialog import QUICK_RECHUNK_LABELS
+        menu_quick = menu_script.addMenu("Tái cấu trúc nhanh")
+        for kind, label in QUICK_RECHUNK_LABELS:
+            act_quick = menu_quick.addAction(
+                label, lambda k=kind: self.win.script_editor_panel.rechunk_quick(k))
+            act_quick.setEnabled(not is_running and has_script)
         menu_script.addAction(self.act_restore_orig)
 
     def _sync_view_menu(self):
