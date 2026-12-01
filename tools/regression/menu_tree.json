@@ -1,0 +1,648 @@
+{
+ "khoi_phu_de_inline": [
+  [
+   "Snap khít (< 0.8s)",
+   true,
+   [
+    [
+     "Toàn bộ (3 câu) (Đề xuất)",
+     true
+    ],
+    [
+     "In/Out (cần ≥ 2 câu)",
+     false
+    ]
+   ]
+  ],
+  [
+   "Chia lại câu",
+   true,
+   [
+    [
+     "In/Out (1 câu) (Đề xuất)",
+     true
+    ],
+    [
+     "Toàn bộ (3 câu)",
+     true
+    ]
+   ]
+  ],
+  [
+   "Tái cấu trúc nhanh (In/Out (1 câu))",
+   true,
+   [
+    [
+     "Nhịp thở",
+     true
+    ],
+    [
+     "Chuẩn YouTube",
+     true
+    ],
+    [
+     "Chuẩn Shorts",
+     true
+    ],
+    [
+     "Ngữ nghĩa AI",
+     true
+    ]
+   ]
+  ],
+  [
+   "Kiểu chữ (In/Out (1 câu))",
+   true,
+   [
+    [
+     "Viết hoa đầu câu",
+     true
+    ],
+    [
+     "Viết Hoa Từng Từ",
+     true
+    ],
+    [
+     "VIẾT HOA",
+     true
+    ],
+    [
+     "viết thường",
+     true
+    ],
+    [
+     "Dọn từ đệm (ờ, ừm...)",
+     true
+    ]
+   ]
+  ],
+  [
+   "Chọn 1 câu trong vùng In/Out",
+   true
+  ]
+ ],
+ "tao_phu_de_clip": [
+  [
+   "Tạo phụ đề",
+   true,
+   [
+    [
+     "Vùng In/Out (5.0s – 25.0s)",
+     true
+    ],
+    [
+     "Toàn bộ Timeline (2 clip A1)",
+     true
+    ],
+    [
+     "Clip đang chọn (1 clip)",
+     true
+    ]
+   ]
+  ]
+ ],
+ "thuoc_trong_io": [
+  [
+   "Đặt điểm In tại đây (0:15.000)  I",
+   true
+  ],
+  [
+   "Đặt điểm Out tại đây (0:15.000)  O",
+   true
+  ],
+  [
+   "Đồng bộ In/Out theo clip (Sync)",
+   true
+  ],
+  [
+   "Tạo phụ đề",
+   true,
+   [
+    [
+     "Vùng In/Out (5.0s – 25.0s)",
+     true
+    ],
+    [
+     "Toàn bộ Timeline (2 clip A1)",
+     true
+    ]
+   ]
+  ],
+  [
+   "Xuất In/Out",
+   true,
+   [
+    [
+     "Xuất SRT (1 câu)...",
+     true,
+     [
+      [
+       "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
+       true
+      ],
+      [
+       "Giữ giờ timeline (câu đầu ở 0:05.000)",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất Video...",
+     true,
+     [
+      [
+       "Có tiếng (gốc)",
+       true
+      ],
+      [
+       "Không tiếng",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất Audio...",
+     true,
+     [
+      [
+       "Gốc (Stream Copy)",
+       true
+      ],
+      [
+       "WAV 48kHz",
+       true
+      ],
+      [
+       "MP3 192kbps",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất toàn bộ (Video + SRT khớp)...",
+     true
+    ]
+   ]
+  ],
+  [
+   "Gán ngôn ngữ",
+   true,
+   [
+    [
+     "Tự động từng đoạn",
+     true
+    ],
+    [
+     "Tiếng Việt",
+     true
+    ],
+    [
+     "Tiếng Anh",
+     true
+    ],
+    [
+     "Tiếng Trung Giản thể",
+     true
+    ],
+    [
+     "Tiếng Nhật",
+     true
+    ],
+    [
+     "Tiếng Hàn",
+     true
+    ],
+    [
+     "Tiếng Pháp",
+     true
+    ],
+    [
+     "Tiếng Đức",
+     true
+    ],
+    [
+     "Xoá vùng ngôn ngữ",
+     true
+    ]
+   ]
+  ],
+  [
+   "Tạo marker vùng",
+   true
+  ],
+  [
+   "Xoá điểm In",
+   true
+  ],
+  [
+   "Xoá điểm Out",
+   true
+  ],
+  [
+   "Xoá cả vùng In/Out  Ctrl+Shift+X",
+   true
+  ],
+  [
+   "Dải Marker",
+   true,
+   [
+    [
+     "Thêm marker tại playhead  M",
+     true
+    ],
+    [
+     "Tắt dải Marker",
+     true
+    ],
+    [
+     "Đồng bộ dải Marker theo clip (Sync)",
+     true
+    ],
+    [
+     "Khoá dải Marker",
+     true
+    ],
+    [
+     "AI sửa phụ đề theo tất cả marker có ghi chú (0)",
+     false
+    ]
+   ]
+  ]
+ ],
+ "track_trong_chua_io": [
+  [
+   "Khoá track A1",
+   true
+  ],
+  [
+   "Tắt tiếng track A1",
+   true
+  ],
+  [
+   "Hít nam châm (Snap)  S",
+   true
+  ],
+  [
+   "Xuất (toàn timeline)",
+   true,
+   [
+    [
+     "Xuất SRT (3 câu)...",
+     true
+    ],
+    [
+     "Xuất Video...",
+     true,
+     [
+      [
+       "Có tiếng (gốc)",
+       true
+      ],
+      [
+       "Không tiếng",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất Audio...",
+     true,
+     [
+      [
+       "Gốc (Stream Copy)",
+       true
+      ],
+      [
+       "WAV 48kHz",
+       true
+      ],
+      [
+       "MP3 192kbps",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất toàn bộ (chỉ khi vùng nằm trong 1 clip)",
+     false
+    ]
+   ]
+  ],
+  [
+   "Vùng In/Out",
+   true,
+   [
+    [
+     "Đặt điểm In tại đây (0:05.000)  I",
+     true
+    ],
+    [
+     "Đặt điểm Out tại đây (0:05.000)  O",
+     true
+    ],
+    [
+     "Đồng bộ In/Out theo clip (Sync)",
+     true
+    ],
+    [
+     "Tạo phụ đề",
+     true,
+     [
+      [
+       "Vùng In/Out (đặt In = I, Out = O trước)",
+       false
+      ],
+      [
+       "Toàn bộ Timeline (2 clip A1)",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất In/Out (chưa đặt I/O)",
+     false,
+     [
+      [
+       "Xuất SRT (3 câu)...",
+       true
+      ],
+      [
+       "Xuất Video...",
+       false,
+       [
+        [
+         "Có tiếng (gốc)",
+         true
+        ],
+        [
+         "Không tiếng",
+         true
+        ]
+       ]
+      ],
+      [
+       "Xuất Audio...",
+       false,
+       [
+        [
+         "Gốc (Stream Copy)",
+         true
+        ],
+        [
+         "WAV 48kHz",
+         true
+        ],
+        [
+         "MP3 192kbps",
+         true
+        ]
+       ]
+      ],
+      [
+       "Xuất toàn bộ (chỉ khi vùng nằm trong 1 clip)",
+       false
+      ]
+     ]
+    ],
+    [
+     "Gán ngôn ngữ (chưa đặt I/O)",
+     false
+    ],
+    [
+     "Tạo marker vùng (chưa đặt I/O)",
+     false
+    ]
+   ]
+  ],
+  [
+   "Dải Marker",
+   true,
+   [
+    [
+     "Thêm marker tại playhead  M",
+     true
+    ],
+    [
+     "Tắt dải Marker",
+     true
+    ],
+    [
+     "Đồng bộ dải Marker theo clip (Sync)",
+     true
+    ],
+    [
+     "Khoá dải Marker",
+     true
+    ],
+    [
+     "AI sửa phụ đề theo tất cả marker có ghi chú (0)",
+     false
+    ]
+   ]
+  ]
+ ],
+ "track_trong_co_io": [
+  [
+   "Xuất (In/Out 5.0s – 25.0s)",
+   true,
+   [
+    [
+     "Xuất SRT (1 câu)...",
+     true,
+     [
+      [
+       "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
+       true
+      ],
+      [
+       "Giữ giờ timeline (câu đầu ở 0:05.000)",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất Video...",
+     true,
+     [
+      [
+       "Có tiếng (gốc)",
+       true
+      ],
+      [
+       "Không tiếng",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất Audio...",
+     true,
+     [
+      [
+       "Gốc (Stream Copy)",
+       true
+      ],
+      [
+       "WAV 48kHz",
+       true
+      ],
+      [
+       "MP3 192kbps",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất toàn bộ (Video + SRT khớp)...",
+     true
+    ]
+   ]
+  ],
+  [
+   "Vùng In/Out (5.0s – 25.0s)",
+   true,
+   [
+    [
+     "Đặt điểm In tại đây (0:15.000)  I",
+     true
+    ],
+    [
+     "Đặt điểm Out tại đây (0:15.000)  O",
+     true
+    ],
+    [
+     "Đồng bộ In/Out theo clip (Sync)",
+     true
+    ],
+    [
+     "Tạo phụ đề",
+     true,
+     [
+      [
+       "Vùng In/Out (5.0s – 25.0s)",
+       true
+      ],
+      [
+       "Toàn bộ Timeline (2 clip A1)",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất In/Out",
+     true,
+     [
+      [
+       "Xuất SRT (1 câu)...",
+       true,
+       [
+        [
+         "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
+         true
+        ],
+        [
+         "Giữ giờ timeline (câu đầu ở 0:05.000)",
+         true
+        ]
+       ]
+      ],
+      [
+       "Xuất Video...",
+       true,
+       [
+        [
+         "Có tiếng (gốc)",
+         true
+        ],
+        [
+         "Không tiếng",
+         true
+        ]
+       ]
+      ],
+      [
+       "Xuất Audio...",
+       true,
+       [
+        [
+         "Gốc (Stream Copy)",
+         true
+        ],
+        [
+         "WAV 48kHz",
+         true
+        ],
+        [
+         "MP3 192kbps",
+         true
+        ]
+       ]
+      ],
+      [
+       "Xuất toàn bộ (Video + SRT khớp)...",
+       true
+      ]
+     ]
+    ],
+    [
+     "Gán ngôn ngữ",
+     true,
+     [
+      [
+       "Tự động từng đoạn",
+       true
+      ],
+      [
+       "Tiếng Việt",
+       true
+      ],
+      [
+       "Tiếng Anh",
+       true
+      ],
+      [
+       "Tiếng Trung Giản thể",
+       true
+      ],
+      [
+       "Tiếng Nhật",
+       true
+      ],
+      [
+       "Tiếng Hàn",
+       true
+      ],
+      [
+       "Tiếng Pháp",
+       true
+      ],
+      [
+       "Tiếng Đức",
+       true
+      ],
+      [
+       "Xoá vùng ngôn ngữ",
+       true
+      ]
+     ]
+    ],
+    [
+     "Tạo marker vùng",
+     true
+    ],
+    [
+     "Xoá điểm In",
+     true
+    ],
+    [
+     "Xoá điểm Out",
+     true
+    ],
+    [
+     "Xoá cả vùng In/Out  Ctrl+Shift+X",
+     true
+    ]
+   ]
+  ]
+ ]
+}
