@@ -210,6 +210,8 @@ class ScriptEditorPanel(QWidget):
             scope_map["all"] = (None, f"Toàn bộ kịch bản ({scopes['all_count']} câu)")
             default_scope = scope_info if scope_info in scope_map else next(iter(scope_map))
             self._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
+        elif action.startswith("rechunk_quick:"):
+            self._apply_rechunk_quick(action.split(":", 1)[1], target_indices, scope_info)
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             self._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)
@@ -352,19 +354,16 @@ class ScriptEditorPanel(QWidget):
             default_scope = "selected" if sel else ("in_out" if "in_out" in scope_map else "all")
         return scope_map, default_scope
 
-    def rechunk_quick(self, kind: str) -> None:
-        """Menu 'Tái cấu trúc nhanh': áp dụng preset ngay trên phạm vi hiện tại, không mở hộp thoại."""
+    def _apply_rechunk_quick(self, kind: str, targets, scope_label: str) -> None:
+        """Menu chuột phải > 'Tái cấu trúc nhanh': áp dụng preset ngay, không mở hộp thoại."""
         if not self.vm.blocks:
             return
         if self.vm.is_rechunking:
             event_bus.notify.emit("info", "Đang tái cấu trúc, vui lòng chờ xong lượt trước.", 2000)
             return
-        in_block_view = self.editor_stack.currentIndex() == 0
-        if in_block_view:
+        if self.editor_stack.currentIndex() == 0:
             self.vm.update_blocks_cache(self.virtual_list.get_blocks())
-        scope_map, chosen = self._rechunk_scope_map(in_block_view)
-        targets, label = scope_map[chosen]
-        self._apply_rechunk(quick_config(kind, chosen), targets, label)
+        self._apply_rechunk(quick_config(kind, "selected" if targets else "all"), targets, scope_label)
 
     def _open_rechunk_dialog(self, scope_map: dict[str, tuple[set[int] | None, str]] | None = None,
                              default_scope: str | None = None):

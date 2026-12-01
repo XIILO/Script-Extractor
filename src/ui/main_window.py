@@ -1557,6 +1557,9 @@ class AppWindow(QMainWindow):
             self._show_page(1)
             panel._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
             return
+        elif action.startswith("rechunk_quick:"):
+            panel._apply_rechunk_quick(action.split(":", 1)[1], target_indices, scope_info)
+            return
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             panel._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)

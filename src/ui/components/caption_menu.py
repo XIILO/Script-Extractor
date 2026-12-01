@@ -103,6 +103,16 @@ def populate_caption_edit_menu(
             snap_sub.setEnabled(False)
         menu.addMenu(snap_sub)
 
+    if selected:
+        smart_indices = set(selected)
+        smart_label = selected_label
+    elif in_out:
+        smart_indices = set(in_out)
+        smart_label = f"In/Out ({len(in_out)} câu)"
+    else:
+        smart_indices = None
+        smart_label = f"Toàn bộ ({all_count} câu)"
+
     rechunk_sub = QMenu("Chia lại câu", menu)
     rechunk_sub.setIcon(get_icon("layers", "text_secondary"))
     rechunk_items = []
@@ -129,15 +139,17 @@ def populate_caption_edit_menu(
         rechunk_sub.setEnabled(False)
     menu.addMenu(rechunk_sub)
 
-    if selected:
-        smart_indices = set(selected)
-        smart_label = selected_label
-    elif in_out:
-        smart_indices = set(in_out)
-        smart_label = f"In/Out ({len(in_out)} câu)"
-    else:
-        smart_indices = None
-        smart_label = f"Toàn bộ ({all_count} câu)"
+    # Một bấm: preset áp dụng ngay trên phạm vi đề xuất (đang chọn → In/Out → toàn bộ), không mở hộp thoại.
+    from src.ui.panels.scripteditor.rechunk_dialog import QUICK_RECHUNK_LABELS
+    quick_sub = QMenu(f"Tái cấu trúc nhanh ({smart_label})", menu)
+    quick_sub.setIcon(get_icon("sparkles", "text_secondary"))
+    for kind, label in QUICK_RECHUNK_LABELS:
+        act_quick = quick_sub.addAction(
+            label,
+            lambda _checked=False, k=kind: on_action(f"rechunk_quick:{k}", smart_indices, smart_label),
+        )
+        act_quick.setEnabled(not is_locked)
+    menu.addMenu(quick_sub)
 
     text_sub = QMenu(f"Kiểu chữ ({smart_label})", menu)
     text_sub.setIcon(get_icon("type", "text_secondary"))
