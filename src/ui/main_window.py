@@ -2128,9 +2128,21 @@ class AppWindow(QMainWindow):
             self.show_workspace()
             self._focus_script_editor()
             self._sync_splitter_sizes()
+            self._auto_rechunk_after_generate()
 
         self.queue_panel._update_control_states()
         self._sync_primary_action_state()
+
+    def _auto_rechunk_after_generate(self) -> None:
+        """Tự động chạy preset 'Nhịp thở' sau khi trích xuất xong (bật/tắt trong Cài đặt, mặc định bật)."""
+        from src.core.system_settings import SystemSettingsManager
+        if not getattr(SystemSettingsManager().settings, "auto_rechunk_after_generate", True):
+            return
+        panel = getattr(self, "script_editor_panel", None)
+        if panel is None or not panel.vm.blocks or panel.vm.is_rechunking:
+            return
+        logger.info("[AutoRechunk] Tự động tái cấu trúc khối sau khi tạo phụ đề (preset Nhịp thở)")
+        panel._apply_rechunk_quick("smart", None, "toàn bộ")
 
     def _place_extracted_captions(self, run_paths: list[str]):
         """

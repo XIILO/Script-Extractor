@@ -99,6 +99,8 @@ class SystemSettings:
     show_info_toasts: bool = False
     # Tự động nạp kèm tệp phụ đề (.srt/.vtt) cùng tên khi đưa media vào Media Pool hoặc Timeline
     auto_import_srt_with_media: bool = True
+    # Tự động tái cấu trúc khối ngay sau khi trích xuất xong (preset "Nhịp thở", chỉ chẻ thêm)
+    auto_rechunk_after_generate: bool = True
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'
     srt_drop_placement: str = "ask"
     theme_mode: str = "light"             # 'light', 'dark', 'system'

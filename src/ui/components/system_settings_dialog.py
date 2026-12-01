@@ -318,6 +318,7 @@ class SystemSettingsDialog(QDialog):
         ])
 
         self.chk_auto_import_srt = AppleSwitch()
+        self.chk_auto_rechunk = AppleSwitch()
         self.cmb_srt_drop_placement = QComboBox()
         self.cmb_srt_drop_placement.setMinimumWidth(250)
         self.cmb_srt_drop_placement.addItem("Hỏi khi kéo thả (Từ đầu / Từ Playhead)", "ask")
@@ -328,6 +329,11 @@ class SystemSettingsDialog(QDialog):
                 "Tự động nạp kèm phụ đề (SRT/VTT) khi thêm media",
                 "Tự nhận diện và gắn tệp phụ đề cùng tên khi đưa video/âm thanh vào Media Pool hoặc Timeline.",
                 self.chk_auto_import_srt,
+            ),
+            self._row(
+                "Tự động tái cấu trúc sau khi tạo phụ đề",
+                "Chạy preset Nhịp thở ngay khi trích xuất xong (chỉ chẻ thêm, không phá ranh giới đã sửa tay).",
+                self.chk_auto_rechunk,
             ),
             self._row(
                 "Vị trí đặt phụ đề khi kéo thả SRT vào Timeline",
@@ -475,6 +481,7 @@ class SystemSettingsDialog(QDialog):
         self.chk_show_clip_names.setChecked(getattr(cfg, "show_clip_names_on_waveform", True))
         self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
         self.chk_auto_import_srt.setChecked(getattr(cfg, "auto_import_srt_with_media", True))
+        self.chk_auto_rechunk.setChecked(getattr(cfg, "auto_rechunk_after_generate", True))
         placement = getattr(cfg, "srt_drop_placement", "ask")
         idx_p = self.cmb_srt_drop_placement.findData(placement)
         self.cmb_srt_drop_placement.setCurrentIndex(idx_p if idx_p >= 0 else 0)
@@ -570,6 +577,7 @@ class SystemSettingsDialog(QDialog):
         cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
         cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
         cfg.auto_import_srt_with_media = self.chk_auto_import_srt.isChecked()
+        cfg.auto_rechunk_after_generate = self.chk_auto_rechunk.isChecked()
         cfg.srt_drop_placement = str(self.cmb_srt_drop_placement.currentData() or "ask")
         cfg.shortcuts = updated_sc
 
