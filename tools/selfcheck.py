@@ -19,6 +19,9 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.core.cache_store import write_json_atomic  # noqa: E402
+from src.core.types import ProcessingOptions, TranscriptionSegment, Word  # noqa: E402
+from src.processors.chunk_builder import ChunkBuilder  # noqa: E402
+from src.processors.text_sanitizer import TextSanitizer  # noqa: E402
 from src.services.timeline_mapping import video_export_spans  # noqa: E402
 
 _fail = 0
@@ -66,6 +69,32 @@ def test_video_spans() -> None:
           len(video_export_spans([_clip("a.mp4", 0, 10_000)], None, None)) == 1)
 
 
+def test_hallucination_gate() -> None:
+    """Cổng ảo giác không được xoá trắng segment dài (mất 30-60 giây phụ đề một cách im lặng)."""
+    d = ProcessingOptions()
+
+    def chunks_of(text: str, dur: float = 30.0) -> list:
+        toks = text.split()
+        step = dur / max(1, len(toks))
+        words = [Word(start=round(i * step, 3), end=round((i + 1) * step, 3), word=t) for i, t in enumerate(toks)]
+        return list(ChunkBuilder().build(
+            segments=[TranscriptionSegment(start=0.0, end=dur, text=text, words=words)],
+            max_words=d.max_words, max_lines=d.max_lines, language="vi", mode=d.break_mode,
+            time_offset=0.0, min_pause_duration=0.05, use_punctuation_break=True,
+            capitalize_first_letter=False, capitalize_each_word=False, uppercase_all=False,
+            timestamp_offset_start=0.0, timestamp_offset_end=0.0, audio_source=None, is_forced_aligned=False))
+
+    pool = "hôm nay chúng ta sẽ nói về cách dựng một video ngắn".split()
+    long_text = " ".join((pool * 9)[:90])
+    check("gate: segment 90 từ bị cờ vẫn giữ được khối",
+          TextSanitizer.is_hallucination(long_text) and len(chunks_of(long_text)) > 0,
+          f"hallu={TextSanitizer.is_hallucination(long_text)}")
+
+    short_loop = "no no no no no"
+    check("gate: vòng lặp ngắn vẫn bị loại",
+          TextSanitizer.is_hallucination(short_loop) and len(chunks_of(short_loop, 5.0)) == 0)
+
+
 def test_cache() -> None:
     d = tempfile.mkdtemp(prefix="stt_selfcheck_")
     try:
@@ -101,6 +130,7 @@ def main() -> int:
     except Exception:
         pass
     test_video_spans()
+    test_hallucination_gate()
     test_cache()
     print()
     print("TẤT CẢ OK" if _fail == 0 else f"CÓ {_fail} KIỂM TRA THẤT BẠI")

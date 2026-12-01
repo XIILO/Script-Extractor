@@ -19,6 +19,7 @@ from src.processors.text_sanitizer import TextSanitizer
 from src.processors.acoustic_aligner import AcousticAligner, AcousticEnvelope, looks_like_cjk_text as _looks_like_cjk_text
 from src.processors.punctuation import is_sentence_end_token, is_clause_break_token
 from src.processors.lexicon import NO_BREAK_WORDS as NO_BREAK_AFTER, VALID_STANDALONE_WORDS
+from src.core.logger import logger
 
 # Khóa nội bộ đánh dấu chunk CJK (nối không dấu cách); bị gỡ trước khi trả chunk ra ngoài
 _COMPACT_KEY = "_compact"
@@ -26,6 +27,11 @@ _COMPACT_KEY = "_compact"
 # Chữ mang dấu câu chỉ được mở khối mới (tách khỏi chữ trước chưa kết vế) khi người nói ngừng ít nhất chừng này;
 # ngắn hơn thì nó là đuôi vế câu trước bị đẩy sang (cùng mốc "lặng dài" gap_long của nhịp thở thông minh)
 TAIL_SPLIT_MIN_PAUSE_SEC = 0.40
+
+# Cổng ảo giác chỉ được xoá TRẮNG segment ngắn (dạng "Cảm ơn các bạn đã xem" / vòng lặp vài từ).
+# Segment dài bị hàm này bắt thường chỉ vì tỷ lệ từ lặp thấp (bài hát, đọc danh sách) hoặc ASR lặp cục bộ;
+# xoá cả 30-60 giây là mất nội dung im lặng, nên giữ lại để người dùng thấy và sửa.
+HALLUCINATION_MAX_TOKENS_FOR_DROP = 40
 
 SENTENCE_END_RE = re.compile(r'[.?!…。？！]+["\']?$', re.UNICODE)
 CLAUSE_BREAK_RE = re.compile(r'[,;:—–，；：]+["\']?$', re.UNICODE)
@@ -608,8 +614,13 @@ class ChunkBuilder:
             seg_text = unicodedata.normalize("NFC", segment.text.strip())
             # Nơi lọc ảo giác duy nhất của pipeline. TextSanitizer đã tự bảo vệ câu thật:
             # regex phải khớp NGUYÊN câu, còn bộ dò lặp chỉ bắt vòng lặp dài (>= 5 lần), không bắt "No no no!"
-            if not seg_text or TextSanitizer.is_hallucination(seg_text):
+            if not seg_text:
                 continue
+            if TextSanitizer.is_hallucination(seg_text):
+                if len(seg_text.split()) < HALLUCINATION_MAX_TOKENS_FOR_DROP:
+                    continue
+                logger.warning(f"[CHUNK] Segment dài {len(seg_text.split())} từ bị cổng ảo giác bắt; "
+                               f"vẫn giữ để không mất nội dung: {seg_text[:60]}...")
 
             compact_joining = is_cjk_env or _looks_like_cjk_text(seg_text)
             joiner = "" if compact_joining else " "
