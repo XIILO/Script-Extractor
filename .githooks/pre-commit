@@ -1,0 +1,23 @@
+#!/bin/sh
+# Chan 2 loai commit hay lam hong repo ve sau:
+#   1. File nhi phan/media lon lot vao git (models, dist, video...)
+#   2. Commit nham config/ai_chat_api.json co API key that
+limit=5242880  # 5 MB
+fail=0
+
+for f in $(git diff --cached --name-only --diff-filter=ACM); do
+    [ -f "$f" ] || continue
+    size=$(wc -c < "$f")
+    if [ "$size" -gt "$limit" ]; then
+        echo "pre-commit: '$f' lon hon 5MB ($size bytes) - kiem tra lai .gitignore" >&2
+        fail=1
+    fi
+    case "$f" in
+        config/ai_chat_api.json)
+            echo "pre-commit: 'config/ai_chat_api.json' co the chua API key that - dung commit" >&2
+            fail=1
+            ;;
+    esac
+done
+
+exit $fail

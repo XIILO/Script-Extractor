@@ -31,3 +31,21 @@ Script Extractor Studio: app desktop PySide6 trích xuất phụ đề bằng fa
 
 - `_backup/`: bản lưu workflow patch AI cũ (`ctx.py`, `apply_patch.py`, `Systemprompt.txt`). Chỉ để tham khảo.
 - `models/`, `assets/`, `logs/`, `input/`, `output/`: dữ liệu cục bộ của người dùng.
+
+## Git & kiểm tra hồi quy
+
+Repo dùng git; mốc sạch đầu tiên là tag `baseline`. Trước khi sửa một mảng lớn, tạo nhánh (`git switch -c <việc>`), xong thì
+`git diff` để tự soát lại. Hook `.githooks/pre-commit` (đã bật bằng `core.hooksPath`) chặn commit file > 5 MB và file
+`config/ai_chat_api.json` (dễ chứa API key thật).
+
+Không có test đơn vị cho `src/`. Lưới an toàn duy nhất là snapshot hồi quy:
+
+```powershell
+.venv\Scripts\python.exe tools\regression.py            # so sánh với snapshot, exit 1 nếu khác
+.venv\Scripts\python.exe tools\regression.py --record   # chỉ chạy khi CỐ Ý đổi hành vi
+```
+
+Snapshot nằm ở `tools/regression/chunk_builder.json` (đầu vào cố định, chạy vài giây, không cần model/audio/GPU). Sửa
+`chunk_builder`, `acoustic_aligner`, `subtitle_formatter`… thì phải chạy lệnh này trước khi báo xong. Nếu diff là chủ ý,
+ghi lý do vào commit message rồi `--record` lại.
+
