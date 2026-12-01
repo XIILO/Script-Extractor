@@ -3118,17 +3118,7 @@ class VisualTimelineCanvas(QWidget):
         target_menu.addSeparator()
 
         has_a1_in_io = has_io and bool(self._clips_in_scope(self.mark_in, self.mark_out, clips=self.sequence.audio_main.clips))
-        gen_lbl = (
-            "Tạo phụ đề (AI)" if has_a1_in_io
-            else "Tạo phụ đề (AI) (chưa đặt I/O)" if not has_io
-            else "Tạo phụ đề (AI) (không chạm A1)"
-        )
-        act_gen = target_menu.addAction(
-            get_icon("sparkles", "#48484a"),
-            gen_lbl,
-            lambda: self.generate_in_out_requested.emit(self.mark_in, self.mark_out),
-        )
-        act_gen.setEnabled(has_a1_in_io)
+        # "Tạo phụ đề" không đặt ở đây nữa: đã có menu cascade cấp timeline (_add_generate_menu)
 
         io_exp_menu = self._add_export_submenu(
             target_menu,
@@ -3198,6 +3188,47 @@ class VisualTimelineCanvas(QWidget):
         sub.setIcon(icon)
         menu.addMenu(sub)
         return sub
+
+    def _add_generate_menu(self, parent_menu, *, clip_paths=None):
+        """Tạo phụ đề (AI) dạng cascade: vùng In/Out · toàn timeline · clip đang chọn (nếu có).
+
+        Trước đây mỗi menu tự thêm một action phẳng với nhãn riêng nên cùng một việc có nhiều cách gọi khác nhau.
+        """
+        from PySide6.QtWidgets import QMenu
+        from src.ui.icons import get_icon
+
+        has_io = self.has_in_out()
+        a1_clips = [c for c in self.sequence.audio_main.clips if not self._is_clip_disabled(c)]
+        can_io = has_io and bool(self._clips_in_scope(self.mark_in, self.mark_out, clips=a1_clips))
+        can_all = bool(a1_clips)
+        any_enabled = can_io or can_all or bool(clip_paths)
+
+        root = QMenu("Tạo phụ đề (AI)" if any_enabled else "Tạo phụ đề (AI) (chưa có clip A1)", parent_menu)
+        root.setIcon(get_icon("sparkles", "primary" if any_enabled else "#48484a"))
+        root.setEnabled(any_enabled)
+        parent_menu.addMenu(root)
+
+        io_lbl = (f"Vùng In/Out ({self.mark_in / 1000:.1f}s – {self.mark_out / 1000:.1f}s)"
+                  if has_io else "Vùng In/Out (đặt In = I, Out = O trước)")
+        act_io = root.addAction(io_lbl, lambda: self.generate_in_out_requested.emit(self.mark_in, self.mark_out))
+        act_io.setEnabled(can_io)
+
+        # Toàn timeline = đúng đường In/Out với khoảng 0..hết timeline, nên không cần nhánh xử lý riêng.
+        end_ms = max(0, int(self.duration_ms))
+        if end_ms <= 0 and a1_clips:
+            end_ms = max(int(c["end_ms"]) for c in a1_clips)
+        act_all = root.addAction(
+            f"Toàn bộ Timeline ({len(a1_clips)} clip A1)" if can_all else "Toàn bộ Timeline (trống)",
+            lambda e=end_ms: self.generate_in_out_requested.emit(0, e),
+        )
+        act_all.setEnabled(can_all)
+
+        if clip_paths:
+            root.addAction(
+                f"Clip đang chọn ({len(clip_paths)} clip)",
+                lambda p=list(clip_paths): self.generate_clips_requested.emit(p),
+            )
+        return root
 
     def _add_in_out_submenu(self, menu, click_ms: int | None = None, inline: bool = False):
         from src.ui.icons import get_icon
@@ -3634,10 +3665,12 @@ class VisualTimelineCanvas(QWidget):
             if y <= self.RULER_HEIGHT:
                 # Thước đo: bấm trong vùng In/Out thì lệnh In/Out nằm thẳng cấp 1, ngoài vùng thì lệnh dải Marker
                 self._add_in_out_submenu(menu, click_ms=click_ms, inline=in_active_io)
+                self._add_generate_menu(menu)
                 self._add_marker_lane_submenu(menu, inline=not in_active_io)
             else:
                 # Chỗ trống trên track: lệnh của Track nằm thẳng cấp 1; Xuất / In/Out / Marker / Vùng ngôn ngữ là menu con
                 self._add_track_submenu(menu, track, inline=True)
+                self._add_generate_menu(menu)
                 self._add_timeline_export_menu(menu)
                 self._add_in_out_submenu(menu, click_ms=click_ms)
                 self._add_marker_lane_submenu(menu)
@@ -3706,17 +3739,7 @@ class VisualTimelineCanvas(QWidget):
             active_main_paths = list(dict.fromkeys(
                 c["path"] for c in sorted(main_clips, key=lambda c: c["start_ms"]) if not c.get("disabled", False)
             ))
-            gen_clip_lbl = (
-                "Tạo phụ đề (AI)" if len(active_main_paths) == 1
-                else f"Tạo phụ đề (AI) ({len(active_main_paths)} clip)" if active_main_paths
-                else ("Tạo phụ đề (AI) (đang tắt)" if main_clips else "Tạo phụ đề (AI) (chỉ clip A1)")
-            )
-            act_gen_clip = clip_menu.addAction(
-                get_icon("sparkles", "#48484a"),
-                gen_clip_lbl,
-                lambda p=active_main_paths: self.generate_clips_requested.emit(p),
-            )
-            act_gen_clip.setEnabled(bool(active_main_paths))
+            self._add_generate_menu(clip_menu, clip_paths=active_main_paths)
 
             self._add_export_submenu(
                 clip_menu,
@@ -3817,6 +3840,7 @@ class VisualTimelineCanvas(QWidget):
         # 3. Chỉ kèm đối tượng Vùng In/Out khi vị trí bấm chuột nằm trong vùng In/Out đang mở (menu con)
         if in_active_io:
             self._add_in_out_submenu(menu, click_ms=None)
+            self._add_generate_menu(menu)
 
         # 4. Đối tượng Track chứa mục vừa bấm (menu con: lệnh của mục vừa bấm đã ở cấp 1)
         self._add_track_submenu(menu, track)
