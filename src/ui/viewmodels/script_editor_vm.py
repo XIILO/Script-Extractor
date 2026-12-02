@@ -779,18 +779,20 @@ class ScriptEditorViewModel(QObject):
             self._apply_blocks(self._blocks)
         return len(changes)
 
-    def snap_adjacent_blocks(self, max_gap_ms: int = 800, target_indices: Optional[Set[int]] = None) -> int:
+    def snap_adjacent_blocks(self, max_gap_ms: int = 800, mode: str = "out",
+                             target_indices: Optional[Set[int]] = None) -> int:
         """
         [Caption Snap Engine]:
-        Kéo đuôi của caption A khớp vào đầu của caption B để lấp khoảng trống,
-        bảo toàn khoảng lặng dài nếu khoảng cách > max_gap_ms.
+        Nối hai caption liền nhau theo kiểu đã chọn: kéo đuôi khối trước ("out"),
+        kéo đầu khối sau ("in"), hoặc chia đôi khoảng hở ("center").
+        Khoảng lặng dài hơn max_gap_ms được giữ nguyên.
         """
         clean_blocks = [b for b in self._blocks if not getattr(b, "is_header_metadata", False) and not b.is_metadata]
         if not clean_blocks or len(clean_blocks) < 2:
             return 0
 
         new_blocks, count = SubtitleDocumentService.snap_adjacent_blocks(
-            self._blocks, max_gap_ms=max_gap_ms, target_indices=target_indices
+            self._blocks, max_gap_ms=max_gap_ms, mode=mode, target_indices=target_indices
         )
         if count > 0:
             self.save_snapshot()

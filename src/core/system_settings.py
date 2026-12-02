@@ -101,6 +101,10 @@ class SystemSettings:
     auto_import_srt_with_media: bool = True
     # Tự động tái cấu trúc khối ngay sau khi trích xuất xong (preset "Nhịp thở", chỉ chẻ thêm)
     auto_rechunk_after_generate: bool = True
+    # Snap phụ đề: ngưỡng khoảng hở tối đa (ms) và mép được kéo khi nối hai khối liền nhau
+    # 'out' = kéo đuôi khối trước, 'in' = kéo đầu khối sau, 'center' = chia đôi khoảng hở
+    snap_gap_ms: int = 800
+    snap_mode: str = "out"
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'
     srt_drop_placement: str = "ask"
     theme_mode: str = "light"             # 'light', 'dark', 'system'

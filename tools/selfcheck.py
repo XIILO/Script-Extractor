@@ -146,6 +146,33 @@ def test_timestamp_offsets() -> None:
     check("offset: dời điểm cuối -0.1s", abs((shifted[-1]["end"] - base[-1]["end"]) + 0.1) < 1e-6)
 
 
+def test_snap_modes() -> None:
+    """Snap phải nối đúng mép theo kiểu cấu hình và tôn trọng ngưỡng/khoá."""
+    import dataclasses
+    from src.core.types import SubtitleBlock
+    from src.services.subtitle_document_service import SubtitleDocumentService
+
+    def pair(gap_ms: int, locked: bool = False):
+        a = SubtitleBlock.from_seconds(0.0, 1.0, "A")
+        b = SubtitleBlock.from_seconds((1000 + gap_ms) / 1000.0, (1000 + gap_ms + 600) / 1000.0, "B")
+        return [dataclasses.replace(a, locked=True) if locked else a, b]
+
+    out, n = SubtitleDocumentService.snap_adjacent_blocks(pair(400), mode="out")
+    check("snap out: kéo đuôi khối trước", n == 1 and out[0].end_ms == out[1].start_ms == 1400)
+
+    out, n = SubtitleDocumentService.snap_adjacent_blocks(pair(400), mode="in")
+    check("snap in: kéo đầu khối sau", n == 1 and out[0].end_ms == out[1].start_ms == 1000)
+
+    out, n = SubtitleDocumentService.snap_adjacent_blocks(pair(400), mode="center")
+    check("snap center: chia đôi khoảng hở", n == 1 and out[0].end_ms == out[1].start_ms == 1200)
+
+    out, n = SubtitleDocumentService.snap_adjacent_blocks(pair(900), mode="center")
+    check("snap: quá ngưỡng thì giữ nguyên", n == 0)
+
+    out, n = SubtitleDocumentService.snap_adjacent_blocks(pair(400, locked=True), mode="out")
+    check("snap: khối khoá không bị đụng", n == 0)
+
+
 def test_cache() -> None:
     d = tempfile.mkdtemp(prefix="stt_selfcheck_")
     try:
@@ -184,6 +211,7 @@ def main() -> int:
     test_hallucination_gate()
     test_chunk_timing_invariants()
     test_timestamp_offsets()
+    test_snap_modes()
     test_cache()
     print()
     print("TẤT CẢ OK" if _fail == 0 else f"CÓ {_fail} KIỂM TRA THẤT BẠI")

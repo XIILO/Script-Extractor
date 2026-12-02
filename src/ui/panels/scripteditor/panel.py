@@ -257,6 +257,7 @@ class ScriptEditorPanel(QWidget):
             can_cut_at_playhead=can_cut,
             cut_shortcut=key_of("razor_cut"),
             merge_shortcut=key_of("join_blocks"),
+            snap_gap_ms=int(getattr(SystemSettingsManager().settings, "snap_gap_ms", 800)),
         )
 
         menu.addSeparator()
@@ -537,14 +538,19 @@ class ScriptEditorPanel(QWidget):
         if self.editor_stack.currentIndex() == 0:
             self.vm.update_blocks_cache(self.virtual_list.get_blocks())
         valid = {i for i in target_indices if 0 <= i < len(self.vm.blocks)} if target_indices is not None else None
-        snapped = self.vm.snap_adjacent_blocks(max_gap_ms=800, target_indices=valid)
+        from src.core.system_settings import SystemSettingsManager
+        cfg = SystemSettingsManager().settings
+        gap_ms = int(getattr(cfg, "snap_gap_ms", 800))
+        mode = str(getattr(cfg, "snap_mode", "out") or "out")
+        snapped = self.vm.snap_adjacent_blocks(max_gap_ms=gap_ms, mode=mode, target_indices=valid)
         scope_suffix = f" ({scope_label})" if scope_label else ""
+        gap_txt = f"{gap_ms / 1000:.1f}s"
         if snapped > 0:
             if self.editor_stack.currentIndex() == 1:
                 self.doc_editor.setPlainText(self.vm._build_document_text())
-            event_bus.notify.emit("success", f"Đã snap khít {snapped} khối phụ đề{scope_suffix} (lấp khoảng hở < 800ms)!", 2500)
+            event_bus.notify.emit("success", f"Đã snap khít {snapped} khối phụ đề{scope_suffix} (lấp khoảng hở < {gap_txt})!", 2500)
         else:
-            event_bus.notify.emit("info", f"Các khối phụ đề{scope_suffix} đã khít nhau hoặc khoảng cách quá xa (> 800ms).", 2000)
+            event_bus.notify.emit("info", f"Các khối phụ đề{scope_suffix} đã khít nhau hoặc khoảng cách quá xa (> {gap_txt}).", 2000)
 
     def _update_editor_control_states(self):
         has_content = self.vm.has_content()

@@ -319,6 +319,15 @@ class SystemSettingsDialog(QDialog):
 
         self.chk_auto_import_srt = AppleSwitch()
         self.chk_auto_rechunk = AppleSwitch()
+        self.cmb_snap_mode = QComboBox()
+        self.cmb_snap_mode.addItem("Kéo đuôi khối trước (Out point)", "out")
+        self.cmb_snap_mode.addItem("Kéo đầu khối sau (In point)", "in")
+        self.cmb_snap_mode.addItem("Chia đôi khoảng hở (Center)", "center")
+        self.spin_snap_gap = QSpinBox()
+        self.spin_snap_gap.setRange(50, 5000)
+        self.spin_snap_gap.setSingleStep(50)
+        self.spin_snap_gap.setSuffix(" ms")
+        self.spin_snap_gap.setMinimumWidth(110)
         self.cmb_srt_drop_placement = QComboBox()
         self.cmb_srt_drop_placement.setMinimumWidth(250)
         self.cmb_srt_drop_placement.addItem("Hỏi khi kéo thả (Từ đầu / Từ Playhead)", "ask")
@@ -339,6 +348,16 @@ class SystemSettingsDialog(QDialog):
                 "Vị trí đặt phụ đề khi kéo thả SRT vào Timeline",
                 "Chọn cách xác định mốc bắt đầu khi kéo tệp SRT từ Media Pool xuống Timeline (chuẩn Premiere Pro).",
                 self.cmb_srt_drop_placement,
+            ),
+            self._row(
+                "Kiểu snap phụ đề",
+                "Khi nối hai khối liền nhau: kéo đuôi khối trước, kéo đầu khối sau, hay chia đôi khoảng hở để hai mép gặp nhau ở giữa.",
+                self.cmb_snap_mode,
+            ),
+            self._row(
+                "Ngưỡng snap phụ đề",
+                "Chỉ nối khi khoảng hở nhỏ hơn giá trị này. Khoảng lặng dài hơn được giữ nguyên (ngắt cảnh tự nhiên).",
+                self.spin_snap_gap,
             ),
         ])
         lay.addStretch(1)
@@ -482,6 +501,10 @@ class SystemSettingsDialog(QDialog):
         self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
         self.chk_auto_import_srt.setChecked(getattr(cfg, "auto_import_srt_with_media", True))
         self.chk_auto_rechunk.setChecked(getattr(cfg, "auto_rechunk_after_generate", True))
+        self.spin_snap_gap.setValue(int(getattr(cfg, "snap_gap_ms", 800)))
+        snap_mode = getattr(cfg, "snap_mode", "out")
+        idx_snap = self.cmb_snap_mode.findData(snap_mode)
+        self.cmb_snap_mode.setCurrentIndex(idx_snap if idx_snap >= 0 else 0)
         placement = getattr(cfg, "srt_drop_placement", "ask")
         idx_p = self.cmb_srt_drop_placement.findData(placement)
         self.cmb_srt_drop_placement.setCurrentIndex(idx_p if idx_p >= 0 else 0)
@@ -578,6 +601,8 @@ class SystemSettingsDialog(QDialog):
         cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
         cfg.auto_import_srt_with_media = self.chk_auto_import_srt.isChecked()
         cfg.auto_rechunk_after_generate = self.chk_auto_rechunk.isChecked()
+        cfg.snap_gap_ms = int(self.spin_snap_gap.value())
+        cfg.snap_mode = str(self.cmb_snap_mode.currentData() or "out")
         cfg.srt_drop_placement = str(self.cmb_srt_drop_placement.currentData() or "ask")
         cfg.shortcuts = updated_sc
 

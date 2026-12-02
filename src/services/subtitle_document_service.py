@@ -361,12 +361,15 @@ class SubtitleDocumentService:
     def snap_adjacent_blocks(
         blocks: List[SubtitleBlock],
         max_gap_ms: int = 800,
+        mode: str = "out",
         target_indices: Optional[Set[int]] = None
     ) -> Tuple[List[SubtitleBlock], int]:
         """
-        Kéo dãn đuôi của block [i] chạm vào đầu của block [i+1] nếu khoảng hở (gap)
-        nằm trong ngưỡng an toàn [1, max_gap_ms].
-        Nếu khoảng cách quá xa (> max_gap_ms), giữ nguyên khoảng trống tự nhiên.
+        Nối hai khối liền nhau khi khoảng hở nằm trong (0, max_gap_ms]:
+          - mode="out"    : kéo dài đuôi khối trước chạm đầu khối sau (mặc định cũ)
+          - mode="in"     : kéo đầu khối sau lùi về đuôi khối trước (giữ nguyên khối trước)
+          - mode="center" : chia đôi khoảng hở, hai mép gặp nhau ở giữa (lệch nửa mỗi bên)
+        Khoảng hở lớn hơn ngưỡng được giữ nguyên (khoảng lặng tự nhiên).
         Khi có target_indices, chỉ snap các cặp liền kề cùng nằm trong phạm vi.
         """
         if not blocks or len(blocks) < 2:
@@ -374,6 +377,7 @@ class SubtitleDocumentService:
 
         new_blocks = list(blocks)
         snapped_count = 0
+        min_len_ms = 40  # không để khối sau ngắn hơn mức này sau khi kéo
 
         for i in range(len(new_blocks) - 1):
             if target_indices is not None and (i not in target_indices or (i + 1) not in target_indices):
@@ -396,21 +400,43 @@ class SubtitleDocumentService:
             curr_end = curr_b.end_ms
             next_start = next_b.start_ms
             gap = next_start - curr_end
+            if not (0 < gap <= max_gap_ms):
+                continue
 
-            if 0 < gap <= max_gap_ms:
-                new_blocks[i] = SubtitleBlock(
-                    start=curr_b.start,
-                    end=next_b.start,
-                    text=curr_b.text,
-                    is_metadata=curr_b.is_metadata,
-                    words=curr_b.words,
-                    source=curr_b.source,
-                    locked=curr_b.locked,
-                    disabled=curr_b.disabled,
-                )
-                snapped_count += 1
+            if mode == "in":
+                if next_b.end_ms - curr_end < min_len_ms:
+                    continue
+                new_blocks[i + 1] = SubtitleDocumentService._with_edges(next_b, start_ms=curr_end)
+            elif mode == "center":
+                split = gap // 2
+                new_curr_end = curr_end + split
+                new_next_start = new_curr_end
+                if next_b.end_ms - new_next_start < min_len_ms:
+                    # Khối sau quá ngắn để nhận nửa khoảng hở: dồn hết về phía khối trước
+                    new_curr_end = curr_end
+                    new_next_start = curr_end
+                new_blocks[i] = SubtitleDocumentService._with_edges(curr_b, end_ms=new_curr_end)
+                new_blocks[i + 1] = SubtitleDocumentService._with_edges(next_b, start_ms=new_next_start)
+            else:  # "out"
+                new_blocks[i] = SubtitleDocumentService._with_edges(curr_b, end_ms=next_start)
+
+            snapped_count += 1
 
         return new_blocks, snapped_count
+
+    @staticmethod
+    def _with_edges(block: SubtitleBlock, start_ms: Optional[int] = None, end_ms: Optional[int] = None) -> SubtitleBlock:
+        """Bản sao của block với mép start/end thay đổi (giữ nguyên chữ, words, cờ khoá/tắt/nguồn)."""
+        return SubtitleBlock(
+            start=block.start if start_ms is None else SubtitleBlock.ms_to_srt_time(start_ms),
+            end=block.end if end_ms is None else SubtitleBlock.ms_to_srt_time(end_ms),
+            text=block.text,
+            is_metadata=block.is_metadata,
+            words=block.words,
+            source=block.source,
+            locked=block.locked,
+            disabled=block.disabled,
+        )
 
     @staticmethod
     def sync_words_to_text(block: SubtitleBlock) -> None:

@@ -3033,6 +3033,15 @@ class VisualTimelineCanvas(QWidget):
             "all_count": len(self.sub_blocks),
         }
 
+    @staticmethod
+    def _snap_gap_ms() -> int:
+        """Ngưỡng snap đang đặt trong Cài đặt (ms). Lỗi đọc cấu hình thì dùng 800."""
+        try:
+            from src.core.system_settings import SystemSettingsManager
+            return int(getattr(SystemSettingsManager().settings, "snap_gap_ms", 800))
+        except Exception:
+            return 800
+
     def _add_caption_edit_menu(
         self,
         menu,
@@ -3068,6 +3077,7 @@ class VisualTimelineCanvas(QWidget):
             self.caption_action_requested.emit,
             can_cut_at_playhead=can_cut,
             is_locked=is_locked,
+            snap_gap_ms=self._snap_gap_ms(),
         )
 
         if include_clip_select:

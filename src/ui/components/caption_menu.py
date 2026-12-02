@@ -11,6 +11,7 @@ def populate_caption_edit_menu(
     cut_shortcut: str = "C",
     merge_shortcut: str = "Ctrl+J",
     is_locked: bool = False,
+    snap_gap_ms: int = 800,
 ):
     """
     Dựng các thao tác biên tập phụ đề dùng chung giữa Caption Track và Tab Biên tập kịch bản:
@@ -63,7 +64,7 @@ def populate_caption_edit_menu(
     act_mi.setEnabled(can_merge_io and not is_locked)
     menu.addMenu(merge_sub)
 
-    snap_sub = QMenu("Snap khít (< 0.8s)", menu)
+    snap_sub = QMenu(f"Snap khít (< {snap_gap_ms / 1000:.1f}s)", menu)
     snap_sub.setIcon(get_icon("minimize_2", "text_secondary"))
     snap_rec = "selected" if len(selected) >= 2 else ("in_out" if len(in_out) >= 2 else "all")
     snap_items = []
