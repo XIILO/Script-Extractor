@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 from src.ui.components.segmented_control import SegmentedControl
+from src.ui.components.apple_switch import AppleSwitch, make_switch_row
 
 
 _FORMAT_SPECS = (
@@ -67,6 +68,18 @@ class ScriptExportDialog(QDialog):
         self.lbl_fmt_desc.setWordWrap(True)
         main_lay.addWidget(self.lbl_fmt_desc)
 
+        # Tuỳ chọn riêng cho TXT: kèm khối metadata (Audio/Path/Createdate/Size/Length)
+        self.chk_metadata = AppleSwitch(self)
+        self.chk_metadata.setChecked(False)
+        self.meta_row = make_switch_row(
+            "Kèm metadata (Ctrl+M)",
+            "Chỉ áp dụng cho TXT: thêm khối Audio / Path / Createdate / Size / Length trước nội dung, "
+            "giống khi bật hiển thị metadata trong trình biên tập.",
+            self.chk_metadata,
+        )
+        self.meta_row.setVisible(False)
+        main_lay.addWidget(self.meta_row)
+
         # 3. Vị trí lưu tệp
         self.dest_container = QFrame(self)
         self.dest_container.setObjectName("inlineSubCard")
@@ -125,6 +138,7 @@ class ScriptExportDialog(QDialog):
         self.lbl_fmt_desc.setEnabled(not is_sync_mode)
         self.dest_container.setEnabled(not is_sync_mode)
         self.btn_save.setText("Đồng bộ ngay" if is_sync_mode else "Xuất kịch bản")
+        self.meta_row.setVisible(not is_sync_mode and self._selected_format == "txt")
 
     def _on_format_changed(self, btn_id: int, checked: bool):
         if not checked or not (0 <= btn_id < len(_FORMAT_SPECS)):
@@ -132,6 +146,7 @@ class ScriptExportDialog(QDialog):
         fmt_key, _title, desc = _FORMAT_SPECS[btn_id]
         self._selected_format = fmt_key
         self.lbl_fmt_desc.setText(desc)
+        self.meta_row.setVisible(fmt_key == "txt")
         cur_path = self.txt_path.text().strip()
         if cur_path:
             base, _ = os.path.splitext(cur_path)
@@ -151,11 +166,13 @@ class ScriptExportDialog(QDialog):
         if target:
             self.txt_path.setText(target)
 
-    def get_export_action(self) -> tuple[str, str, str]:
+    def get_export_action(self) -> tuple[str, str, str, bool]:
         """
-        Trả về (action_type, format, destination_path):
+        Trả về (action_type, format, destination_path, include_metadata):
         - action_type: 'save_file' | 'sync_sidecars'
+        - include_metadata: chỉ có ý nghĩa với TXT
         """
         if self.is_multi_clip and self.scope_seg is not None and self.scope_seg.group.checkedId() == 1:
-            return ("sync_sidecars", "srt", "")
-        return ("save_file", self._selected_format, self.txt_path.text().strip())
+            return ("sync_sidecars", "srt", "", False)
+        return ("save_file", self._selected_format, self.txt_path.text().strip(),
+                bool(self.chk_metadata.isChecked() and self._selected_format == "txt"))

@@ -848,7 +848,7 @@ class ScriptEditorPanel(QWidget):
         diag = ScriptExportDialog(default_path=default_target, is_multi_clip=is_multi, clip_count=clip_cnt, parent=self)
         self.inline_card.present(diag, on_accept=lambda d: self._apply_export(*d.get_export_action()))
 
-    def _apply_export(self, action_type: str, fmt: str, target_path: str):
+    def _apply_export(self, action_type: str, fmt: str, target_path: str, include_metadata: bool = False):
         if action_type == "sync_sidecars":
             success, info = self.vm.save_multi_clip_session(self.editor_stack.currentIndex(), self.doc_editor.toPlainText())
             if success:
@@ -857,7 +857,14 @@ class ScriptEditorPanel(QWidget):
                 event_bus.notify.emit("error", f"Lỗi đồng bộ: {info}", 3500)
         else:
             if not target_path: return
-            success, info = self.vm.save_to_disk(target_path, self.editor_stack.currentIndex(), self.doc_editor.toPlainText())
+            # TXT: luôn dựng từ khối để tôn trọng tuỳ chọn metadata, không phụ thuộc chế độ xem đang mở
+            if fmt == "txt":
+                text = self.vm.build_txt_for_export(bool(include_metadata))
+                view_index = 1
+            else:
+                text = self.doc_editor.toPlainText()
+                view_index = self.editor_stack.currentIndex()
+            success, info = self.vm.save_to_disk(target_path, view_index, text)
             if success:
                 self._update_title_label(os.path.basename(target_path), "accent")
                 event_bus.notify.emit("success", f"Đã xuất thành công ({info}): {os.path.basename(target_path)}", 3000)

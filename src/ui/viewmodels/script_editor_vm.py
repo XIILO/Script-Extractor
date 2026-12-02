@@ -375,16 +375,20 @@ class ScriptEditorViewModel(QObject):
         return True
 
     # ---------------- View Mode Synchronization ----------------
-    def _build_document_text(self) -> str:
-        """Sinh nội dung văn bản kịch bản cho Document Mode, tự động gắn Metadata nếu bật."""
+    def _build_document_text(self, include_metadata: bool | None = None) -> str:
+        """
+        Sinh nội dung văn bản kịch bản cho Document Mode, tự động gắn Metadata nếu bật.
+        include_metadata=None: theo trạng thái hiển thị hiện tại; True/False: ép cho lần xuất.
+        """
         from src.services.asset_service import AssetService
         from src.audio.media_io import get_accurate_audio_duration_ms
         import time
 
+        use_metadata = self.show_metadata if include_metadata is None else bool(include_metadata)
         clean_blocks = [b for b in self._blocks if not b.is_metadata]
         target_audio_list = self.active_audio_files or ([self.current_file_path] if self.current_file_path else [])
 
-        if self.show_metadata and target_audio_list:
+        if use_metadata and target_audio_list:
             clip_demuxed = AssetService.split_continuous_blocks_by_audio_clips(clean_blocks, target_audio_list)
             doc_sections = []
             for a_p, c_blocks in clip_demuxed:
@@ -415,6 +419,24 @@ class ScriptEditorViewModel(QObject):
         else:
             raw_lines = [b.text for b in clean_blocks if b.text.strip()]
             return "\n\n".join(raw_lines)
+
+    def build_txt_for_export(self, include_metadata: bool = False) -> str:
+        """
+        Nội dung TXT để xuất, không phụ thuộc chế độ xem hiện tại.
+        include_metadata=True: chèn khối Audio/Path/Createdate/Size/Length (nếu có media nguồn);
+        ngược lại chỉ nội dung sạch, mỗi khối cách nhau một dòng trống.
+        """
+        if include_metadata:
+            target_audio = self.active_audio_files or ([self.current_file_path] if self.current_file_path else [])
+            if target_audio:
+                return self._build_document_text(include_metadata=True)
+            # Không có media nguồn để đọc metadata: xuất nội dung sạch (không rơi về định dạng khác)
+        clean = [
+            b.text.strip()
+            for b in self._blocks
+            if not getattr(b, "is_header_metadata", False) and not b.is_metadata and b.text.strip()
+        ]
+        return "\n\n".join(clean)
 
     def toggle_metadata_display(self, enabled: bool, current_view_index: int) -> int:
         """
