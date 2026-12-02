@@ -16,6 +16,7 @@ from src.ui.viewmodels.whisper_config_vm import (
     WhisperConfigViewModel, DEVICE_OPTIONS
 )
 from src.ui.components.collapsible_section import CollapsibleSection
+from src.ui.components.scrub_spinbox import ScrubSpinBox
 
 
 class WhisperPanel(BaseConfigPanel):
@@ -159,6 +160,31 @@ class WhisperPanel(BaseConfigPanel):
             self.chk_forced_alignment.setEnabled(False)
             fa_desc = "Căn chỉnh mốc từng từ bằng MMS-300M ONNX (Chưa tìm thấy model tại models/aligner/mms_fa)."
         lay_core.addRow(make_switch_row("Forced Alignment (MMS):", fa_desc, self.chk_forced_alignment))
+
+        # Dời mốc thời gian đầu/cuối của mỗi khối phụ đề (ms). Âm = sớm hơn, dương = muộn hơn.
+        self.spin_off_start = ScrubSpinBox()
+        self.spin_off_start.setRange(-5000, 5000)
+        self.spin_off_start.setSingleStep(10)
+        self.spin_off_start.setSuffix(" ms")
+        self.spin_off_start.setSpecialValueText("0 ms")
+        self.spin_off_start.setFixedWidth(96)
+        self.spin_off_start.setToolTip(
+            "Cộng vào mốc bắt đầu của mọi khối phụ đề sau khi tạo.\n"
+            "Âm = hiện sớm hơn, dương = hiện muộn hơn (ví dụ −40 ms khi phụ đề hiện chậm hơn tiếng)."
+        )
+        lay_core.addRow("Dời điểm bắt đầu:", self.setup_control(self.spin_off_start))
+
+        self.spin_off_end = ScrubSpinBox()
+        self.spin_off_end.setRange(-5000, 5000)
+        self.spin_off_end.setSingleStep(10)
+        self.spin_off_end.setSuffix(" ms")
+        self.spin_off_end.setSpecialValueText("0 ms")
+        self.spin_off_end.setFixedWidth(96)
+        self.spin_off_end.setToolTip(
+            "Cộng vào mốc kết thúc của mọi khối phụ đề sau khi tạo.\n"
+            "Dương = giữ lâu hơn, âm = tắt sớm hơn (ví dụ +120 ms khi phụ đề tắt trước khi hết câu)."
+        )
+        lay_core.addRow("Dời điểm kết thúc:", self.setup_control(self.spin_off_end))
 
         sec_core.set_content_layout(lay_core)
         self.layout_content.addWidget(sec_core)
@@ -394,8 +420,8 @@ class WhisperPanel(BaseConfigPanel):
             "max_words": 15,
             "max_lines": 2,
             "pause_ms": 50,
-            "off_start": 0.0,
-            "off_end": 0.0,
+            "off_start": self.spin_off_start.value(),
+            "off_end": self.spin_off_end.value(),
             "without_ts": False,
             "add_metadata": False,
             "beam_size": self.spin_beam.value(),
@@ -447,6 +473,8 @@ class WhisperPanel(BaseConfigPanel):
             self.spin_vad_silence.setValue(int(p["vad_silence_ms"]))
             self.spin_vad_pad.setValue(int(p["speech_pad_ms"]))
             self.chk_forced_alignment.setChecked(bool(p.get("forced_alignment", False)))
+            self.spin_off_start.setValue(int(p.get("off_start", 0)))
+            self.spin_off_end.setValue(int(p.get("off_end", 0)))
         finally:
             self._is_syncing_constraints = False
             self._sync_all_constraints()

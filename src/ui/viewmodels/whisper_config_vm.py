@@ -173,8 +173,9 @@ class WhisperConfigViewModel(QObject):
             "max_words": raw_ui.get("max_words", _D.max_words),
             "max_lines": raw_ui.get("max_lines", _D.max_lines),
             "line_break_pause_duration_ms": raw_ui.get("pause_ms", _D.line_break_pause_duration_ms),
-            "timestamp_offset_start": 0.0,
-            "timestamp_offset_end": 0.0,
+            # UI nhập bằng ms (dễ cảm nhận); pipeline dùng giây
+            "timestamp_offset_start": float(raw_ui.get("off_start", 0.0) or 0.0) / 1000.0,
+            "timestamp_offset_end": float(raw_ui.get("off_end", 0.0) or 0.0) / 1000.0,
             "without_timestamps": False,
             "word_timestamps": True,
             "forced_alignment": bool(raw_ui.get("forced_alignment", False)),
@@ -246,6 +247,9 @@ class WhisperConfigViewModel(QObject):
             "device_label": self._find_label(DEVICE_OPTIONS, config.get("device")) or default_dev_label,
             "compute_type": config.get("compute_type") or default_compute,
             "cpu_threads": threads,
+            # Preset lưu bằng giây; ô nhập hiển thị ms
+            "off_start": int(round(_safe_float(config.get("timestamp_offset_start"), _D.timestamp_offset_start) * 1000)),
+            "off_end": int(round(_safe_float(config.get("timestamp_offset_end"), _D.timestamp_offset_end) * 1000)),
             "language_label": lang_label,
             "formats": ["srt"],
             "beam_size": _safe_int(config.get("beam_size"), _D.beam_size),

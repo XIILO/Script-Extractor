@@ -123,6 +123,29 @@ def test_chunk_timing_invariants() -> None:
           all(chunks[k]["start"] <= chunks[k + 1]["start"] for k in range(len(chunks) - 1)))
 
 
+def test_timestamp_offsets() -> None:
+    """Dời điểm đầu/cuối phải cộng đúng vào mọi khối, không làm hỏng thứ tự."""
+    d = ProcessingOptions()
+    text = "hôm nay chúng ta sẽ nói về cách dựng video ngắn, có phụ đề đẹp và đồng bộ âm thanh"
+    toks = text.split()
+    step = 2.0 / len(toks)
+    words = [Word(start=round(10 + k * step, 3), end=round(10 + (k + 1) * step, 3), word=t)
+             for k, t in enumerate(toks)]
+
+    def build(**extra):
+        return list(ChunkBuilder().build(
+            segments=[TranscriptionSegment(start=10.0, end=12.0, text=text, words=words)],
+            max_words=d.max_words, max_lines=d.max_lines, language="vi", mode="natural", time_offset=0.0,
+            min_pause_duration=0.05, use_punctuation_break=True, capitalize_first_letter=False,
+            capitalize_each_word=False, uppercase_all=False, audio_source=None, is_forced_aligned=False,
+            **extra))
+
+    base = build()
+    shifted = build(timestamp_offset_start=0.2, timestamp_offset_end=-0.1)
+    check("offset: dời điểm đầu +0.2s", abs((shifted[0]["start"] - base[0]["start"]) - 0.2) < 1e-6)
+    check("offset: dời điểm cuối -0.1s", abs((shifted[-1]["end"] - base[-1]["end"]) + 0.1) < 1e-6)
+
+
 def test_cache() -> None:
     d = tempfile.mkdtemp(prefix="stt_selfcheck_")
     try:
@@ -160,6 +183,7 @@ def main() -> int:
     test_video_spans()
     test_hallucination_gate()
     test_chunk_timing_invariants()
+    test_timestamp_offsets()
     test_cache()
     print()
     print("TẤT CẢ OK" if _fail == 0 else f"CÓ {_fail} KIỂM TRA THẤT BẠI")
