@@ -42,20 +42,23 @@ Ngôn ngữ ▸
 
 ### 3.2. Thước đo, bấm trong vùng In/Out (nhóm "Vùng" inline)
 ```
-Đặt điểm In tại đây (0:15.000)  I
-Đặt điểm Out tại đây (0:15.000)  O
-──
+Đặt / xoá điểm In/Out ▸
+    Đặt điểm In tại đây (0:15.000)  I
+    Đặt điểm Out tại đây (0:15.000)  O
+    ───
+    Xoá điểm In
+    Xoá điểm Out
+    Xoá cả vùng In/Out  Ctrl+Shift+X
 Đồng bộ In/Out theo clip (Sync)
 ──
 Tạo phụ đề ▸
 Xuất In/Out ▸
 Gán ngôn ngữ ▸
 Tạo marker vùng
-──
-Xoá điểm In
-Xoá điểm Out
-Xoá cả vùng In/Out  Ctrl+Shift+X
 ```
+
+Lệnh đặt và xoá điểm nằm chung một menu con: cấp 1 không còn 5 dòng rời rạc, và mọi thao tác
+trên cùng một đối tượng (hai điểm In/Out) nằm một chỗ.
 
 ### 3.3. Khối phụ đề (nhóm "Biên tập" inline)
 ```
