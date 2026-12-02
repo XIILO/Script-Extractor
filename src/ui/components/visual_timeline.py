@@ -3144,15 +3144,6 @@ class VisualTimelineCanvas(QWidget):
         # "Tạo phụ đề" nằm giữa Sync và "Xuất In/Out" theo yêu cầu; không lặp lại ở cấp ngoài.
         self._add_generate_menu(target_menu)
 
-        io_exp_menu = self._add_export_submenu(
-            target_menu,
-            "Xuất In/Out" if has_io else "Xuất In/Out (chưa đặt I/O)",
-            in_ms=self.mark_in,
-            out_ms=self.mark_out,
-        )
-        if not has_io:
-            io_exp_menu.setEnabled(False)
-
         if has_a1_in_io:
             lang_sub = QMenu("Gán ngôn ngữ", target_menu)
             lang_sub.setIcon(get_icon("globe", "#48484a"))
@@ -3688,8 +3679,9 @@ class VisualTimelineCanvas(QWidget):
             menu = QMenu(self)
             track = self.track_at(y)
             if y <= self.RULER_HEIGHT:
-                # Thước đo: bấm trong vùng In/Out thì lệnh In/Out nằm thẳng cấp 1, ngoài vùng thì lệnh dải Marker.
+                # Thước đo: lệnh của vùng In/Out (đối tượng vừa bấm) đứng trước, rồi nhóm Xuất, rồi dải Marker.
                 self._add_in_out_submenu(menu, click_ms=click_ms, inline=in_active_io)
+                self._add_timeline_export_menu(menu)
                 self._add_marker_lane_submenu(menu, inline=not in_active_io)
             else:
                 # Chỗ trống trên track: lệnh của Track nằm thẳng cấp 1; Xuất / In/Out / Marker / Vùng ngôn ngữ là menu con

@@ -365,62 +365,6 @@
    ]
   ],
   [
-   "Xuất In/Out",
-   true,
-   [
-    [
-     "Xuất SRT (1 câu)...",
-     true,
-     [
-      [
-       "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
-       true
-      ],
-      [
-       "Giữ giờ timeline (câu đầu ở 0:05.000)",
-       true
-      ]
-     ]
-    ],
-    [
-     "Xuất Video...",
-     true,
-     [
-      [
-       "Có tiếng (gốc)",
-       true
-      ],
-      [
-       "Không tiếng",
-       true
-      ]
-     ]
-    ],
-    [
-     "Xuất Audio...",
-     true,
-     [
-      [
-       "Gốc (Stream Copy)",
-       true
-      ],
-      [
-       "WAV 48kHz",
-       true
-      ],
-      [
-       "MP3 192kbps",
-       true
-      ]
-     ]
-    ],
-    [
-     "Xuất toàn bộ (Video + SRT khớp)...",
-     true
-    ]
-   ]
-  ],
-  [
    "Gán ngôn ngữ",
    true,
    [
@@ -589,52 +533,6 @@
      ]
     ],
     [
-     "Xuất In/Out (chưa đặt I/O)",
-     false,
-     [
-      [
-       "Xuất SRT (3 câu)...",
-       true
-      ],
-      [
-       "Xuất Video...",
-       false,
-       [
-        [
-         "Có tiếng (gốc)",
-         true
-        ],
-        [
-         "Không tiếng",
-         true
-        ]
-       ]
-      ],
-      [
-       "Xuất Audio...",
-       false,
-       [
-        [
-         "Gốc (Stream Copy)",
-         true
-        ],
-        [
-         "WAV 48kHz",
-         true
-        ],
-        [
-         "MP3 192kbps",
-         true
-        ]
-       ]
-      ],
-      [
-       "Xuất toàn bộ (chỉ khi vùng nằm trong 1 clip)",
-       false
-      ]
-     ]
-    ],
-    [
      "Gán ngôn ngữ (chưa đặt I/O)",
      false
     ],
@@ -772,62 +670,6 @@
       ],
       [
        "Toàn bộ Timeline (2 clip A1)",
-       true
-      ]
-     ]
-    ],
-    [
-     "Xuất In/Out",
-     true,
-     [
-      [
-       "Xuất SRT (1 câu)...",
-       true,
-       [
-        [
-         "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
-         true
-        ],
-        [
-         "Giữ giờ timeline (câu đầu ở 0:05.000)",
-         true
-        ]
-       ]
-      ],
-      [
-       "Xuất Video...",
-       true,
-       [
-        [
-         "Có tiếng (gốc)",
-         true
-        ],
-        [
-         "Không tiếng",
-         true
-        ]
-       ]
-      ],
-      [
-       "Xuất Audio...",
-       true,
-       [
-        [
-         "Gốc (Stream Copy)",
-         true
-        ],
-        [
-         "WAV 48kHz",
-         true
-        ],
-        [
-         "MP3 192kbps",
-         true
-        ]
-       ]
-      ],
-      [
-       "Xuất toàn bộ (Video + SRT khớp)...",
        true
       ]
      ]
