@@ -27,7 +27,7 @@
         "max_lines": 2,
         "line_break_pause_duration_ms": 50,
         "timestamp_offset_start": 0.0,
-        "timestamp_offset_end": 0.0,
+        "timestamp_offset_end": 0.35,
         "without_timestamps": false,
         "word_timestamps": true,
         "add_metadata": false,

@@ -504,6 +504,11 @@ class SubtitleService:
         for segments, language in groups:
             chunks += self._build_chunks(segments, language, options, pause_sec, envelope, is_forced_aligned=was_forced_aligned)
         chunks = [ch for ch in chunks if ch.get("text", "").strip()]
+        # Offset đuôi (mặc định 350ms) có thể đẩy cue cuối vượt độ dài media: kẹp lại để SRT không dài hơn video
+        if duration > 0:
+            for ch in chunks:
+                if ch.get("end", 0) > duration:
+                    ch["end"] = max(ch.get("start", 0) + 0.05, duration)
         logger.info(f"  [CHUNK RESULT] '{name}': {len(chunks)} khối phụ đề.")
         return chunks, duration
 

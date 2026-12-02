@@ -174,8 +174,8 @@ class WhisperConfigViewModel(QObject):
             "max_lines": raw_ui.get("max_lines", _D.max_lines),
             "line_break_pause_duration_ms": raw_ui.get("pause_ms", _D.line_break_pause_duration_ms),
             # UI nhập bằng ms (dễ cảm nhận); pipeline dùng giây
-            "timestamp_offset_start": float(raw_ui.get("off_start", 0.0) or 0.0) / 1000.0,
-            "timestamp_offset_end": float(raw_ui.get("off_end", 0.0) or 0.0) / 1000.0,
+            "timestamp_offset_start": float(raw_ui.get("off_start", _D.timestamp_offset_start * 1000) or 0.0) / 1000.0,
+            "timestamp_offset_end": float(raw_ui.get("off_end", _D.timestamp_offset_end * 1000) or 0.0) / 1000.0,
             "without_timestamps": False,
             "word_timestamps": True,
             "forced_alignment": bool(raw_ui.get("forced_alignment", False)),

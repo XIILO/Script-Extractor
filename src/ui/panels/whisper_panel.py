@@ -162,11 +162,14 @@ class WhisperPanel(BaseConfigPanel):
         lay_core.addRow(make_switch_row("Forced Alignment (MMS):", fa_desc, self.chk_forced_alignment))
 
         # Dời mốc thời gian đầu/cuối của mỗi khối phụ đề (ms). Âm = sớm hơn, dương = muộn hơn.
+        _off_start = PARAM_BOUNDARIES["off_start"]
+        _off_end = PARAM_BOUNDARIES["off_end"]
         self.spin_off_start = ScrubSpinBox()
-        self.spin_off_start.setRange(-5000, 5000)
+        self.spin_off_start.setRange(int(_off_start.min_val * 1000), int(_off_start.max_val * 1000))
         self.spin_off_start.setSingleStep(10)
         self.spin_off_start.setSuffix(" ms")
         self.spin_off_start.setSpecialValueText("0 ms")
+        self.spin_off_start.setValue(int(round(_off_start.default_val * 1000)))
         self.spin_off_start.setFixedWidth(96)
         self.spin_off_start.setToolTip(
             "Cộng vào mốc bắt đầu của mọi khối phụ đề sau khi tạo.\n"
@@ -175,10 +178,11 @@ class WhisperPanel(BaseConfigPanel):
         lay_core.addRow("Dời điểm bắt đầu:", self.setup_control(self.spin_off_start))
 
         self.spin_off_end = ScrubSpinBox()
-        self.spin_off_end.setRange(-5000, 5000)
+        self.spin_off_end.setRange(int(_off_end.min_val * 1000), int(_off_end.max_val * 1000))
         self.spin_off_end.setSingleStep(10)
         self.spin_off_end.setSuffix(" ms")
         self.spin_off_end.setSpecialValueText("0 ms")
+        self.spin_off_end.setValue(int(round(_off_end.default_val * 1000)))
         self.spin_off_end.setFixedWidth(96)
         self.spin_off_end.setToolTip(
             "Cộng vào mốc kết thúc của mọi khối phụ đề sau khi tạo.\n"
