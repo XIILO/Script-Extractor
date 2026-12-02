@@ -317,49 +317,6 @@ class SystemSettingsDialog(QDialog):
             ),
         ])
 
-        self.chk_auto_import_srt = AppleSwitch()
-        self.chk_auto_rechunk = AppleSwitch()
-        self.cmb_snap_mode = QComboBox()
-        self.cmb_snap_mode.addItem("Kéo đuôi khối trước (Out point)", "out")
-        self.cmb_snap_mode.addItem("Kéo đầu khối sau (In point)", "in")
-        self.cmb_snap_mode.addItem("Chia đôi khoảng hở (Center)", "center")
-        self.spin_snap_gap = QSpinBox()
-        self.spin_snap_gap.setRange(50, 5000)
-        self.spin_snap_gap.setSingleStep(50)
-        self.spin_snap_gap.setSuffix(" ms")
-        self.spin_snap_gap.setMinimumWidth(110)
-        self.cmb_srt_drop_placement = QComboBox()
-        self.cmb_srt_drop_placement.setMinimumWidth(250)
-        self.cmb_srt_drop_placement.addItem("Hỏi khi kéo thả (Từ đầu / Từ Playhead)", "ask")
-        self.cmb_srt_drop_placement.addItem("Luôn đặt từ đầu Timeline (00:00)", "from_start")
-        self.cmb_srt_drop_placement.addItem("Luôn đặt từ vị trí Playhead", "from_playhead")
-        self._add_group(lay, "Timeline & Phụ đề (SRT)", [
-            self._row(
-                "Tự động nạp kèm phụ đề (SRT/VTT) khi thêm media",
-                "Tự nhận diện và gắn tệp phụ đề cùng tên khi đưa video/âm thanh vào Media Pool hoặc Timeline.",
-                self.chk_auto_import_srt,
-            ),
-            self._row(
-                "Tự động tái cấu trúc sau khi tạo phụ đề",
-                "Chạy preset Nhịp thở ngay khi trích xuất xong (chỉ chẻ thêm, không phá ranh giới đã sửa tay).",
-                self.chk_auto_rechunk,
-            ),
-            self._row(
-                "Vị trí đặt phụ đề khi kéo thả SRT vào Timeline",
-                "Chọn cách xác định mốc bắt đầu khi kéo tệp SRT từ Media Pool xuống Timeline (chuẩn Premiere Pro).",
-                self.cmb_srt_drop_placement,
-            ),
-            self._row(
-                "Kiểu snap phụ đề",
-                "Khi nối hai khối liền nhau: kéo đuôi khối trước, kéo đầu khối sau, hay chia đôi khoảng hở để hai mép gặp nhau ở giữa.",
-                self.cmb_snap_mode,
-            ),
-            self._row(
-                "Ngưỡng snap phụ đề",
-                "Chỉ nối khi khoảng hở nhỏ hơn giá trị này. Khoảng lặng dài hơn được giữ nguyên (ngắt cảnh tự nhiên).",
-                self.spin_snap_gap,
-            ),
-        ])
         lay.addStretch(1)
         return page
 
@@ -435,11 +392,55 @@ class SystemSettingsDialog(QDialog):
 
     def _page_system(self) -> QWidget:
         page, lay = self._make_page("Hệ thống")
+        self.chk_auto_import_srt = AppleSwitch()
+        self.chk_auto_rechunk = AppleSwitch()
+        self.cmb_snap_mode = QComboBox()
+        self.cmb_snap_mode.addItem("Kéo đuôi khối trước (Out point)", "out")
+        self.cmb_snap_mode.addItem("Kéo đầu khối sau (In point)", "in")
+        self.cmb_snap_mode.addItem("Chia đôi khoảng hở (Center)", "center")
+        self.spin_snap_gap = QSpinBox()
+        self.spin_snap_gap.setRange(50, 5000)
+        self.spin_snap_gap.setSingleStep(50)
+        self.spin_snap_gap.setSuffix(" ms")
+        self.spin_snap_gap.setMinimumWidth(110)
+        self.cmb_srt_drop_placement = QComboBox()
+        self.cmb_srt_drop_placement.setMinimumWidth(250)
+        self.cmb_srt_drop_placement.addItem("Hỏi khi kéo thả (Từ đầu / Từ Playhead)", "ask")
+        self.cmb_srt_drop_placement.addItem("Luôn đặt từ đầu Timeline (00:00)", "from_start")
+        self.cmb_srt_drop_placement.addItem("Luôn đặt từ vị trí Playhead", "from_playhead")
+        self._add_group(lay, "Timeline & Phụ đề (SRT)", [
+            self._row(
+                "Tự động nạp kèm phụ đề (SRT/VTT) khi thêm media",
+                "Tự nhận diện và gắn tệp phụ đề cùng tên khi đưa video/âm thanh vào Media Pool hoặc Timeline.",
+                self.chk_auto_import_srt,
+            ),
+            self._row(
+                "Tự động tái cấu trúc sau khi tạo phụ đề",
+                "Chạy preset Nhịp thở ngay khi trích xuất xong (chỉ chẻ thêm, không phá ranh giới đã sửa tay).",
+                self.chk_auto_rechunk,
+            ),
+            self._row(
+                "Vị trí đặt phụ đề khi kéo thả SRT vào Timeline",
+                "Chọn cách xác định mốc bắt đầu khi kéo tệp SRT từ Media Pool xuống Timeline (chuẩn Premiere Pro).",
+                self.cmb_srt_drop_placement,
+            ),
+            self._row(
+                "Kiểu snap phụ đề",
+                "Khi nối hai khối liền nhau: kéo đuôi khối trước, kéo đầu khối sau, hay chia đôi khoảng hở để hai mép gặp nhau ở giữa.",
+                self.cmb_snap_mode,
+            ),
+            self._row(
+                "Ngưỡng snap phụ đề",
+                "Chỉ nối khi khoảng hở nhỏ hơn giá trị này. Khoảng lặng dài hơn được giữ nguyên (ngắt cảnh tự nhiên).",
+                self.spin_snap_gap,
+            ),
+        ])
+
         self.chk_auto_cleanup = AppleSwitch()
         self.spin_max_history = QSpinBox()
         self.spin_max_history.setRange(5, 100)
         self.spin_max_history.setFixedWidth(100)
-        self._add_group(lay, "", [
+        self._add_group(lay, "Hệ thống", [
             self._row("Tự dọn tệp tạm", "Xóa các tệp WAV giải mã tạm khi đóng ứng dụng.", self.chk_auto_cleanup),
             self._row("Số bước hoàn tác", "Số thao tác tối đa có thể Ctrl+Z.", self.spin_max_history),
         ])
