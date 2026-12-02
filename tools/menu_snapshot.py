@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -22,6 +23,36 @@ from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "regression", "menu_tree.json")
 _app = None
+
+
+def _norm(label: str) -> str:
+    """Bỏ phím tắt và hậu tố '(Đề xuất)' để so trùng lệnh."""
+    return label.split("\t")[0].replace(" (Đề xuất)", "").strip()
+
+
+def _audit(tree: list, path: tuple = ()) -> list[str]:
+    """Kiểm tra quy tắc: không trùng lệnh cùng cấp, không lồng nhóm Xuất vào nhóm khác, không lặp nhóm Xuất."""
+    errors: list[str] = []
+    where = "/".join(path) or "gốc"
+    in_export_group = bool(path) and path[-1].startswith("Xuất")
+    export_roots = [node for node in tree if re.match(r"^Xuất( \(|$)", _norm(node[0]))]
+    if len(export_roots) > 1:
+        errors.append(f"menu {where}: có {len(export_roots)} nhóm Xuất")
+    seen: set[str] = set()
+    for node in tree:
+        key = _norm(node[0])
+        children = node[2] if len(node) > 2 else []
+        if key in seen:
+            errors.append(f"menu {where}: trùng lệnh '{key}'")
+        seen.add(key)
+        if key.startswith("Xuất ") and not in_export_group and path:
+            errors.append(f"menu {where}: lệnh Xuất nằm trong nhóm khác (phải ở nhóm Xuất cấp 1)")
+        if children:
+            if any(_norm(child[0]) == key for child in children):
+                errors.append(f"menu {where}: nhóm '{key}' chứa chính nó")
+            errors.extend(_audit(children, path + (key,)))
+    return errors
+
 
 
 def _tree(menu: QMenu, depth: int = 0) -> list:
@@ -109,6 +140,15 @@ def main(argv: list[str]) -> int:
     except Exception:
         pass
     data = _scenarios()
+    problems = []
+    for name, tree in data.items():
+        problems.extend(f"{name}: {msg}" for msg in _audit(tree))
+    if problems:
+        print("VI PHẠM QUY TẮC MENU:")
+        for msg in problems:
+            print("  - " + msg)
+        return 1
+
     current = json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True)
 
     if "--record" in argv:

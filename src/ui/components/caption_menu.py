@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from PySide6.QtWidgets import QMenu
 from src.ui.icons import get_icon
+from src.ui.components.menu_text import EMPTY, NEED_TWO, NO_IO, RECOMMENDED
 
 
 def populate_caption_edit_menu(
@@ -49,14 +50,14 @@ def populate_caption_edit_menu(
     merge_sub = QMenu("Gộp phụ đề", menu)
     merge_sub.setIcon(get_icon("link", "text_secondary"))
     if selected:
-        sel_lbl = f"{selected_label} (Đề xuất)" if can_merge_sel else f"{selected_label} (cần ≥ 2 câu)"
+        sel_lbl = f"{selected_label} {RECOMMENDED}" if can_merge_sel else f"{selected_label} {NEED_TWO}"
         act_ms = merge_sub.addAction(
             f"{sel_lbl}{merge_suffix if can_merge_sel else ''}",
             lambda: on_action("merge", set(selected), selected_label),
         )
         act_ms.setEnabled(can_merge_sel and not is_locked)
     io_merge_lbl = (f"In/Out ({in_out_span}, {len(in_out)} câu)" if can_merge_io
-                    else ("In/Out (cần ≥ 2 câu)" if has_io else "In/Out (chưa đặt I/O)"))
+                    else (f"In/Out {NEED_TWO}" if has_io else f"In/Out {NO_IO}"))
     act_mi = merge_sub.addAction(
         f"{io_merge_lbl}{merge_suffix if (can_merge_io and not can_merge_sel) else ''}",
         lambda: on_action("merge", set(in_out), f"In/Out ({in_out_span})"),
@@ -70,16 +71,16 @@ def populate_caption_edit_menu(
     snap_items = []
     if selected:
         snap_items.append(("selected",
-                           selected_label if len(selected) >= 2 else f"{selected_label} (cần ≥ 2 câu)",
+                           selected_label if len(selected) >= 2 else f"{selected_label} {NEED_TWO}",
                            set(selected), len(selected) >= 2, selected_label))
     snap_items.append(("in_out",
                        f"In/Out ({len(in_out)} câu)" if len(in_out) >= 2
-                       else ("In/Out (cần ≥ 2 câu)" if has_io else "In/Out (chưa đặt I/O)"),
+                       else (f"In/Out {NEED_TWO}" if has_io else f"In/Out {NO_IO}"),
                        set(in_out), len(in_out) >= 2, f"In/Out ({in_out_span})"))
     snap_items.append(("all", f"Toàn bộ ({all_count} câu)", None, all_count >= 2, "toàn bộ"))
     snap_items.sort(key=lambda item: 0 if (item[0] == snap_rec and item[3]) else 1)
     for key, label, indices, enabled, info in snap_items:
-        text = f"{label} (Đề xuất)" if (key == snap_rec and enabled) else label
+        text = f"{label} {RECOMMENDED}" if (key == snap_rec and enabled) else label
         act = snap_sub.addAction(
             text,
             lambda _checked=False, idx=indices, inf=info: on_action("snap", idx, inf),
@@ -116,7 +117,7 @@ def populate_caption_edit_menu(
         act.setEnabled(enabled and not is_locked)
     if not in_out:
         act_io_rc = rechunk_sub.addAction(
-            "In/Out (chưa có câu)" if has_io else "In/Out (chưa đặt I/O)"
+            f"In/Out {EMPTY}" if has_io else f"In/Out {NO_IO}"
         )
         act_io_rc.setEnabled(False)
     if is_locked:
