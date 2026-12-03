@@ -157,6 +157,8 @@ def phase_sync_assets():
             for f in files:
                 if f.endswith(".log"):
                     continue
+                if os.path.basename(src) == "config" and f in ("ai_chat_api.json", "system_settings.json"):
+                    continue
                 src_file = os.path.join(root, f)
                 # Chỉ chặn file > 50MB nếu đang ở trong thư mục assets (tránh chặn model.bin trong models!)
                 if apply_size_limit and os.path.getsize(src_file) > 50 * 1024 * 1024:
