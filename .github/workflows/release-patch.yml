@@ -62,6 +62,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: "v${{ steps.meta.outputs.version }}"
           name: "Script Extractor v${{ steps.meta.outputs.version }}"
           body: "${{ steps.meta.outputs.notes }}"
           files: |
