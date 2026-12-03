@@ -605,6 +605,9 @@ class SubtitleDocumentService:
         min_gap_sec: float = 0.005,
         scene_cut_aware: bool = False,
         use_mms_align: bool = False,
+        auto_snap: bool = False,
+        snap_gap_ms: int = 800,
+        snap_mode: str = "out",
     ) -> Tuple[List[SubtitleBlock], int, int]:
         """[DOMAIN LOGIC]: Tái cấu trúc khối phụ đề (Nhịp thở thông minh, Chuẩn hiển thị DP, hoặc Ngữ nghĩa AI).
 
@@ -716,6 +719,25 @@ class SubtitleDocumentService:
                         if not _same_blocks(snapped, sub):
                             result[rs:re_] = snapped
                             changed = True
+
+        if auto_snap and result:
+            snap_targets = (
+                {idx for rs, re_ in changed_ranges for idx in range(rs, re_)}
+                if partial_scope
+                else None
+            )
+            snapped_res, snap_cnt = SubtitleDocumentService.snap_adjacent_blocks(
+                result,
+                max_gap_ms=int(snap_gap_ms),
+                mode=str(snap_mode or "out"),
+                target_indices=snap_targets,
+            )
+            if snap_cnt > 0:
+                result = snapped_res
+                changed = True
+                logger.info(
+                    f"[Rechunk] Tự động Snap ({snap_mode}, <= {snap_gap_ms}ms): khít {snap_cnt} khối."
+                )
 
         logger.info(
             f"[Rechunk] Hoàn tất sau {(time.perf_counter() - t_rechunk_start) * 1000:.1f}ms: "

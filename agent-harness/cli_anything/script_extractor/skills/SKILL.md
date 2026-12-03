@@ -54,6 +54,7 @@ Every time option (`--in/--out`, which are aliases of `--start-ms/--end-ms`, plu
 - `--model`: `small`, `large-turbo-v3` (default), a full label from `models list`, or a model directory. An unknown name fails and lists the models that exist.
 - `--language`: `auto` (default) | `vi` | `en` | ... | `auto_vad` | `multi`.
 - `--forced-align`: align exact word timestamps (~15–25 ms) using the offline MMS-300M ONNX forced aligner (`models/aligner/mms_fa`), skipping Whisper DTW.
+- `--offset-start-ms` / `--offset-end-ms`: shift block start/end timestamps in ms (default start `0`, default end `+350` ms, matching GUI).
 - `--in / --out`: Mark In/Out, using the GUI's region logic. Whisper hears ±10 s of context so it doesn't invent text, only words inside the range are kept, and times stay in source time (clamped to the range).
 - `--lang-region IN-OUT:LANG` (repeatable, e.g. `--lang-region 0:00-1:02:en --lang-region 1:02-1:42:vi`): the GUI's "marked language regions". Each region is transcribed separately with its own language, and gaps between regions use `--language`. It cannot be combined with `--in/--out`.
 - `--max-words` (default 15) / `--max-lines` (default 2): same defaults as the GUI.
@@ -74,13 +75,13 @@ Scope options: `snap`, `clean`, `rechunk` and `case` accept `--in/--out` or `--m
 | `info`, `list [--limit N --offset N]` | Inspect blocks (index, start/end ms, text, locked, disabled) |
 | `clean [--no-fillers] [--no-hallucinations]` | Remove filler words (ờ, ừm, à, uh, um, ...) and drop hallucinated or repetition-loop blocks. `dropped_blocks` lists each with a reason. |
 | `rechunk` | Same engine as the GUI Rechunk dialog (see below) |
-| `snap [--gap-ms 800]` | Extend each block's end to the next start when the gap is ≤ gap-ms |
+| `snap [--gap-ms 800] [--mode out\|in\|center]` | Close gaps ≤ gap-ms: `out` extends previous end (default), `in` pulls next start, `center` meets in the middle |
 | `case sentence\|title\|upper\|lower` | Same as the GUI "Kiểu chữ" menu. `sentence` capitalises the first letter of each caption line and lowers the rest. `title` capitalises each word without breaking apostrophes (`Don't`, not `Don'T`). |
 | `edit IDX [--text T] [--start-ms] [--end-ms] [--lock/--unlock] [--disable/--enable]` | Edit one block (locked blocks refuse edits) |
 | `split IDX --at-ms MS`, `merge IDX IDX...`, `delete IDX...` | Structural edits |
 | `replace FIND REPL [--regex] [--match-case]` | Find/replace |
 | `ai-fix-markers [--marker N]` | Fix misheard words or drop hallucinations in range markers using their `--note` comment via LLM (`--project` required) |
-| `export -o FILE [-f fmt] [--in --out \| --marker N] [--keep-time]` | Write the whole file, or one range like the GUI's range export: blocks are cut at the range edges, fragments < 20 ms are dropped, and times are rebased to 0 unless `--keep-time`. Disabled blocks are skipped. When `--project` has markers, SRT/VTT/TXT exports include `# [MARKER ...]` / `NOTE` AI comments. |
+| `export -o FILE [-f fmt] [--in --out \| --marker N] [--keep-time] [--metadata]` | Write the whole file, or one range like the GUI's range export: blocks are cut at the range edges, fragments < 20 ms are dropped, and times are rebased to 0 unless `--keep-time`. Disabled blocks are skipped. `--metadata` (TXT) prepends `Audio/Path/Createdate/Size/Length` when `--project` has source media. When `--project` has markers, SRT/VTT/TXT exports include `# [MARKER ...]` / `NOTE` AI comments. |
 
 **`rechunk` methods:**
 - `--method smart` (default when `--audio` is given) splits on breathing pauses measured from the source audio/video. By default it only splits inside existing blocks. **Add `--merge-runs`** to merge fragmented runs first and re-split them. **Add `--forced-align`** to re-align exact word timestamps with MMS-300M ONNX before splitting. Tunables: `--pause-ms 120`, `--drop-ratio 0.45`, `--hybrid-max-words 16`, `--vad`, `--no-protect-connectors`.

@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
+    QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
     QSpinBox, QLineEdit, QFileDialog, QMessageBox, QFrame, QComboBox,
-    QKeySequenceEdit, QListWidget, QListWidgetItem, QStackedWidget, QScrollArea
+    QKeySequenceEdit, QListWidget, QListWidgetItem, QStackedWidget, QScrollArea,
+    QProgressDialog,
 )
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt, QSize, QThread, Signal
 from PySide6.QtGui import QKeySequence
 from src.ui import design_tokens as T
 from src.ui.icons import get_icon
@@ -14,7 +15,57 @@ from src.ui.components.apple_switch import AppleSwitch
 from src.ui.components.segmented_control import SegmentedControl
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
+from src.core.utils import AppEnvironment
+from src.core.version import APP_VERSION, RUNTIME_ABI
 from src.services.premiere_installer import PremiereExtensionInstaller
+from src.services.updater_service import (
+    UpdateInfo,
+    check_for_update,
+    has_rollback_backup,
+    is_portable_frozen,
+    launch_swap_and_restart,
+    rollback_update,
+    stage_patch_from_url,
+    stage_patch_from_zip,
+)
+
+
+class _UpdateCheckWorker(QThread):
+    finished_ok = Signal(object)
+    finished_err = Signal(str)
+
+    def __init__(self, manifest_source: str, parent=None):
+        super().__init__(parent)
+        self._manifest_source = manifest_source
+
+    def run(self):
+        try:
+            info = check_for_update(self._manifest_source)
+            self.finished_ok.emit(info)
+        except Exception as ex:
+            self.finished_err.emit(str(ex))
+
+
+class _UpdateDownloadWorker(QThread):
+    progress_changed = Signal(int, int)
+    finished_ok = Signal(str, str)
+    finished_err = Signal(str)
+
+    def __init__(self, info: UpdateInfo, base_dir: str, parent=None):
+        super().__init__(parent)
+        self._info = info
+        self._base_dir = base_dir
+
+    def run(self):
+        try:
+            app_new_dir, staged_ver = stage_patch_from_url(
+                self._info,
+                self._base_dir,
+                progress_cb=lambda done, total: self.progress_changed.emit(int(done), int(total)),
+            )
+            self.finished_ok.emit(app_new_dir, staged_ver)
+        except Exception as ex:
+            self.finished_err.emit(str(ex))
 
 # Thứ tự khớp với THEME_OPTIONS (id nút trong theme_group)
 THEME_MODES = ("light", "dark", "system")
@@ -444,6 +495,58 @@ class SystemSettingsDialog(QDialog):
             self._row("Tự dọn tệp tạm", "Xóa các tệp WAV giải mã tạm khi đóng ứng dụng.", self.chk_auto_cleanup),
             self._row("Số bước hoàn tác", "Số thao tác tối đa có thể Ctrl+Z.", self.spin_max_history),
         ])
+
+        mode_label = "Bản Portable" if is_portable_frozen() else "Chế độ Source"
+        self.lbl_app_version = QLabel(f"v{APP_VERSION}  (Runtime ABI {RUNTIME_ABI} • {mode_label})")
+        self.lbl_app_version.setObjectName("field_hint")
+
+        self.txt_update_manifest_url = QLineEdit()
+        self.txt_update_manifest_url.setPlaceholderText("URL tới latest.json hoặc thư mục LAN/NAS (tùy chọn)")
+        self.txt_update_manifest_url.setMinimumWidth(260)
+        btn_browse_update_dir = QPushButton("...")
+        btn_browse_update_dir.setFixedWidth(34)
+        btn_browse_update_dir.setToolTip("Chọn thư mục cục bộ hoặc mạng LAN chứa latest.json")
+        btn_browse_update_dir.clicked.connect(self._action_browse_update_source)
+        update_src_widget = QWidget()
+        update_src_lay = QHBoxLayout(update_src_widget)
+        update_src_lay.setContentsMargins(0, 0, 0, 0)
+        update_src_lay.setSpacing(6)
+        update_src_lay.addWidget(self.txt_update_manifest_url, 1)
+        update_src_lay.addWidget(btn_browse_update_dir)
+
+        self.btn_check_update = QPushButton("Kiểm tra cập nhật")
+        self.btn_check_update.clicked.connect(self._action_check_update)
+        self.btn_install_patch_zip = QPushButton("Cài từ file patch (.zip)...")
+        self.btn_install_patch_zip.clicked.connect(self._action_install_patch_zip)
+        self.btn_rollback_update = QPushButton("Khôi phục bản trước")
+        self.btn_rollback_update.clicked.connect(self._action_rollback_update)
+        self.btn_rollback_update.setEnabled(has_rollback_backup(AppEnvironment.get_base_dir()))
+
+        update_actions_widget = QWidget()
+        update_actions_lay = QHBoxLayout(update_actions_widget)
+        update_actions_lay.setContentsMargins(0, 0, 0, 0)
+        update_actions_lay.setSpacing(8)
+        update_actions_lay.addWidget(self.btn_check_update)
+        update_actions_lay.addWidget(self.btn_install_patch_zip)
+        update_actions_lay.addWidget(self.btn_rollback_update)
+
+        self._add_group(lay, "Cập nhật phần mềm (Portable Hot-Update)", [
+            self._row(
+                "Phiên bản hiện tại",
+                "Chỉ cập nhật phần mã nguồn nhẹ (~1–2 MB), giữ nguyên toàn bộ model AI và cấu hình.",
+                self.lbl_app_version,
+            ),
+            self._row(
+                "Nguồn cập nhật (Manifest)",
+                "Nhập URL tới tệp latest.json hoặc chọn thư mục LAN/NAS dùng chung.",
+                update_src_widget,
+            ),
+            self._row(
+                "Thao tác cập nhật",
+                "Hỗ trợ kiểm tra trực tuyến, cài offline từ tệp .zip và tự động khôi phục khi lỗi.",
+                update_actions_widget,
+            ),
+        ])
         lay.addStretch(1)
         return page
 
@@ -509,6 +612,10 @@ class SystemSettingsDialog(QDialog):
         placement = getattr(cfg, "srt_drop_placement", "ask")
         idx_p = self.cmb_srt_drop_placement.findData(placement)
         self.cmb_srt_drop_placement.setCurrentIndex(idx_p if idx_p >= 0 else 0)
+        if hasattr(self, "txt_update_manifest_url"):
+            self.txt_update_manifest_url.setText(getattr(cfg, "update_manifest_url", "") or "")
+        if hasattr(self, "btn_rollback_update"):
+            self.btn_rollback_update.setEnabled(has_rollback_backup(AppEnvironment.get_base_dir()))
 
         sc_data = cfg.shortcuts or DEFAULT_SHORTCUTS
         for key_name, edit in self._shortcut_edits.items():
@@ -563,6 +670,189 @@ class SystemSettingsDialog(QDialog):
         else:
             QMessageBox.warning(self, "Thất bại", f"Không thể cài đặt Extension:\n{msg}")
 
+    def _action_browse_update_source(self):
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Chọn thư mục chứa tệp latest.json",
+            self.txt_update_manifest_url.text().strip(),
+        )
+        if folder:
+            self.txt_update_manifest_url.setText(folder)
+
+    def _action_check_update(self):
+        manifest_src = self.txt_update_manifest_url.text().strip()
+        if not manifest_src:
+            QMessageBox.information(
+                self,
+                "Chưa có nguồn cập nhật",
+                "Vui lòng nhập URL tới tệp latest.json hoặc chọn thư mục LAN/NAS.\n"
+                "Nếu bạn đã có sẵn gói cập nhật, hãy dùng nút 'Cài từ file patch (.zip)...'.",
+            )
+            return
+
+        self.btn_check_update.setEnabled(False)
+        self.btn_check_update.setText("Đang kiểm tra...")
+        self._update_check_worker = _UpdateCheckWorker(manifest_src, self)
+        self._update_check_worker.finished_ok.connect(self._on_check_update_ok)
+        self._update_check_update_err_conn = self._update_check_worker.finished_err.connect(
+            self._on_check_update_err
+        )
+        self._update_check_worker.start()
+
+    def _on_check_update_err(self, err_msg: str):
+        self.btn_check_update.setEnabled(True)
+        self.btn_check_update.setText("Kiểm tra cập nhật")
+        QMessageBox.warning(self, "Không thể kiểm tra cập nhật", f"Chi tiết lỗi:\n{err_msg}")
+
+    def _on_check_update_ok(self, info: UpdateInfo):
+        self.btn_check_update.setEnabled(True)
+        self.btn_check_update.setText("Kiểm tra cập nhật")
+
+        if not info.is_newer:
+            QMessageBox.information(
+                self,
+                "Đã là bản mới nhất",
+                f"Bạn đang sử dụng phiên bản mới nhất (v{APP_VERSION}).",
+            )
+            return
+
+        if info.requires_full_reinstall:
+            QMessageBox.warning(
+                self,
+                "Cần bản Portable đầy đủ",
+                f"Phiên bản mới v{info.version} yêu cầu Runtime ABI {info.min_runtime_abi} "
+                f"(hiện tại: {RUNTIME_ABI}).\n\nVui lòng tải gói Portable đầy đủ mới.",
+            )
+            return
+
+        size_mb = (
+            f"{info.patch_size_bytes / (1024 * 1024):.2f} MB"
+            if info.patch_size_bytes > 0
+            else "nhẹ (~1–2 MB)"
+        )
+        notes = info.changelog or "(Không có ghi chú phát hành)"
+        reply = QMessageBox.question(
+            self,
+            f"Có bản cập nhật mới v{info.version}",
+            f"Phiên bản hiện tại: v{APP_VERSION}\n"
+            f"Phiên bản mới: v{info.version} ({size_mb})\n\n"
+            f"Nội dung thay đổi:\n{notes}\n\n"
+            "Bạn có muốn tải về và cập nhật ngay không?",
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        base_dir = AppEnvironment.get_base_dir()
+        self._dl_progress = QProgressDialog("Đang tải gói cập nhật...", "Hủy", 0, 100, self)
+        self._dl_progress.setWindowTitle("Cập nhật phần mềm")
+        self._dl_progress.setWindowModality(Qt.WindowModal)
+        self._dl_progress.setMinimumDuration(0)
+        self._dl_progress.setValue(0)
+
+        self._update_dl_worker = _UpdateDownloadWorker(info, base_dir, self)
+        self._update_dl_worker.progress_changed.connect(self._on_download_progress)
+        self._update_dl_worker.finished_ok.connect(self._on_download_ok)
+        self._update_dl_worker.finished_err.connect(self._on_download_err)
+        self._update_dl_worker.start()
+
+    def _on_download_progress(self, done: int, total: int):
+        if getattr(self, "_dl_progress", None) is None:
+            return
+        if total > 0:
+            pct = max(0, min(100, int(done * 100 / total)))
+            self._dl_progress.setValue(pct)
+        else:
+            self._dl_progress.setRange(0, 0)
+
+    def _on_download_err(self, err_msg: str):
+        if getattr(self, "_dl_progress", None) is not None:
+            self._dl_progress.close()
+            self._dl_progress = None
+        QMessageBox.warning(self, "Tải cập nhật thất bại", f"Chi tiết lỗi:\n{err_msg}")
+
+    def _on_download_ok(self, _app_new_dir: str, staged_version: str):
+        if getattr(self, "_dl_progress", None) is not None:
+            self._dl_progress.setValue(100)
+            self._dl_progress.close()
+            self._dl_progress = None
+        self._confirm_apply_and_restart(staged_version)
+
+    def _action_install_patch_zip(self):
+        zip_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Chọn tệp cập nhật (.zip)",
+            "",
+            "Gói cập nhật (*.zip)",
+        )
+        if not zip_path:
+            return
+        base_dir = AppEnvironment.get_base_dir()
+        try:
+            _app_new_dir, staged_version = stage_patch_from_zip(zip_path, base_dir)
+        except Exception as ex:
+            QMessageBox.warning(self, "Gói cập nhật không hợp lệ", f"Không thể nạp patch:\n{ex}")
+            return
+        self._confirm_apply_and_restart(staged_version)
+
+    def _confirm_apply_and_restart(self, staged_version: str):
+        base_dir = AppEnvironment.get_base_dir()
+        if not is_portable_frozen():
+            QMessageBox.information(
+                self,
+                "Đã kiểm chứng gói cập nhật",
+                f"Gói cập nhật v{staged_version} hợp lệ và đã được giải nén vào '_update_staging/app_new'.\n\n"
+                "Lưu ý: Cơ chế tự hoán đổi và khởi động lại chỉ áp dụng khi chạy bản Portable (.exe), "
+                "nên mã nguồn dev hiện tại được giữ nguyên.",
+            )
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Sẵn sàng cập nhật",
+            f"Bản cập nhật v{staged_version} đã sẵn sàng.\n"
+            "Ứng dụng sẽ đóng trong giây lát để hoán đổi tệp và tự khởi động lại.\n\n"
+            "Tiếp tục ngay?",
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        self.manager.settings.update_manifest_url = self.txt_update_manifest_url.text().strip()
+        self.manager.save()
+        try:
+            launch_swap_and_restart(base_dir)
+        except Exception as ex:
+            QMessageBox.critical(self, "Lỗi áp dụng cập nhật", f"Không thể khởi chạy trình hoán đổi:\n{ex}")
+            return
+        QApplication.quit()
+
+    def _action_rollback_update(self):
+        base_dir = AppEnvironment.get_base_dir()
+        if not has_rollback_backup(base_dir):
+            self.btn_rollback_update.setEnabled(False)
+            QMessageBox.information(self, "Không có bản sao lưu", "Hiện không có bản sao lưu 'app_bak' để khôi phục.")
+            return
+        reply = QMessageBox.question(
+            self,
+            "Khôi phục phiên bản trước",
+            "Bạn có chắc muốn hoàn tác lớp ứng dụng về bản sao lưu trước đó ('app_bak')?",
+        )
+        if reply != QMessageBox.Yes:
+            return
+        try:
+            ok = rollback_update(base_dir)
+        except Exception as ex:
+            QMessageBox.warning(self, "Khôi phục thất bại", f"Lỗi:\n{ex}")
+            return
+        self.btn_rollback_update.setEnabled(has_rollback_backup(base_dir))
+        if ok:
+            QMessageBox.information(
+                self,
+                "Đã khôi phục",
+                "Đã khôi phục về phiên bản trước đó. Vui lòng khởi động lại ứng dụng để sử dụng.",
+            )
+        else:
+            QMessageBox.warning(self, "Khôi phục thất bại", "Không tìm thấy bản sao lưu hợp lệ.")
+
     def _action_reset_defaults(self):
         if QMessageBox.question(self, "Xác nhận", "Khôi phục toàn bộ thông số và phím tắt về mặc định ban đầu?") == QMessageBox.Yes:
             self.manager.reset_to_defaults()
@@ -605,6 +895,7 @@ class SystemSettingsDialog(QDialog):
         cfg.snap_gap_ms = int(self.spin_snap_gap.value())
         cfg.snap_mode = str(self.cmb_snap_mode.currentData() or "out")
         cfg.srt_drop_placement = str(self.cmb_srt_drop_placement.currentData() or "ask")
+        cfg.update_manifest_url = self.txt_update_manifest_url.text().strip()
         cfg.shortcuts = updated_sc
 
         if self.manager.save():

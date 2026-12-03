@@ -74,8 +74,9 @@ class CTCForcedAligner:
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
             t0 = time.perf_counter()
-            sess = ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
-            logger.info(f"[CTCAligner] Đã nạp '{MODEL_FILENAME}' trong {time.perf_counter() - t0:.2f}s")
+            from src.engines.ort_providers import create_ort_session
+            sess, active_prov = create_ort_session(model_path, sess_options=opts, prefer_gpu=True, tag="CTCAligner")
+            logger.info(f"[CTCAligner] Đã nạp '{MODEL_FILENAME}' ({active_prov}) trong {time.perf_counter() - t0:.2f}s")
 
             entry = (sess, vocab, blank_id)
             cls._session_cache[model_dir] = entry

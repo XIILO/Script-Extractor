@@ -308,6 +308,10 @@ def transcribe_grp() -> None:
                    "Mỗi vùng chạy riêng đúng ngôn ngữ; phần xen giữa theo --language.")
 @click.option("--forced-align", "forced_align", is_flag=True, default=False,
               help="Căn chỉnh mốc từ chính xác (~15-25ms) bằng MMS-300M ONNX Forced Aligner.")
+@click.option("--offset-start-ms", type=int, default=None,
+              help="Dời điểm bắt đầu mỗi khối (ms). Mặc định 0; âm = hiện sớm hơn.")
+@click.option("--offset-end-ms", type=int, default=None,
+              help="Dời điểm kết thúc mỗi khối (ms). Mặc định +350 như GUI; dương = giữ lâu hơn.")
 @click.pass_context
 @_guard
 def transcribe_run_cmd(
@@ -330,6 +334,8 @@ def transcribe_run_cmd(
     end_ms: int | None,
     lang_regions: tuple[str, ...],
     forced_align: bool,
+    offset_start_ms: int | None,
+    offset_end_ms: int | None,
 ) -> None:
     regions = []
     for spec in lang_regions:
@@ -358,6 +364,8 @@ def transcribe_run_cmd(
         end_ms=end_ms,
         lang_regions=regions or None,
         forced_alignment=forced_align,
+        offset_start_ms=offset_start_ms,
+        offset_end_ms=offset_end_ms,
     )
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Transcribed {res['chunk_count']} chunks in {res['elapsed_sec']}s -> {res['output_path'] or '(stdout)'}"))
 
@@ -763,15 +771,18 @@ def sub_merge_cmd(ctx: click.Context, indices: tuple[int, ...], save_path: str |
 @subtitle_grp.command("snap")
 # 800ms khớp nút Snap của GUI và extension Premiere (SubtitleDocumentService mặc định cũng 800)
 @click.option("--gap-ms", type=int, default=800, show_default=True)
+@click.option("--mode", type=click.Choice(["out", "in", "center"]), default="out", show_default=True,
+              help="Mép được kéo: out = đuôi khối trước, in = đầu khối sau, center = chia đôi khoảng hở.")
 @_range_options
 @_save_options
 @click.pass_context
 @_guard
-def sub_snap_cmd(ctx: click.Context, gap_ms: int, start_ms, end_ms, marker_idx, save_path: str | None, in_place: bool) -> None:
+def sub_snap_cmd(ctx: click.Context, gap_ms: int, mode: str, start_ms, end_ms, marker_idx,
+                 save_path: str | None, in_place: bool) -> None:
     targets, scope = _scope(ctx, start_ms, end_ms, marker_idx)
-    res = sub_core.snap_blocks(ctx.obj["session"], gap_ms=gap_ms, target_indices=targets) | scope
+    res = sub_core.snap_blocks(ctx.obj["session"], gap_ms=gap_ms, mode=mode, target_indices=targets) | scope
     _persist_subtitles(ctx, res, save_path, in_place)
-    _sub_report(ctx, res, f"Snapped {res['snapped_count']} blocks")
+    _sub_report(ctx, res, f"Snapped {res['snapped_count']} blocks ({mode})")
 
 
 @subtitle_grp.command("clean")
@@ -915,12 +926,15 @@ def sub_ai_fix_markers_cmd(ctx: click.Context, marker_idx: int | None, save_path
 @_range_options
 @click.option("--keep-time", is_flag=True,
               help="Giữ giờ gốc khi xuất theo khoảng (mặc định dời về 0 tại điểm In, khớp đoạn media xuất cùng vùng).")
+@click.option("--metadata", is_flag=True,
+              help="TXT: kèm khối Audio/Path/Createdate/Size/Length như GUI (cần media nguồn trong timeline).")
 @click.pass_context
 @_guard
 def sub_export_cmd(ctx: click.Context, output_path: str, fmt: str | None, start_ms, end_ms, marker_idx,
-                   keep_time: bool) -> None:
+                   keep_time: bool, metadata: bool) -> None:
     s, e = _resolve_range(ctx, start_ms, end_ms, marker_idx)
-    res = sub_core.export_subtitles(ctx.obj["session"], output_path, fmt=fmt, start_ms=s, end_ms=e, rebase=not keep_time)
+    res = sub_core.export_subtitles(ctx.obj["session"], output_path, fmt=fmt, start_ms=s, end_ms=e,
+                                    rebase=not keep_time, include_metadata=metadata)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Exported {res['exported_blocks']} blocks ({res['format']}) -> {res['output']}"))
 
 

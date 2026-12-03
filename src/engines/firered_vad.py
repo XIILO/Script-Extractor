@@ -143,12 +143,13 @@ class FireRedVadEngine:
         opts.inter_op_num_threads = 1
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         onnx_path = os.path.join(target_dir, FIRERED_VAD_ONNX)
-        self._session = ort.InferenceSession(onnx_path, opts, providers=["CPUExecutionProvider"])
+        from src.engines.ort_providers import create_ort_session
+        self._session, active_prov = create_ort_session(onnx_path, sess_options=opts, prefer_gpu=True, tag="FireRedVAD")
         inp = self._session.get_inputs()[0]
         self._input_name = inp.name
         self._input_ndim = len(inp.shape) if inp.shape else 3
         self._loaded_dir = target_dir
-        logger.info(f"[FireRedVAD] Đã nạp model ONNX từ '{onnx_path}' (ndim={self._input_ndim})")
+        logger.info(f"[FireRedVAD] Đã nạp model ONNX ({active_prov}) từ '{onnx_path}' (ndim={self._input_ndim})")
 
     def release(self) -> None:
         with self._lock:

@@ -17,6 +17,13 @@ if getattr(sys, "frozen", False):
                 os.add_dll_directory(dll_dir)
             except OSError:
                 pass
+    exe_dir = os.path.dirname(sys.executable)
+    app_dir = os.path.join(exe_dir, "app")
+    harness_dir = os.path.join(app_dir, "agent-harness")
+    if os.path.isdir(os.path.join(app_dir, "src")) and app_dir not in sys.path:
+        sys.path.insert(0, app_dir)
+    if os.path.isdir(harness_dir) and harness_dir not in sys.path:
+        sys.path.insert(0, harness_dir)
 else:
     base_dir = os.path.dirname(os.path.abspath(__file__))
     harness_dir = os.path.join(base_dir, "agent-harness")

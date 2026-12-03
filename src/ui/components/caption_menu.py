@@ -79,13 +79,23 @@ def populate_caption_edit_menu(
                        set(in_out), len(in_out) >= 2, f"In/Out ({in_out_span})"))
     snap_items.append(("all", f"Toàn bộ ({all_count} câu)", None, all_count >= 2, "toàn bộ"))
     snap_items.sort(key=lambda item: 0 if (item[0] == snap_rec and item[3]) else 1)
-    for key, label, indices, enabled, info in snap_items:
-        text = f"{label} {RECOMMENDED}" if (key == snap_rec and enabled) else label
-        act = snap_sub.addAction(
-            text,
-            lambda _checked=False, idx=indices, inf=info: on_action("snap", idx, inf),
-        )
-        act.setEnabled(enabled and not is_locked)
+    snap_modes = (
+        ("out", "Snap Out (Kéo đuôi)"),
+        ("in", "Snap In (Kéo đầu)"),
+        ("center", "Snap Center (Gặp giữa)"),
+    )
+    for mode_key, mode_label in snap_modes:
+        mode_menu = QMenu(mode_label, snap_sub)
+        for key, label, indices, enabled, info in snap_items:
+            text = f"{label} {RECOMMENDED}" if (key == snap_rec and enabled) else label
+            act = mode_menu.addAction(
+                text,
+                lambda _checked=False, mk=mode_key, idx=indices, inf=info: on_action(f"snap:{mk}", idx, inf),
+            )
+            act.setEnabled(enabled and not is_locked)
+        snap_sub.addMenu(mode_menu)
+    if is_locked:
+        snap_sub.setEnabled(False)
     menu.addMenu(snap_sub)
 
     if selected:

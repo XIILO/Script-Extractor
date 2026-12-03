@@ -199,6 +199,8 @@ class ScriptEditorPanel(QWidget):
             self._action_merge_blocks(target_indices)
         elif action == "snap":
             self._action_snap_captions(target_indices, scope_info)
+        elif action.startswith("snap:"):
+            self._action_snap_captions(target_indices, scope_info, mode_override=action.split(":", 1)[1])
         elif action == "rechunk":
             scopes = self._build_script_scopes()
             scope_map = {}
@@ -438,6 +440,13 @@ class ScriptEditorPanel(QWidget):
                 min_gap_sec=float(cfg.get("min_gap_sec", 0.005)),
                 scene_cut_aware=scene_cut,
             )
+        from src.core.system_settings import SystemSettingsManager
+        sys_cfg = SystemSettingsManager().settings
+        params.update(
+            auto_snap=bool(cfg.get("auto_snap", True)),
+            snap_gap_ms=int(getattr(sys_cfg, "snap_gap_ms", 800)),
+            snap_mode="out",
+        )
         self._rechunk_label = f"{cfg['label']} ({scope_text.lower()})"
         if self.vm.start_rechunk(audio_source=active_audios, target_indices=targets, **params):
             if self.media_studio:
@@ -533,7 +542,8 @@ class ScriptEditorPanel(QWidget):
         else:
             event_bus.notify.emit("info", f"Không phát hiện từ đệm rác nào{scope_suffix}.", 2000)
 
-    def _action_snap_captions(self, target_indices: set[int] | None = None, scope_label: str = ""):
+    def _action_snap_captions(self, target_indices: set[int] | None = None, scope_label: str = "",
+                              mode_override: str | None = None):
         if not self.vm.blocks: return
         if self.editor_stack.currentIndex() == 0:
             self.vm.update_blocks_cache(self.virtual_list.get_blocks())
@@ -541,14 +551,15 @@ class ScriptEditorPanel(QWidget):
         from src.core.system_settings import SystemSettingsManager
         cfg = SystemSettingsManager().settings
         gap_ms = int(getattr(cfg, "snap_gap_ms", 800))
-        mode = str(getattr(cfg, "snap_mode", "out") or "out")
+        mode = mode_override or str(getattr(cfg, "snap_mode", "out") or "out")
         snapped = self.vm.snap_adjacent_blocks(max_gap_ms=gap_ms, mode=mode, target_indices=valid)
+        mode_lbl = {"out": "Snap Out", "in": "Snap In", "center": "Snap Center"}.get(mode, "Snap")
         scope_suffix = f" ({scope_label})" if scope_label else ""
         gap_txt = f"{gap_ms / 1000:.1f}s"
         if snapped > 0:
             if self.editor_stack.currentIndex() == 1:
                 self.doc_editor.setPlainText(self.vm._build_document_text())
-            event_bus.notify.emit("success", f"Đã snap khít {snapped} khối phụ đề{scope_suffix} (lấp khoảng hở < {gap_txt})!", 2500)
+            event_bus.notify.emit("success", f"Đã {mode_lbl} khít {snapped} khối phụ đề{scope_suffix} (lấp khoảng hở < {gap_txt})!", 2500)
         else:
             event_bus.notify.emit("info", f"Các khối phụ đề{scope_suffix} đã khít nhau hoặc khoảng cách quá xa (> {gap_txt}).", 2000)
 

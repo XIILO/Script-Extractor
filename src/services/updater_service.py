@@ -1,0 +1,441 @@
+# -*- coding: utf-8 -*-
+"""
+Dịch vụ Portable Hot-Update:
+- Kiểm tra manifest latest.json từ HTTP(S) hoặc thư mục LAN/NAS/cục bộ.
+- Tải/đọc patch .zip, xác thực SHA-256, chống Zip Slip, kiểm tra min_runtime_abi.
+- Giải nén vào _update_staging/app_new và gắn cờ .pending_verify.
+- Sinh script _apply_update.cmd chạy nền để hoán đổi nguyên tử app -> app_bak, app_new -> app và khởi động lại.
+- Hỗ trợ xác nhận boot thành công và rollback thủ công/tự động khi bản mới lỗi.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from typing import Callable
+
+from src.core.version import APP_VERSION, RUNTIME_ABI, is_newer_version
+
+
+@dataclass
+class UpdateInfo:
+    version: str
+    min_runtime_abi: int
+    published_at: str
+    changelog: str
+    patch_url: str
+    patch_sha256: str
+    patch_size_bytes: int
+    is_newer: bool
+    requires_full_reinstall: bool
+    source_dir: str = ""
+
+
+def is_portable_frozen() -> bool:
+    """Trả về True nếu đang chạy từ bản build PyInstaller (.exe)."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_app_dir(base_dir: str) -> str:
+    return os.path.join(base_dir, "app")
+
+
+def get_backup_dir(base_dir: str) -> str:
+    return os.path.join(base_dir, "app_bak")
+
+
+def get_staging_dir(base_dir: str) -> str:
+    return os.path.join(base_dir, "_update_staging")
+
+
+def has_rollback_backup(base_dir: str) -> bool:
+    """Kiểm tra có bản sao lưu app_bak/src hợp lệ để khôi phục hay không."""
+    return os.path.isdir(os.path.join(get_backup_dir(base_dir), "src"))
+
+
+def compute_sha256(file_path: str) -> str:
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while True:
+            chunk = f.read(262144)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _is_http_source(source: str) -> bool:
+    low = source.strip().lower()
+    return low.startswith("http://") or low.startswith("https://")
+
+
+def _resolve_manifest_location(manifest_source: str) -> tuple[str, bool]:
+    src = str(manifest_source or "").strip()
+    if not src:
+        raise ValueError("Chưa cấu hình nguồn cập nhật (URL hoặc thư mục LAN/cục bộ).")
+    if _is_http_source(src):
+        if src.endswith("/"):
+            return src + "latest.json", True
+        parsed = urllib.parse.urlparse(src)
+        if not parsed.path.lower().endswith(".json") and not parsed.query:
+            return src.rstrip("/") + "/latest.json", True
+        return src, True
+
+    expanded = os.path.abspath(src) if not src.startswith("\\\\") else src
+    if os.path.isdir(expanded):
+        expanded = os.path.join(expanded, "latest.json")
+    return expanded, False
+
+
+def check_for_update(
+    manifest_source: str,
+    current_version: str = APP_VERSION,
+    current_abi: int = RUNTIME_ABI,
+    timeout: float = 15.0,
+) -> UpdateInfo:
+    """Đọc latest.json từ HTTP(S) hoặc đường dẫn cục bộ/UNC và trả về UpdateInfo."""
+    location, is_http = _resolve_manifest_location(manifest_source)
+
+    if is_http:
+        req = urllib.request.Request(
+            location,
+            headers={"User-Agent": f"ScriptExtractor/{current_version}"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_bytes = resp.read()
+        data = json.loads(raw_bytes.decode("utf-8"))
+        source_dir = location.rsplit("/", 1)[0] + "/"
+    else:
+        if not os.path.isfile(location):
+            raise FileNotFoundError(f"Không tìm thấy tệp manifest: {location}")
+        with open(location, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        source_dir = os.path.dirname(location)
+
+    if not isinstance(data, dict):
+        raise ValueError("Manifest cập nhật không đúng định dạng JSON object.")
+
+    version = str(data.get("version") or "").strip()
+    if not version:
+        raise ValueError("Manifest thiếu trường 'version'.")
+
+    raw_patch_url = str(data.get("patch_url") or data.get("url") or "").strip()
+    if not raw_patch_url:
+        raise ValueError("Manifest thiếu trường 'patch_url'.")
+
+    if _is_http_source(raw_patch_url):
+        resolved_patch_url = raw_patch_url
+    elif is_http:
+        resolved_patch_url = urllib.parse.urljoin(location, raw_patch_url)
+    elif os.path.isabs(raw_patch_url):
+        resolved_patch_url = raw_patch_url
+    else:
+        resolved_patch_url = os.path.join(source_dir, raw_patch_url)
+
+    min_abi = int(data.get("min_runtime_abi", 1) or 1)
+    published_at = str(data.get("published_at") or "").strip()
+    changelog = str(data.get("changelog") or "").strip()
+    patch_sha256 = str(data.get("patch_sha256") or data.get("sha256") or "").strip().lower()
+    patch_size = int(data.get("patch_size_bytes") or data.get("size_bytes") or 0)
+
+    return UpdateInfo(
+        version=version,
+        min_runtime_abi=min_abi,
+        published_at=published_at,
+        changelog=changelog,
+        patch_url=resolved_patch_url,
+        patch_sha256=patch_sha256,
+        patch_size_bytes=patch_size,
+        is_newer=is_newer_version(version, current_version),
+        requires_full_reinstall=min_abi > int(current_abi),
+        source_dir=source_dir,
+    )
+
+
+def _extract_version_from_file(version_py_path: str) -> str:
+    try:
+        with open(version_py_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        m = re.search(r'''APP_VERSION\s*(?::\s*str\s*)?=\s*["']([^"']+)["']''', content)
+        if m:
+            return m.group(1).strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _validate_zip_member(member_name: str) -> str:
+    normalized = member_name.replace("\\", "/")
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise ValueError(f"Tệp zip chứa đường dẫn tuyệt đối không an toàn: {member_name}")
+    parts = [p for p in normalized.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"Tệp zip chứa đường dẫn vượt cấp (Zip Slip): {member_name}")
+    return "/".join(parts)
+
+
+def stage_patch_from_zip(
+    zip_path: str,
+    base_dir: str,
+    expected_sha256: str = "",
+    current_abi: int = RUNTIME_ABI,
+) -> tuple[str, str]:
+    """
+    Kiểm tra SHA-256, chống Zip Slip, kiểm tra cấu trúc patch và giải nén vào
+    `<base_dir>/_update_staging/app_new`. Trả về `(app_new_dir, staged_version)`.
+    """
+    if not os.path.isfile(zip_path):
+        raise FileNotFoundError(f"Không tìm thấy tệp patch: {zip_path}")
+
+    exp = (expected_sha256 or "").strip().lower()
+    if exp:
+        actual = compute_sha256(zip_path)
+        if actual != exp:
+            raise ValueError(
+                f"Mã kiểm tra SHA-256 không khớp!\nKỳ vọng: {exp}\nThực tế: {actual}"
+            )
+
+    staging_dir = get_staging_dir(base_dir)
+    app_new_dir = os.path.join(staging_dir, "app_new")
+    if os.path.exists(app_new_dir):
+        shutil.rmtree(app_new_dir, ignore_errors=True)
+    os.makedirs(app_new_dir, exist_ok=True)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        safe_entries: list[tuple[zipfile.ZipInfo, str]] = []
+        has_root_src = False
+        has_app_prefixed_src = False
+        meta_member: zipfile.ZipInfo | None = None
+
+        for info in zf.infolist():
+            clean_rel = _validate_zip_member(info.filename)
+            if not clean_rel:
+                continue
+            if clean_rel == "src/core/version.py":
+                has_root_src = True
+            elif clean_rel == "app/src/core/version.py":
+                has_app_prefixed_src = True
+            if clean_rel in ("patch_meta.json", "app/patch_meta.json"):
+                meta_member = info
+            safe_entries.append((info, clean_rel))
+
+        if not has_root_src and not has_app_prefixed_src:
+            raise ValueError(
+                "Tệp zip không phải gói patch hợp lệ (thiếu 'src/core/version.py')."
+            )
+
+        strip_app_prefix = has_app_prefixed_src and not has_root_src
+
+        if meta_member is not None:
+            try:
+                meta = json.loads(zf.read(meta_member).decode("utf-8"))
+                min_abi = int(meta.get("min_runtime_abi", 1) or 1)
+                if min_abi > int(current_abi):
+                    raise RuntimeError(
+                        f"Bản patch yêu cầu Runtime ABI {min_abi} (hiện tại: {current_abi}). "
+                        "Vui lòng tải bản Portable đầy đủ mới."
+                    )
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
+
+        abs_app_new = os.path.abspath(app_new_dir)
+        for info, clean_rel in safe_entries:
+            rel_path = clean_rel[4:] if (strip_app_prefix and clean_rel.startswith("app/")) else clean_rel
+            if not rel_path or info.is_dir():
+                continue
+            dest_path = os.path.abspath(os.path.join(abs_app_new, rel_path))
+            if not (dest_path == abs_app_new or dest_path.startswith(abs_app_new + os.sep)):
+                raise ValueError(f"Đường dẫn giải nén vượt khỏi vùng an toàn: {rel_path}")
+            os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+            with zf.open(info, "r") as src_f, open(dest_path, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+
+    version_py = os.path.join(app_new_dir, "src", "core", "version.py")
+    staged_version = _extract_version_from_file(version_py)
+
+    pending_flag = os.path.join(app_new_dir, ".pending_verify")
+    with open(pending_flag, "w", encoding="utf-8") as f:
+        json.dump(
+            {"version": staged_version, "staged_at": time.strftime("%Y-%m-%d %H:%M:%S")},
+            f,
+            ensure_ascii=False,
+        )
+
+    return app_new_dir, staged_version
+
+
+def stage_patch_from_url(
+    info: UpdateInfo,
+    base_dir: str,
+    progress_cb: Callable[[int, int], None] | None = None,
+    timeout: float = 60.0,
+) -> tuple[str, str]:
+    """Tải gói patch từ HTTP(S) hoặc copy từ LAN/cục bộ rồi giải nén kiểm chứng."""
+    if info.requires_full_reinstall:
+        raise RuntimeError(
+            f"Phiên bản {info.version} yêu cầu Runtime ABI {info.min_runtime_abi} "
+            f"(hiện tại: {RUNTIME_ABI}). Vui lòng tải bản Portable đầy đủ."
+        )
+
+    staging_dir = get_staging_dir(base_dir)
+    os.makedirs(staging_dir, exist_ok=True)
+    patch_zip = os.path.join(staging_dir, "patch.zip")
+
+    if _is_http_source(info.patch_url):
+        req = urllib.request.Request(
+            info.patch_url,
+            headers={"User-Agent": f"ScriptExtractor/{APP_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            total = int(resp.headers.get("Content-Length") or info.patch_size_bytes or 0)
+            downloaded = 0
+            with open(patch_zip, "wb") as out_f:
+                while True:
+                    chunk = resp.read(131072)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    downloaded += len(chunk)
+                    if progress_cb is not None:
+                        progress_cb(downloaded, total)
+    else:
+        if not os.path.isfile(info.patch_url):
+            raise FileNotFoundError(f"Không tìm thấy tệp patch: {info.patch_url}")
+        total = os.path.getsize(info.patch_url)
+        shutil.copy2(info.patch_url, patch_zip)
+        if progress_cb is not None:
+            progress_cb(total, total)
+
+    return stage_patch_from_zip(
+        patch_zip,
+        base_dir,
+        expected_sha256=info.patch_sha256,
+        current_abi=RUNTIME_ABI,
+    )
+
+
+def launch_swap_and_restart(
+    base_dir: str,
+    exe_path: str | None = None,
+    pid: int | None = None,
+    spawn: bool = True,
+) -> str:
+    """
+    Sinh script `_update_staging/_apply_update.cmd` để chờ PID hiện tại thoát,
+    hoán đổi nguyên tử `app -> app_bak`, `app_new -> app`, dọn staging và mở lại app.
+    """
+    staging_dir = get_staging_dir(base_dir)
+    app_new_dir = os.path.join(staging_dir, "app_new")
+    if not os.path.isdir(app_new_dir):
+        raise FileNotFoundError("Không có bản cập nhật đã giải nén trong _update_staging/app_new.")
+
+    os.makedirs(staging_dir, exist_ok=True)
+    script_path = os.path.join(staging_dir, "_apply_update.cmd")
+    target_pid = int(pid or os.getpid())
+    target_exe = exe_path if exe_path is not None else (
+        sys.executable if is_portable_frozen() else ""
+    )
+
+    relaunch_line = (
+        f'if exist "{target_exe}" start "" "{target_exe}"\n'
+        if target_exe and target_exe.lower().endswith(".exe")
+        else ""
+    )
+
+    script_content = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal enableextensions\r\n"
+        f'set "BASE_DIR={base_dir}"\r\n'
+        f'set "APP_DIR={get_app_dir(base_dir)}"\r\n'
+        f'set "BAK_DIR={get_backup_dir(base_dir)}"\r\n'
+        f'set "NEW_DIR={app_new_dir}"\r\n'
+        f'set "STAGE_DIR={staging_dir}"\r\n'
+        "\r\n"
+        "set /a WAIT_COUNT=0\r\n"
+        ":wait_loop\r\n"
+        f'tasklist /FI "PID eq {target_pid}" 2>nul | find "{target_pid}" >nul\r\n'
+        "if errorlevel 1 goto do_swap\r\n"
+        "set /a WAIT_COUNT+=1\r\n"
+        "if %WAIT_COUNT% GEQ 30 goto do_swap\r\n"
+        "ping -n 2 127.0.0.1 >nul\r\n"
+        "goto wait_loop\r\n"
+        "\r\n"
+        ":do_swap\r\n"
+        "ping -n 2 127.0.0.1 >nul\r\n"
+        'if exist "%BAK_DIR%" rmdir /s /q "%BAK_DIR%"\r\n'
+        'if exist "%APP_DIR%" (\r\n'
+        '    move /y "%APP_DIR%" "%BAK_DIR%" >nul\r\n'
+        ")\r\n"
+        'move /y "%NEW_DIR%" "%APP_DIR%" >nul\r\n'
+        "if errorlevel 1 (\r\n"
+        '    if exist "%BAK_DIR%" if not exist "%APP_DIR%" move /y "%BAK_DIR%" "%APP_DIR%" >nul\r\n'
+        ")\r\n"
+        f"{relaunch_line}"
+        'rmdir /s /q "%STAGE_DIR%" >nul 2>&1\r\n'
+    )
+
+    with open(script_path, "w", encoding="utf-8", newline="") as f:
+        f.write(script_content)
+
+    if spawn and sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
+            subprocess, "DETACHED_PROCESS", 0x00000008
+        )
+        subprocess.Popen(
+            ["cmd.exe", "/c", script_path],
+            cwd=base_dir,
+            creationflags=flags,
+            close_fds=True,
+        )
+
+    return script_path
+
+
+def mark_boot_verified(base_dir: str) -> bool:
+    """Xóa các cờ .pending_verify và .booting sau khi ứng dụng khởi động ổn định."""
+    app_dir = get_app_dir(base_dir)
+    removed = False
+    for name in (".pending_verify", ".booting"):
+        flag_path = os.path.join(app_dir, name)
+        if os.path.isfile(flag_path):
+            try:
+                os.remove(flag_path)
+                removed = True
+            except OSError:
+                pass
+    return removed
+
+
+def rollback_update(base_dir: str) -> bool:
+    """Khôi phục `app_bak` trở lại `app` nếu có bản sao lưu hợp lệ."""
+    app_dir = get_app_dir(base_dir)
+    bak_dir = get_backup_dir(base_dir)
+    failed_dir = os.path.join(base_dir, "app_failed")
+
+    if not os.path.isdir(os.path.join(bak_dir, "src")):
+        return False
+
+    if os.path.exists(failed_dir):
+        shutil.rmtree(failed_dir, ignore_errors=True)
+    if os.path.exists(app_dir):
+        try:
+            os.replace(app_dir, failed_dir)
+        except OSError:
+            shutil.rmtree(app_dir, ignore_errors=True)
+
+    os.replace(bak_dir, app_dir)
+    shutil.rmtree(failed_dir, ignore_errors=True)
+    mark_boot_verified(base_dir)
+    return True

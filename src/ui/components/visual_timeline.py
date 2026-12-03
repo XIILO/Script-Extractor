@@ -57,6 +57,7 @@ class VisualTimelineCanvas(QWidget):
     language_region_requested = Signal(int, int, object)  # (in ms, out ms, mã ngôn ngữ hoặc None = xoá vùng)   # Bắt đầu một tương tác có thể sửa timeline: lịch sử hoàn tác chụp trạng thái trước
     track_state_changed = Signal()                # Tắt tiếng/ẩn/khoá/target track: cần dựng lại phần phát / lưu lịch sử
     caption_track_focused = Signal(object)        # Track phụ đề vừa được bấm focus (C1/C2...)
+    blocks_moved_to_track = Signal(object, object, bool)  # (target_track, [(src_idx, new_s, new_e), ...], copy_mode)
     blocks_lock_changed = Signal(list, bool)      # (danh sách chỉ số câu, locked): đồng bộ sang ViewModel kịch bản
     blocks_disabled_changed = Signal(list, bool)  # (danh sách chỉ số câu, disabled): đồng bộ sang ViewModel kịch bản
     clips_trimmed = Signal()                      # Trim hoặc bật/tắt clip: dựng lại phần phát & lưu lịch sử
@@ -170,6 +171,12 @@ class VisualTimelineCanvas(QWidget):
         self._is_scrubbing_playhead: bool = False
         self._last_seek_emit_ms: int = -1
         self._scrub_snap_targets: list[int] | None = None
+        self._scrub_last_x: float = 0.0
+        self._scrub_last_snap: bool = False
+        self._scrub_autoscroll_timer = QTimer(self)
+        self._scrub_autoscroll_timer.setTimerType(Qt.PreciseTimer)
+        self._scrub_autoscroll_timer.setInterval(16)
+        self._scrub_autoscroll_timer.timeout.connect(self._on_scrub_autoscroll_tick)
 
         self._wave_shapes: list = []
         self._static_buffer_pixmap: QPixmap | None = None
@@ -187,6 +194,7 @@ class VisualTimelineCanvas(QWidget):
         self.snap_enabled: bool = True
         self._snap_guide_ms: int | None = None
         self._clipboard: dict | None = None
+        self._sub_drag_target_track: Track | None = None
 
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setMouseTracking(True)
@@ -222,6 +230,7 @@ class VisualTimelineCanvas(QWidget):
         self.selected_edge = None
         self.selected_marker = None
         self._marker_drag = None
+        self._sub_drag_target_track = None
         self._relayout()
 
     def refresh_layout(self):
@@ -248,6 +257,8 @@ class VisualTimelineCanvas(QWidget):
             self._bake_only = None
             self._bake_skip = set()
             self._active_idx = -1
+            self._is_scrubbing_playhead = False
+            self._scrub_autoscroll_timer.stop()
             self._has_dragged = False
             self._restore_cursor()
         self.update()
@@ -1385,7 +1396,9 @@ class VisualTimelineCanvas(QWidget):
     # Chỉ khối phụ đề C1: clip media chưa có điểm vào (in-point) nên chưa cắt tỉa được. Không ripple: dời các khối
     # sau sẽ làm phụ đề lệch khỏi lời. Giới hạn giống kéo mép bằng chuột: không chồng khối kề, khối dài tối thiểu 80ms
     def copy_selection(self) -> str:
-        """Ctrl+C trên timeline: sao chép khối phụ đề (C1) hoặc marker trên dải Marker (không áp dụng V/A)."""
+        """Ctrl+C trên timeline: sao chép khối phụ đề trên track đang focus hoặc marker trên dải Marker."""
+        active_cap = self._active_caption_track()
+        cap_name = getattr(active_cap, "name", "C1")
         sel_blocks = sorted(i for i in self.selected_blocks if 0 <= i < len(self.sub_blocks))
         if sel_blocks:
             origin = min(int(self.sub_blocks[i][0]) for i in sel_blocks)
@@ -1396,25 +1409,27 @@ class VisualTimelineCanvas(QWidget):
                 dis = bool(i < len(self.sub_disabled) and self.sub_disabled[i])
                 items.append((s_ms - origin, max(80, e_ms - s_ms), txt, dis))
             self._clipboard = {"kind": "captions", "items": items}
-            return f"Đã sao chép {len(items)} khối phụ đề."
+            return f"Đã sao chép {len(items)} khối phụ đề từ {cap_name}."
 
         if self.selected_marker is not None:
             m, clip = self.selected_marker
             if clip is not None:
-                return "Chỉ hỗ trợ sao chép phụ đề (C1) và dải Marker — không áp dụng cho track Video/Audio."
+                return "Chỉ hỗ trợ sao chép phụ đề và dải Marker — không áp dụng cho track Video/Audio."
             dur = max(0, int(m["end"]) - int(m["start"]))
             self._clipboard = {"kind": "marker", "marker": dict(m), "dur": dur}
             return "Đã sao chép marker."
 
         if self.selected_clips:
-            return "Chỉ hỗ trợ sao chép phụ đề (C1) và dải Marker — không áp dụng cho track Video/Audio."
+            return "Chỉ hỗ trợ sao chép phụ đề và dải Marker — không áp dụng cho track Video/Audio."
         return "Chưa chọn khối phụ đề hoặc marker để sao chép."
 
     def cut_selection(self) -> str:
-        """Ctrl+X trên timeline: cắt khối phụ đề (C1) hoặc marker trên dải Marker (không áp dụng V/A)."""
+        """Ctrl+X trên timeline: cắt khối phụ đề trên track đang focus hoặc marker trên dải Marker."""
         if self._guard_edit_lock():
             return self._edit_lock_reason or "Đang xử lý AI — tạm khoá chỉnh sửa timeline."
 
+        active_cap = self._active_caption_track()
+        cap_name = getattr(active_cap, "name", "C1")
         sel_blocks = sorted(i for i in self.selected_blocks if 0 <= i < len(self.sub_blocks))
         if sel_blocks:
             active_blocks = [i for i in sel_blocks if not self._is_block_disabled(i)]
@@ -1424,7 +1439,7 @@ class VisualTimelineCanvas(QWidget):
             unlocked = [i for i in active_blocks if not self._is_block_locked(i)]
             if not unlocked:
                 self._warn_item_locked()
-                return "Khối phụ đề hoặc track C1 đang bị khoá."
+                return f"Khối phụ đề hoặc track {cap_name} đang bị khoá."
             origin = min(int(self.sub_blocks[i][0]) for i in unlocked)
             items = []
             for i in unlocked:
@@ -1436,12 +1451,12 @@ class VisualTimelineCanvas(QWidget):
             self.edit_begin.emit()
             self._set_selection(self.selected_clips, set())
             self.selection_deleted.emit([], unlocked)
-            return f"Đã cắt {len(unlocked)} khối phụ đề."
+            return f"Đã cắt {len(unlocked)} khối phụ đề từ {cap_name}."
 
         if self.selected_marker is not None:
             m, clip = self.selected_marker
             if clip is not None:
-                return "Chỉ hỗ trợ cắt phụ đề (C1) và dải Marker — không áp dụng cho track Video/Audio."
+                return "Chỉ hỗ trợ cắt phụ đề và dải Marker — không áp dụng cho track Video/Audio."
             if self._is_marker_locked(m, None):
                 self._warn_item_locked()
                 return "Marker hoặc dải Marker đang bị khoá."
@@ -1451,11 +1466,11 @@ class VisualTimelineCanvas(QWidget):
             return "Đã cắt marker."
 
         if self.selected_clips:
-            return "Chỉ hỗ trợ cắt phụ đề (C1) và dải Marker — không áp dụng cho track Video/Audio."
+            return "Chỉ hỗ trợ cắt phụ đề và dải Marker — không áp dụng cho track Video/Audio."
         return "Chưa chọn khối phụ đề hoặc marker để cắt."
 
     def paste_at_playhead(self) -> str:
-        """Ctrl+V trên timeline: dán khối phụ đề (C1) hoặc marker tại playhead (không áp dụng V/A)."""
+        """Ctrl+V trên timeline: dán khối phụ đề vào track đang focus hoặc marker tại playhead."""
         if self._guard_edit_lock():
             return self._edit_lock_reason or "Đang xử lý AI — tạm khoá chỉnh sửa timeline."
         if not self._clipboard:
@@ -1465,9 +1480,14 @@ class VisualTimelineCanvas(QWidget):
         kind = self._clipboard.get("kind")
 
         if kind == "captions":
-            if getattr(self._active_caption_track(), "locked", False):
+            active_cap = self._active_caption_track()
+            cap_name = getattr(active_cap, "name", "C1")
+            if getattr(active_cap, "locked", False):
                 self._warn_item_locked()
-                return "Track C1 đang bị khoá — không thể dán phụ đề."
+                return f"Track {cap_name} đang bị khoá — không thể dán phụ đề."
+            if self._is_track_disabled(active_cap):
+                self._warn_item_disabled()
+                return f"Track {cap_name} đang bị ẩn/tắt — bật lại trước khi dán phụ đề."
             pasted = []
             for rel_s, dur, txt, dis in self._clipboard.get("items", []):
                 s_ms = pos + int(rel_s)
@@ -1475,7 +1495,7 @@ class VisualTimelineCanvas(QWidget):
                 if e_ms - s_ms < 40:
                     continue
                 if any(not (e_ms <= bs or s_ms >= be) for bs, be in self.sub_blocks):
-                    return "Vị trí playhead bị chồng lên khối phụ đề hiện có — dời playhead tới chỗ trống."
+                    return f"Vị trí playhead trên {cap_name} bị chồng lên khối phụ đề hiện có — dời playhead tới chỗ trống."
                 pasted.append((s_ms, e_ms, txt, dis))
             if not pasted:
                 return "Không đủ khoảng trống để dán phụ đề tại playhead."
@@ -2705,14 +2725,16 @@ class VisualTimelineCanvas(QWidget):
             if target is not None and single and target.kind == single[1] and not target.locked and not self._is_track_disabled(target)
             else None
         )
+        cap_target = self._resolve_caption_drop_target(y) if (self._group_blocks and not self._group) else None
         if self._interaction_target != "group_move":
-            changed_track = target is not None and target is not self._clip_origin_track
+            changed_track = (target is not None and target is not self._clip_origin_track) or (cap_target is not None)
             if abs(x - self._drag_start_x) <= 4.0 and not changed_track:
                 return False
             self._interaction_target = "group_move"
             self._is_scrubbing_playhead = False
             self.setCursor(Qt.ClosedHandCursor)
             self._build_drag_overlays()
+        self._sub_drag_target_track = cap_target
 
         ms_per_px = self.view_duration_ms / max(1.0, float(self.width()))
         wanted = int((x - self._drag_start_x) * ms_per_px)
@@ -2745,8 +2767,8 @@ class VisualTimelineCanvas(QWidget):
                 c["start_ms"], c["end_ms"] = start, start + dur
             lo, hi = (self.sequence.group_delta_bounds([c for c, _ in self._group]) if self._group
                       else (-float("inf"), float("inf")))
-            if self._group_blocks and not (self._alt_held() and not self._group):
-                # Alt+kéo chỉ câu = nhân bản: thả được ở bất kỳ chỗ trống nào, lúc thả mới kiểm tra chồng câu
+            if self._group_blocks and not ((self._alt_held() or cap_target is not None) and not self._group):
+                # Alt+kéo chỉ câu hoặc kéo sang track phụ đề khác: thả được ở bất kỳ chỗ trống nào, lúc thả mới kiểm tra chồng câu
                 b_lo, b_hi = self._block_group_bounds()
                 lo, hi = max(lo, b_lo), min(hi, b_hi)
             elif self._group_blocks:
@@ -2818,7 +2840,55 @@ class VisualTimelineCanvas(QWidget):
             return
         self.blocks_duplicated.emit(copies)
 
+    def _resolve_caption_drop_target(self, y: float) -> Track | None:
+        """Trả về track phụ đề khác track đang focus nếu con trỏ đang nằm trên nó."""
+        t = self.track_at(y)
+        if t is not None and t.kind == "caption" and t is not self._active_caption_track():
+            return t
+        return None
+
+    def _target_track_drop_blocked_reason(self, target_track: Track, ranges: list[tuple[int, int]]) -> str:
+        """Kiểm tra điều kiện thả khối phụ đề lên `target_track`. Trả về chuỗi rỗng nếu hợp lệ."""
+        t_name = getattr(target_track, "name", "C?")
+        if getattr(target_track, "locked", False):
+            return f"Track {t_name} đang bị khoá — không thể thả phụ đề."
+        if self._is_track_disabled(target_track):
+            return f"Track {t_name} đang bị ẩn/tắt — bật lại trước khi thả phụ đề."
+        existing = [
+            (int(blk.start_ms), int(blk.end_ms))
+            for blk in (getattr(target_track, "subtitle_blocks", None) or ())
+            if not getattr(blk, "is_metadata", False) and not getattr(blk, "is_header_metadata", False)
+        ]
+        for s_ms, e_ms in ranges:
+            if any(s_ms < be and e_ms > bs for bs, be in existing):
+                return f"Vị trí thả trên {t_name} bị chồng lên khối phụ đề hiện có — chọn chỗ trống."
+        return ""
+
+    def _commit_cross_track_block_drop(self, target_track: Track, indices: list[int], copy_mode: bool):
+        """Hoàn tất kéo thả / Alt+kéo khối phụ đề sang một track phụ đề khác."""
+        from src.core.event_bus import event_bus
+        orig = list(self._initial_sub_blocks)
+        moved = list(self.sub_blocks)
+        self.sub_blocks = orig
+        self._sub_drag_target_track = None
+        self.update()
+        items = [(i, int(moved[i][0]), int(moved[i][1])) for i in indices if 0 <= i < len(moved)]
+        if not items:
+            return
+        reason = self._target_track_drop_blocked_reason(target_track, [(s, e) for _, s, e in items])
+        if reason:
+            event_bus.notify.emit("warning", reason, 2500)
+            return
+        self.blocks_moved_to_track.emit(target_track, items, bool(copy_mode))
+
     def _finish_group_drag(self):
+        drop_target = self._sub_drag_target_track
+        self._sub_drag_target_track = None
+        if self._group_blocks and not self._group and drop_target is not None:
+            blocks = sorted(self._group_blocks)
+            self._group_blocks = set()
+            self._commit_cross_track_block_drop(drop_target, blocks, self._alt_held())
+            return
         if self._group_blocks and not self._group and self._alt_held():
             blocks = sorted(self._group_blocks)
             self._group_blocks = set()
@@ -3224,8 +3294,12 @@ class VisualTimelineCanvas(QWidget):
         end_ms = max(0, int(self.duration_ms))
         if end_ms <= 0 and a1_clips:
             end_ms = max(int(c["end_ms"]) for c in a1_clips)
+        if end_ms >= 60_000:
+            dur_txt = f"{int(end_ms // 60_000)}m{int((end_ms % 60_000) // 1000):02d}s"
+        else:
+            dur_txt = f"{end_ms / 1000:.1f}s"
         act_all = root.addAction(
-            f"Toàn bộ Timeline ({len(a1_clips)} clip A1)" if can_all else "Toàn bộ Timeline (trống)",
+            f"Toàn bộ Timeline ({len(a1_clips)} clip A1 · {dur_txt})" if can_all else "Toàn bộ Timeline (trống)",
             lambda e=end_ms: self.generate_in_out_requested.emit(0, e),
         )
         act_all.setEnabled(can_all)
@@ -3641,6 +3715,21 @@ class VisualTimelineCanvas(QWidget):
                     out.append((g1, g2, lang))
         return out
 
+    def _trigger_copy_from_menu(self):
+        msg = self.copy_selection()
+        if msg:
+            event_bus.notify.emit("info", msg, 1800)
+
+    def _trigger_cut_from_menu(self):
+        msg = self.cut_selection()
+        if msg:
+            event_bus.notify.emit("info", msg, 1800)
+
+    def _trigger_paste_from_menu(self):
+        msg = self.paste_at_playhead()
+        if msg:
+            event_bus.notify.emit("info", msg, 2000)
+
     def contextMenuEvent(self, event):
         self.setFocus(Qt.MouseFocusReason)  # Ctrl+Z sau thao tác menu phải hoàn tác timeline
         if self._edit_locked:
@@ -3666,6 +3755,9 @@ class VisualTimelineCanvas(QWidget):
             self._add_marker_menu(menu, hit_marker)
             menu.exec(event.globalPos())
             return
+        clicked_track = self.track_at(y)
+        if clicked_track is not None and clicked_track.kind == "caption" and clicked_track is not self._active_caption_track():
+            self.focus_caption_track(clicked_track)
         hit = self._clip_at(x, y)
         block_idx = self._hit_test_sub_body(x, y)
         click_ms = max(0, min(self.duration_ms, int(self._ms_at(x)))) if self.duration_ms > 0 else None
@@ -3677,7 +3769,7 @@ class VisualTimelineCanvas(QWidget):
         if not hit and block_idx == -1:
             from PySide6.QtWidgets import QMenu
             menu = QMenu(self)
-            track = self.track_at(y)
+            track = clicked_track
             if y <= self.RULER_HEIGHT:
                 # Thước đo: lệnh của vùng In/Out (đối tượng vừa bấm) đứng trước, rồi nhóm Xuất, rồi dải Marker.
                 self._add_in_out_submenu(menu, click_ms=click_ms, inline=in_active_io)
@@ -3685,6 +3777,13 @@ class VisualTimelineCanvas(QWidget):
                 self._add_marker_lane_submenu(menu, inline=not in_active_io)
             else:
                 # Chỗ trống trên track: lệnh của Track nằm thẳng cấp 1; Xuất / In/Out / Marker / Vùng ngôn ngữ là menu con
+                if track is not None and track.kind == "caption" and self._clipboard and self._clipboard.get("kind") == "captions":
+                    act_paste = menu.addAction(
+                        f"Dán phụ đề vào {track.name} tại playhead\tCtrl+V",
+                        self._trigger_paste_from_menu,
+                    )
+                    act_paste.setEnabled(not getattr(track, "locked", False) and not self._is_track_disabled(track))
+                    menu.addSeparator()
                 self._add_track_submenu(menu, track, inline=True)
                 self._add_timeline_export_menu(menu)
                 self._add_in_out_submenu(menu, click_ms=click_ms)
@@ -3815,6 +3914,14 @@ class VisualTimelineCanvas(QWidget):
                 include_captions=True,
                 include_media=False,
             )
+            cap_menu.addSeparator()
+            cap_menu.addAction("Sao chép\tCtrl+C", self._trigger_copy_from_menu)
+            act_cut_blk = cap_menu.addAction("Cắt\tCtrl+X", self._trigger_cut_from_menu)
+            act_cut_blk.setEnabled(any_blk_eff_unlocked)
+            if self._clipboard and self._clipboard.get("kind") == "captions":
+                active_cap = self._active_caption_track()
+                act_paste_blk = cap_menu.addAction("Dán tại playhead\tCtrl+V", self._trigger_paste_from_menu)
+                act_paste_blk.setEnabled(not getattr(active_cap, "locked", False) and not self._is_track_disabled(active_cap))
             cap_menu.addSeparator()
             blk_noun = "phụ đề" if len(blocks) == 1 else f"{len(blocks)} câu"
             any_blk_unlocked = any(
@@ -4229,6 +4336,8 @@ class VisualTimelineCanvas(QWidget):
 
             self._interaction_target = "none"
             self._active_idx = -1
+            self._is_scrubbing_playhead = False
+            self._scrub_autoscroll_timer.stop()
             self._has_dragged = False
             self._last_drag_pos = None
             self._press_pos = None
@@ -4253,6 +4362,13 @@ class VisualTimelineCanvas(QWidget):
                 return
             self._group, self._group_blocks, self._clip_candidate = [], set(), None
 
+            drop_target = self._sub_drag_target_track
+            self._sub_drag_target_track = None
+            if target_mode == "sub_body" and has_dragged and active_idx != -1 and drop_target is not None:
+                self._commit_cross_track_block_drop(drop_target, [active_idx], self._alt_held())
+                event.accept()
+                return
+
             if target_mode == "sub_body" and has_dragged and active_idx != -1 and self._alt_held():
                 self._duplicate_dragged_blocks([active_idx])
                 event.accept()
@@ -4275,6 +4391,7 @@ class VisualTimelineCanvas(QWidget):
 
             if self._is_scrubbing_playhead:
                 self._is_scrubbing_playhead = False
+                self._scrub_autoscroll_timer.stop()
                 self._scrub_snap_targets = None
                 self._snap_guide_ms = None
                 self.position_changed.emit(self.current_pos_ms)
@@ -4343,7 +4460,15 @@ class VisualTimelineCanvas(QWidget):
             return
         if self._is_scrubbing_playhead and (event.buttons() & Qt.LeftButton):
             # Mặc định kéo playhead bám 1:1 theo trỏ chuột mượt mà; giữ Shift khi kéo để hít (snap) vào các mốc cắt
-            self._handle_seek(x, snap=bool(self._live_mods(event) & Qt.ShiftModifier))
+            snap_flag = bool(self._live_mods(event) & Qt.ShiftModifier)
+            self._scrub_last_x = float(x)
+            self._scrub_last_snap = snap_flag
+            self._handle_seek(x, snap=snap_flag)
+            if self.zoom_level > 1.0 and (x < 28.0 or x > w - 28.0):
+                if not self._scrub_autoscroll_timer.isActive():
+                    self._scrub_autoscroll_timer.start()
+            elif self._scrub_autoscroll_timer.isActive():
+                self._scrub_autoscroll_timer.stop()
             event.accept()
             return
         if not (event.buttons() & Qt.LeftButton):
@@ -4461,7 +4586,8 @@ class VisualTimelineCanvas(QWidget):
         # =========================================================================
         if target_mode.startswith("sub_") and 0 <= idx < len(self._initial_sub_blocks) and (event.buttons() & Qt.LeftButton):
             delta_px = abs(x - self._drag_start_x)
-            if delta_px > 4.0:
+            delta_py = abs(y - self._press_pos.y()) if (target_mode == "sub_body" and self._press_pos is not None) else 0.0
+            if delta_px > 4.0 or delta_py > 4.0:
                 self._has_dragged = True
 
             if self._has_dragged:
@@ -4469,11 +4595,13 @@ class VisualTimelineCanvas(QWidget):
                 dur_orig = max(80, e_orig - s_orig)
                 prev_blk = self.sub_blocks[idx] if 0 <= idx < len(self.sub_blocks) else (s_orig, e_orig)
                 prev_snap = self._snap_guide_ms
+                prev_target = self._sub_drag_target_track
 
                 if target_mode == "sub_body":
                     self.setCursor(Qt.ClosedHandCursor)
                     delta_ms = target_ms - self._drag_origin_time_ms
                     if is_shift:
+                        self._sub_drag_target_track = None
                         if self._active_caption_track().locked:
                             self._warn_item_locked()
                             event.accept()
@@ -4494,12 +4622,14 @@ class VisualTimelineCanvas(QWidget):
                             for k, (bs, be) in enumerate(self._initial_sub_blocks)
                         ]
                     else:
-                        # Không Shift: Tương tác đơn lẻ, chỉ di chuyển duy nhất block đang kéo
+                        # Không Shift: Tương tác đơn lẻ, chỉ di chuyển duy nhất block đang kéo (hoặc kéo sang track phụ đề khác)
+                        hover_cap = self._resolve_caption_drop_target(y)
+                        self._sub_drag_target_track = hover_cap
                         prev_limit = self._initial_sub_blocks[idx - 1][1] if idx > 0 else 0
                         next_limit = self._initial_sub_blocks[idx + 1][0] if idx + 1 < len(self._initial_sub_blocks) else self.duration_ms
-                        if mods & Qt.AltModifier:
-                            # Alt = nhân bản: bản sao đi qua được câu bên cạnh tới chỗ trống khác (kiểm tra khi thả)
-                            prev_limit, next_limit = 0, self.duration_ms
+                        if (mods & Qt.AltModifier) or (hover_cap is not None):
+                            # Alt = nhân bản hoặc kéo sang track phụ đề khác: đi qua được câu bên cạnh tới chỗ trống khác
+                            prev_limit, next_limit = 0, max(self.duration_ms, e_orig)
                         lo_d = prev_limit - s_orig
                         hi_d = (next_limit - dur_orig) - s_orig
                         targets = self._collect_snap_targets(exclude_blocks={idx})
@@ -4511,6 +4641,8 @@ class VisualTimelineCanvas(QWidget):
                         self.sub_blocks = new_subs
                         if self.highlighted_range is not None:
                             self.highlighted_range = (new_s, new_s + dur_orig)
+                        if self._sub_drag_target_track is not prev_target:
+                            self.update()
 
                 elif target_mode in ("sub_in", "sub_start"):
                     self.setCursor(Qt.SizeHorCursor)
@@ -4629,10 +4761,43 @@ class VisualTimelineCanvas(QWidget):
                     self.block_unhovered.emit()
                 self.update()
 
+    def _on_scrub_autoscroll_tick(self):
+        """Tự động cuộn vùng nhìn timeline kiểu Premiere Pro khi đang zoom mà kéo playhead ra sát/quá mép."""
+        if not self._is_scrubbing_playhead or self.zoom_level <= 1.0 or self.duration_ms <= 0:
+            self._scrub_autoscroll_timer.stop()
+            return
+        w = float(self.width())
+        if w <= 0.0:
+            return
+        edge = 28.0
+        x = self._scrub_last_x
+        if x < edge:
+            overshoot = min(220.0, edge - x)
+            direction = -1.0
+        elif x > w - edge:
+            overshoot = min(220.0, x - (w - edge))
+            direction = 1.0
+        else:
+            self._scrub_autoscroll_timer.stop()
+            return
+
+        step_ms = direction * self.view_duration_ms * (0.008 + 0.042 * (overshoot / 220.0))
+        max_start = max(0.0, float(self.duration_ms) - self.view_duration_ms)
+        new_start = max(0.0, min(max_start, self.view_start_ms + step_ms))
+        clamped_x = max(0.0, min(w, x))
+        if abs(new_start - self.view_start_ms) >= 0.5:
+            self.view_start_ms = new_start
+            self._invalidate_path_cache()
+            self._handle_seek(clamped_x, snap=self._scrub_last_snap)
+            self.update()
+        else:
+            self._handle_seek(clamped_x, snap=self._scrub_last_snap)
+
     def _handle_seek(self, x: float, force_emit: bool = False, exact_ms: int | None = None, snap: bool = False):
         w = self.width()
         if w <= 0 or self.duration_ms <= 0:
             return
+        old_x = self._playhead_x_f(self.current_pos_ms)
         old_px = self._playhead_px(self.current_pos_ms)
         old_snap = self._snap_guide_ms
         if exact_ms is None:
@@ -4654,17 +4819,18 @@ class VisualTimelineCanvas(QWidget):
         else:
             target_ms = int(exact_ms)
         self.current_pos_ms = max(0, min(self.duration_ms, target_ms))
+        new_x = self._playhead_x_f(self.current_pos_ms)
         new_px = self._playhead_px(self.current_pos_ms)
         if self._snap_guide_ms != old_snap:
             self.update()
-        elif new_px != old_px:
+        elif new_px != old_px or abs(new_x - old_x) >= 0.2:
             left = max(0, min(old_px + new_px) - 8)
             right = min(w, max(old_px + new_px) + 9)
             if right > left:
                 self.update(left, 0, right - left, self.height())
 
         now_ms = int(time.time() * 1000)
-        if force_emit or (now_ms - self._last_seek_emit_ms >= 16):
+        if force_emit or (now_ms - self._last_seek_emit_ms >= 12):
             self._last_seek_emit_ms = now_ms
             self.position_changed.emit(self.current_pos_ms)
 
@@ -4908,6 +5074,44 @@ class VisualTimelineCanvas(QWidget):
                         gx1 = (os_ - v_start) / v_dur * float(w)
                         painter.drawRect(int(gx1), cap_y + 1, int(max(3.0, (oe - os_) / v_dur * float(w))), cap_h - 2)
 
+            # Đang kéo câu sang track phụ đề khác: vẽ bóng xem trước trên track đích
+            if self._sub_drag_target_track is not None and dragging and self.duration_ms > 0:
+                drag_indices = sorted(i for i in dragging if 0 <= i < len(self.sub_blocks))
+                if drag_indices:
+                    ranges = [self.sub_blocks[i] for i in drag_indices]
+                    blocked = bool(self._target_track_drop_blocked_reason(self._sub_drag_target_track, ranges))
+                    ttop, tbot = self._row(self._sub_drag_target_track)
+                    ty = int(ttop) + 2
+                    th = int(tbot - ttop) - 4
+                    accent_col = QColor("#ef4444") if blocked else theme.qcolor("primary")
+                    row_tint = QColor(accent_col)
+                    row_tint.setAlpha(28)
+                    painter.fillRect(0, int(ttop), w, int(tbot - ttop), row_tint)
+                    ghost_fill = QColor(accent_col)
+                    ghost_fill.setAlpha(90)
+                    ghost_pen = QPen(accent_col, 1.5, Qt.DashLine)
+                    painter.setFont(self._font_cap)
+                    fm_g = painter.fontMetrics()
+                    for g_pos, gi in enumerate(drag_indices):
+                        gs, ge = self.sub_blocks[gi]
+                        gx1 = ((gs - v_start) / v_dur) * float(w)
+                        gx2 = ((ge - v_start) / v_dur) * float(w)
+                        gw = max(4.0, gx2 - gx1)
+                        painter.fillRect(int(gx1), ty, int(gw), th, ghost_fill)
+                        painter.setPen(ghost_pen)
+                        painter.drawRect(int(gx1), ty, int(gw), th)
+                        if g_pos == 0:
+                            t_name = getattr(self._sub_drag_target_track, "name", "C?")
+                            badge = (
+                                "Không thể thả" if blocked
+                                else f"Sao chép → {t_name}" if self._alt_held()
+                                else f"Di chuyển → {t_name}"
+                            )
+                            if gw >= 40.0:
+                                elided_b = fm_g.elidedText(badge, Qt.ElideRight, int(gw - 8))
+                                painter.setPen(self._sub_text_pen)
+                                painter.drawText(QRectF(gx1 + 4, ty, gw - 8, th), Qt.AlignLeft | Qt.AlignVCenter, elided_b)
+
             # 2. Vùng Highlight: đậm trên C1, phủ nhạt qua mọi track để thấy đoạn video/âm thanh tương ứng
             if self.highlighted_range is not None and self.duration_ms > 0:
                 h_start, h_end = self.highlighted_range
@@ -4938,7 +5142,7 @@ class VisualTimelineCanvas(QWidget):
                         )
 
             # Vùng ngôn ngữ: dải màu ở đáy track C1, kèm mã ngôn ngữ nếu đủ rộng
-            if self.duration_ms > 0:
+            if self.duration_ms > 0 and self.language_regions_provider is not None:
                 cap_top, cap_bottom = self._row(self._active_caption_track())
                 d_left = float(dirty.left())
                 d_right = float(dirty.right())

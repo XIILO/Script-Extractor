@@ -1,22 +1,106 @@
 # -*- coding: utf-8 -*-
-import os, sys
+import os, sys, shutil
 if getattr(sys, 'frozen', False):
     internal_dir = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
     for sub in ('', 'av.libs', 'ctranslate2', 'onnxruntime/capi', 'numpy.libs'):
         dll_dir = os.path.join(internal_dir, sub)
         if os.path.isdir(dll_dir) and hasattr(os, 'add_dll_directory'):
             os.add_dll_directory(dll_dir)
+
+
+def _bootstrap_external_app(base_dir: str | None = None, is_frozen: bool | None = None) -> dict:
+    """
+    Nạp lớp mã nguồn ngoài `<exe_dir>/app` đè lên bytecode đóng băng trong `.exe`.
+    Nếu bản cập nhật trước crash khi khởi động (còn cờ `.booting`), tự động khôi phục từ `app_bak`.
+    """
+    frozen = getattr(sys, "frozen", False) if is_frozen is None else bool(is_frozen)
+    if not frozen:
+        return {"frozen": False, "overlay_active": False, "rolled_back": False, "pending_verify": False}
+
+    root_dir = base_dir or os.path.dirname(sys.executable)
+    app_dir = os.path.join(root_dir, "app")
+    bak_dir = os.path.join(root_dir, "app_bak")
+    pending_flag = os.path.join(app_dir, ".pending_verify")
+    booting_flag = os.path.join(app_dir, ".booting")
+
+    rolled_back = False
+    if os.path.isfile(booting_flag) and os.path.isdir(os.path.join(bak_dir, "src")):
+        failed_dir = os.path.join(root_dir, "app_failed")
+        try:
+            if os.path.exists(failed_dir):
+                shutil.rmtree(failed_dir, ignore_errors=True)
+            if os.path.exists(app_dir):
+                os.replace(app_dir, failed_dir)
+            os.replace(bak_dir, app_dir)
+            shutil.rmtree(failed_dir, ignore_errors=True)
+            for name in (".booting", ".pending_verify"):
+                fp = os.path.join(app_dir, name)
+                if os.path.isfile(fp):
+                    os.remove(fp)
+            rolled_back = True
+        except Exception:
+            pass
+
+    pending_verify = False
+    if not rolled_back and os.path.isfile(pending_flag):
+        pending_verify = True
+        try:
+            with open(booting_flag, "w", encoding="utf-8") as f:
+                f.write("booting")
+        except OSError:
+            pass
+
+    overlay_active = False
+    harness_dir = os.path.join(app_dir, "agent-harness")
+    if os.path.isdir(os.path.join(app_dir, "src")):
+        if app_dir not in sys.path:
+            sys.path.insert(0, app_dir)
+        overlay_active = True
+    if os.path.isdir(harness_dir) and harness_dir not in sys.path:
+        sys.path.insert(1 if overlay_active else 0, harness_dir)
+
+    return {
+        "frozen": True,
+        "base_dir": root_dir,
+        "overlay_active": overlay_active,
+        "rolled_back": rolled_back,
+        "pending_verify": pending_verify,
+    }
+
+
+_BOOT_OVERLAY_STATE = _bootstrap_external_app()
+
 import atexit
 import ctypes
 import traceback
 from src.core.utils import AppEnvironment
 from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtCore import QSharedMemory
+from PySide6.QtCore import QSharedMemory, QTimer
 from src.core.logger import logger
 from src.ui.theme import APP_QSS
 
 # --- 1. CHẨN ĐOÁN KHỞI ĐỘNG & GHI NHẬN SỰ CỐ NGHIÊM TRỌNG ---
 def show_fatal_startup_error(title: str, message: str):
+    if _BOOT_OVERLAY_STATE.get("frozen") and _BOOT_OVERLAY_STATE.get("pending_verify"):
+        root_dir = _BOOT_OVERLAY_STATE.get("base_dir") or os.path.dirname(sys.executable)
+        bak_dir = os.path.join(root_dir, "app_bak")
+        app_dir = os.path.join(root_dir, "app")
+        if os.path.isdir(os.path.join(bak_dir, "src")):
+            try:
+                failed_dir = os.path.join(root_dir, "app_failed")
+                if os.path.exists(failed_dir):
+                    shutil.rmtree(failed_dir, ignore_errors=True)
+                if os.path.exists(app_dir):
+                    os.replace(app_dir, failed_dir)
+                os.replace(bak_dir, app_dir)
+                shutil.rmtree(failed_dir, ignore_errors=True)
+                for name in (".booting", ".pending_verify"):
+                    fp = os.path.join(app_dir, name)
+                    if os.path.isfile(fp):
+                        os.remove(fp)
+                message += "\n\n[Auto-Rollback] Hệ thống đã tự động khôi phục về phiên bản ổn định trước đó. Vui lòng mở lại ứng dụng."
+            except Exception:
+                pass
     try:
         with open("crash_log.txt", "w", encoding="utf-8") as f:
             f.write(f"=== PRODUCTION CRASH LOG ===\n{message}\n")
@@ -219,6 +303,25 @@ def main():
         from src.ui.main_window import AppWindow
         window = AppWindow()
         window.show()
+
+        def _mark_boot_verified():
+            try:
+                from src.services.updater_service import mark_boot_verified
+                mark_boot_verified(AppEnvironment.get_base_dir())
+            except Exception:
+                pass
+
+        QTimer.singleShot(4000, _mark_boot_verified)
+        if _BOOT_OVERLAY_STATE.get("rolled_back"):
+            from src.core.event_bus import event_bus
+            QTimer.singleShot(
+                800,
+                lambda: event_bus.notify.emit(
+                    "warning",
+                    "Bản cập nhật trước gặp lỗi khi khởi động nên đã tự động khôi phục về phiên bản ổn định.",
+                    8000,
+                ),
+            )
         sys.exit(app.exec())
     except Exception:
         show_fatal_startup_error("Lỗi Khởi Động Giao Diện", f"Không thể dựng cửa sổ ứng dụng:\n\n{traceback.format_exc()}")

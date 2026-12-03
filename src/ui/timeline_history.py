@@ -42,11 +42,16 @@ class TimelineHistory:
         return snap
 
     def _capture(self) -> tuple:
+        cap_tracks_snap = {
+            t.name: [b.to_dict() for b in (getattr(t, "subtitle_blocks", None) or [])]
+            for t in self.studio.timeline_sequence.caption_tracks()
+        }
         return (
             sequence_to_dict(self.studio.timeline_sequence),
             self._capture_blocks(),
             list(getattr(self.vm, "active_audio_files", []) or []),
             bool(getattr(self.vm, "is_dirty", False)),
+            cap_tracks_snap,
         )
 
     def sync_base(self):
@@ -69,14 +74,14 @@ class TimelineHistory:
     def commit(self):
         now = self._capture()
         if self._base is not None:
-            base_seq, base_blocks, base_sources, _ = self._base
-            now_seq, now_blocks, now_sources, _ = now
+            base_seq, base_blocks, base_sources, _, base_caps = self._base
+            now_seq, now_blocks, now_sources, _, now_caps = now
             same_blocks = (base_blocks is now_blocks) or (base_blocks == now_blocks)
-            if not same_blocks or base_seq != now_seq or base_sources != now_sources:
+            if not same_blocks or base_seq != now_seq or base_sources != now_sources or base_caps != now_caps:
                 self._undo.append((self._base, now))
                 self._redo.clear()
                 if self.on_committed is not None:
-                    self.on_committed(not same_blocks)
+                    self.on_committed(not same_blocks or base_caps != now_caps)
         self._base = now
 
     @property
@@ -107,9 +112,14 @@ class TimelineHistory:
 
     def _restore(self, target: tuple, expected: tuple):
         """Đưa timeline về target. expected: trạng thái mà bước này để lại (để biết kịch bản có bị sửa tiếp không)."""
-        seq_target, blocks_target, sources_target, dirty_target = target
-        seq_expected, blocks_expected, _, _ = expected
+        seq_target, blocks_target, sources_target, dirty_target = target[:4]
+        cap_tracks_target = target[4] if len(target) > 4 else None
+        seq_expected, blocks_expected = expected[:2]
         self.studio.restore_sequence_state(sequence_from_dict(seq_target))
+        if isinstance(cap_tracks_target, dict):
+            for t in self.studio.timeline_sequence.caption_tracks():
+                if t.name in cap_tracks_target:
+                    t.subtitle_blocks = [SubtitleBlock.from_dict(d) for d in cap_tracks_target[t.name]]
         self.vm.active_audio_files = list(sources_target)
         cur_blocks = self._capture_blocks()
         if (cur_blocks is blocks_expected) or (cur_blocks == blocks_expected):

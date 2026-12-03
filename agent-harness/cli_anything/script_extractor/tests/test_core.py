@@ -514,7 +514,7 @@ def test_pack_windows_groups_short_speech_and_splits_long():
 def _isolated_probe_cache(tmp_path, monkeypatch):
     """Cache dò ngôn ngữ của test ghi vào thư mục tạm, không làm bẩn cache/ của app."""
     from src.services import language_probe_cache
-    monkeypatch.setattr(language_probe_cache, "_store_dir", lambda: str(tmp_path / "probe_cache"))
+    monkeypatch.setattr(language_probe_cache, "cache_dir", lambda _name: str(tmp_path / "probe_cache"))
 
 
 class _FakeEngine:
@@ -853,3 +853,73 @@ def test_remove_fillers_is_shared_and_non_mutating():
     assert [x.text for x in out] == ["okay"] and removed == 2 and dropped == [1]
     assert b.text == "Um, okay" and len(b.words) == 2        # khối gốc giữ nguyên cho Undo
     assert out[0].words is None                              # 2 chữ -> 1 chữ: bỏ mốc lệch
+
+
+def test_snap_modes_out_in_center():
+    def _make_sess():
+        s = Session()
+        s.subtitle_blocks = [
+            SubtitleBlock.from_seconds(0.0, 1.0, "Câu một"),
+            SubtitleBlock.from_seconds(1.4, 2.4, "Câu hai"),
+        ]
+        return s
+
+    s_out = _make_sess()
+    r_out = sub_core.snap_blocks(s_out, gap_ms=800, mode="out")
+    assert r_out["snapped_count"] == 1 and r_out["mode"] == "out"
+    assert s_out.subtitle_blocks[0].end_ms == 1400 and s_out.subtitle_blocks[1].start_ms == 1400
+
+    s_in = _make_sess()
+    r_in = sub_core.snap_blocks(s_in, gap_ms=800, mode="in")
+    assert r_in["snapped_count"] == 1 and r_in["mode"] == "in"
+    assert s_in.subtitle_blocks[0].end_ms == 1000 and s_in.subtitle_blocks[1].start_ms == 1000
+
+    s_mid = _make_sess()
+    r_mid = sub_core.snap_blocks(s_mid, gap_ms=800, mode="center")
+    assert r_mid["snapped_count"] == 1 and r_mid["mode"] == "center"
+    assert s_mid.subtitle_blocks[0].end_ms == 1200 and s_mid.subtitle_blocks[1].start_ms == 1200
+
+
+def test_export_txt_with_metadata_and_without(tmp_path):
+    wav = _make_wav(str(tmp_path / "demo.wav"), duration_sec=2.0)
+    sess = Session()
+    proj_core.new_project(sess, name="Demo")
+    tl_core.clip_add(sess, wav, at_ms=0)
+    sess.subtitle_blocks = [
+        SubtitleBlock.from_seconds(0.0, 1.0, "Xin chào"),
+        SubtitleBlock.from_seconds(1.0, 2.0, "Thế giới"),
+    ]
+    clean_txt = str(tmp_path / "clean.txt")
+    sub_core.export_subtitles(sess, clean_txt, fmt="txt", include_metadata=False)
+    clean_body = open(clean_txt, encoding="utf-8").read()
+    assert "Path:" not in clean_body and "Xin chào" in clean_body
+
+    meta_txt = str(tmp_path / "meta.txt")
+    sub_core.export_subtitles(sess, meta_txt, fmt="txt", include_metadata=True)
+    meta_body = open(meta_txt, encoding="utf-8").read()
+    assert "Audio demo.wav" in meta_body and "Path:" in meta_body and "Createdate:" in meta_body
+    assert "Size:" in meta_body and "Length:" in meta_body and "Xin chào" in meta_body
+
+    # Không có media nguồn: vẫn xuất nội dung sạch, không lỗi
+    sess_no_media = Session()
+    sess_no_media.subtitle_blocks = [SubtitleBlock.from_seconds(0.0, 1.0, "Chỉ chữ")]
+    fallback_txt = str(tmp_path / "fallback.txt")
+    sub_core.export_subtitles(sess_no_media, fallback_txt, fmt="txt", include_metadata=True)
+    fb_body = open(fallback_txt, encoding="utf-8").read()
+    assert "Path:" not in fb_body and "Chỉ chữ" in fb_body
+
+
+def test_transcribe_offsets_and_cli_flags():
+    from click.testing import CliRunner
+    from cli_anything.script_extractor.script_extractor_cli import cli
+    from src.core.types import ProcessingOptions
+
+    assert ProcessingOptions().timestamp_offset_end == 0.35
+    runner = CliRunner()
+    res = runner.invoke(cli, ["transcribe", "run", "--help"])
+    assert res.exit_code == 0
+    assert "--offset-start-ms" in res.output and "--offset-end-ms" in res.output
+    res_snap = runner.invoke(cli, ["subtitle", "snap", "--help"])
+    assert res_snap.exit_code == 0 and "--mode" in res_snap.output
+    res_exp = runner.invoke(cli, ["subtitle", "export", "--help"])
+    assert res_exp.exit_code == 0 and "--metadata" in res_exp.output

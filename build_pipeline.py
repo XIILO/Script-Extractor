@@ -188,6 +188,35 @@ def phase_sync_assets():
         shutil.copy2(skill_src, skill_dst)
         log_success("Đã đồng bộ sạch: 'SKILL.md' -> 'skills/cli-anything-script-extractor/SKILL.md'")
 
+    # Đồng bộ lớp mã nguồn ngoài `app/` để bản Portable hỗ trợ Hot-Update ngay từ đầu
+    app_overlay_dir = os.path.join(DIST_DIR, "app")
+    if os.path.exists(app_overlay_dir):
+        shutil.rmtree(app_overlay_dir, ignore_errors=True)
+
+    def copy_python_tree(src_root: str, dst_root: str, skip_tests: bool = False):
+        for root, dirs, files in os.walk(src_root):
+            dirs[:] = [
+                d for d in dirs
+                if d not in ("__pycache__", ".git", ".pytest_cache") and not (skip_tests and d == "tests")
+            ]
+            rel = os.path.relpath(root, src_root)
+            target_dir = os.path.join(dst_root, rel) if rel != "." else dst_root
+            os.makedirs(target_dir, exist_ok=True)
+            for fname in files:
+                if fname.lower().endswith((".pyc", ".pyo", ".log")):
+                    continue
+                shutil.copy2(os.path.join(root, fname), os.path.join(target_dir, fname))
+
+    src_dir = os.path.join(BASE_DIR, "src")
+    if os.path.isdir(src_dir):
+        copy_python_tree(src_dir, os.path.join(app_overlay_dir, "src"), skip_tests=False)
+        log_success("Đã đồng bộ Hot-Update overlay: 'src' -> 'app/src'")
+
+    cli_dir = os.path.join(BASE_DIR, "agent-harness", "cli_anything")
+    if os.path.isdir(cli_dir):
+        copy_python_tree(cli_dir, os.path.join(app_overlay_dir, "agent-harness", "cli_anything"), skip_tests=True)
+        log_success("Đã đồng bộ Hot-Update overlay: 'cli_anything' -> 'app/agent-harness/cli_anything'")
+
 
 def phase_optimize_size():
     log_step(4, "Tối ưu hóa dung lượng thông minh (Surgical Lean Pruning)")

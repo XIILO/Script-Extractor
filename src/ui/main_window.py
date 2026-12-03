@@ -86,6 +86,7 @@ class AppWindow(QMainWindow):
         self.show_dashboard()
 
         QApplication.instance().installEventFilter(self)
+        QTimer.singleShot(3000, lambda: media_io.cleanup_stale_temp_wavs())
 
     def _create_api_server(self):
         """Local API cho extension Premiere; bật/tắt và cổng lấy từ System Settings (đổi xong cần khởi động lại app)."""
@@ -189,6 +190,7 @@ class AppWindow(QMainWindow):
         self.media_studio.files_dropped_to_pool.connect(self._on_external_files_to_pool)
         self.media_studio.caption_dropped.connect(self._on_caption_dropped_to_timeline)
         self.media_studio.caption_track_focused.connect(self._on_caption_track_focused)
+        self.media_studio.blocks_moved_to_track.connect(self._on_blocks_moved_to_track)
         self._last_focused_caption_track = self.media_studio.timeline_sequence.caption_main
 
         # Trang 0 - Media Pool. Cấu hình AI đã chuyển vào hộp thoại Cài đặt
@@ -260,7 +262,8 @@ class AppWindow(QMainWindow):
         for sig in (self.media_studio.clips_moved, self.media_studio.clips_added, self.media_studio.clip_speed_changed,
                     self.media_studio.selection_deleted, canvas_h.markers_changed, canvas_h.clips_trimmed,
                     self.media_studio.link_requested, canvas_h.track_state_changed, canvas_h.tracks_changed,
-                    canvas_h.subtitles_batch_changed):
+                    canvas_h.subtitles_batch_changed, self.media_studio.blocks_moved_to_track,
+                    self.media_studio.blocks_pasted, self.media_studio.blocks_duplicated):
             sig.connect(lambda *_: QTimer.singleShot(0, self.timeline_history.commit))
 
         # Điều phối lịch sử Undo/Redo toàn cục theo đúng thứ tự thời gian giữa các vùng
@@ -312,6 +315,7 @@ class AppWindow(QMainWindow):
         self.config_overlay = ConfigDrawerOverlay(self.workspace_widget)
 
         self._show_page(None)
+        QTimer.singleShot(3500, self._check_updates_on_startup)
 
     def _setup_modular_menu_bar(self):
         self.menu_manager = StudioMenuManager(self)
@@ -954,9 +958,14 @@ class AppWindow(QMainWindow):
 
     def _on_timeline_history_restored(self):
         """Đồng bộ lại nguồn kịch bản, danh sách clip timeline và UI sau khi Undo/Redo timeline."""
+        self._last_focused_caption_track = self.media_studio.timeline_sequence.active_caption_track
+        canvas = self.media_studio.audio_station.timeline_canvas
+        if hasattr(canvas, "_other_cap_cache"):
+            canvas._other_cap_cache.clear()
         self.script_editor_panel.active_audio_files = list(self.script_editor_panel.vm.active_audio_files)
         self._current_selected_paths = self.media_studio.timeline_media_paths()
         self.script_editor_panel._update_timeline_blocks()
+        canvas.update()
         self._sync_primary_action_state()
 
     def _reset_timeline_history(self):
@@ -1207,10 +1216,10 @@ class AppWindow(QMainWindow):
         """
         from src.core.system_settings import SystemSettingsManager
         cfg_mode = getattr(SystemSettingsManager().settings, "srt_drop_placement", "ask")
-        if cfg_mode in ("from_start", "from_playhead"):
+        if cfg_mode in ("from_start", "from_playhead", "in_out"):
             return cfg_mode
         override_mode = getattr(self, "_test_srt_drop_placement", None)
-        if override_mode in ("from_start", "from_playhead"):
+        if override_mode in ("from_start", "from_playhead", "in_out"):
             return override_mode
         if QApplication.platformName() == "offscreen":
             return "from_start"
@@ -1222,6 +1231,13 @@ class AppWindow(QMainWindow):
         pos_ms = max(0, int(round(getattr(canvas, "current_pos_ms", 0) or 0)))
         pos_sec = pos_ms / 1000.0
         pos_lbl = f"{int(pos_sec // 60):02d}:{pos_sec % 60:05.2f}"
+        has_io = canvas.has_in_out()
+        io_in = int(canvas.mark_in) if has_io else 0
+        io_out = int(canvas.mark_out) if has_io else 0
+        io_lbl = (
+            f"{int(io_in // 60000):02d}:{(io_in % 60000) / 1000:04.1f} – "
+            f"{int(io_out // 60000):02d}:{(io_out % 60000) / 1000:04.1f}"
+        ) if has_io else "chưa đặt I/O"
 
         names = ", ".join(os.path.basename(p) for p in caption_paths[:2])
         if len(caption_paths) > 2:
@@ -1235,7 +1251,7 @@ class AppWindow(QMainWindow):
         dlg = QDialog(self)
         dlg.setWindowTitle("Đưa phụ đề (SRT) vào Timeline")
         dlg.setModal(True)
-        dlg.setFixedWidth(440)
+        dlg.setMinimumWidth(520)
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(20, 18, 20, 16)
         lay.setSpacing(12)
@@ -1276,6 +1292,16 @@ class AppWindow(QMainWindow):
         btn_playhead.setFixedHeight(32)
         btn_playhead.clicked.connect(lambda: (chosen.__setitem__("placement", "from_playhead"), dlg.accept()))
 
+        btn_in_out = QPushButton(f"Trong vùng In/Out ({io_lbl})", dlg)
+        btn_in_out.setCursor(Qt.PointingHandCursor)
+        btn_in_out.setFixedHeight(32)
+        btn_in_out.setEnabled(has_io)
+        btn_in_out.setToolTip(
+            "Đặt phụ đề gói gọn trong khoảng In/Out đang đánh dấu (thay thế câu cũ trong vùng nếu thả vào track có sẵn)"
+            if has_io else "Đặt điểm In (I) và Out (O) trên timeline để dùng tuỳ chọn này"
+        )
+        btn_in_out.clicked.connect(lambda: (chosen.__setitem__("placement", "in_out"), dlg.accept()))
+
         btn_start = QPushButton("Từ đầu (00:00)", dlg)
         btn_start.setObjectName("primaryButton")
         btn_start.setCursor(Qt.PointingHandCursor)
@@ -1285,6 +1311,7 @@ class AppWindow(QMainWindow):
 
         btn_row.addWidget(btn_cancel)
         btn_row.addStretch(1)
+        btn_row.addWidget(btn_in_out)
         btn_row.addWidget(btn_playhead)
         btn_row.addWidget(btn_start)
         lay.addLayout(btn_row)
@@ -1308,7 +1335,7 @@ class AppWindow(QMainWindow):
                 return
 
         chosen_placement = placement
-        if chosen_placement not in ("from_start", "from_playhead"):
+        if chosen_placement not in ("from_start", "from_playhead", "in_out"):
             chosen_placement = self._ask_srt_drop_placement(
                 caption_paths,
                 is_new_track=(not is_explicit_cap_track),
@@ -1392,8 +1419,15 @@ class AppWindow(QMainWindow):
             # Không chỉ định track phụ đề cụ thể -> tự tạo track phụ đề mới như Premiere Pro
             track = canvas.add_track("caption")
 
-        eff_placement = placement if placement in ("from_start", "from_playhead") else "from_start"
+        eff_placement = placement if placement in ("from_start", "from_playhead", "in_out") else "from_start"
         playhead_ms = max(0, int(round(getattr(canvas, "current_pos_ms", 0) or 0)))
+        if eff_placement == "in_out" and not canvas.has_in_out():
+            event_bus.notify.emit("warning", "Chưa đặt vùng In/Out — chuyển sang nạp từ đầu (00:00).", 2200)
+            eff_placement = "from_start"
+
+        io_in = int(canvas.mark_in) if (eff_placement == "in_out" and canvas.has_in_out()) else 0
+        io_out = int(canvas.mark_out) if (eff_placement == "in_out" and canvas.has_in_out()) else 0
+
         if eff_placement == "from_playhead" and playhead_ms > 0:
             shifted = []
             for b in blocks:
@@ -1413,6 +1447,47 @@ class AppWindow(QMainWindow):
                     disabled=bool(getattr(b, "disabled", False)),
                 ))
             blocks = shifted
+        elif eff_placement == "in_out":
+            non_meta = [b for b in blocks if not getattr(b, "is_metadata", False) and not getattr(b, "is_header_metadata", False)]
+            already_inside = bool(non_meta) and all(int(b.start_ms) >= io_in and int(b.end_ms) <= io_out for b in non_meta)
+            shift_ms = 0 if already_inside else io_in
+            clipped = []
+            for b in blocks:
+                if getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False):
+                    continue
+                ns = max(io_in, int(b.start_ms) + shift_ms)
+                ne = min(io_out, int(b.end_ms) + shift_ms)
+                if ne - ns < 40:
+                    continue
+                shifted_w = shift_words(b.words, shift_ms / 1000.0, 1.0) if (shift_ms and getattr(b, "words", None)) else getattr(b, "words", None)
+                clipped.append(SubtitleBlock(
+                    start=SubtitleBlock.ms_to_srt_time(ns),
+                    end=SubtitleBlock.ms_to_srt_time(ne),
+                    text=b.text,
+                    is_metadata=False,
+                    words=shifted_w,
+                    source=getattr(b, "source", ""),
+                    locked=bool(getattr(b, "locked", False)),
+                    disabled=bool(getattr(b, "disabled", False)),
+                ))
+            if not clipped:
+                event_bus.notify.emit("warning", f"Không có khối phụ đề nào nằm vừa trong vùng In/Out ({io_in / 1000.0:.1f}s – {io_out / 1000.0:.1f}s).", 2500)
+                return
+            if not force_new_track and target_track is not None and getattr(target_track, "subtitle_blocks", None):
+                kept_existing = [
+                    eb for eb in target_track.subtitle_blocks
+                    if getattr(eb, "is_metadata", False) or getattr(eb, "is_header_metadata", False)
+                    or int(eb.end_ms) <= io_in or int(eb.start_ms) >= io_out
+                ]
+                merged = kept_existing + clipped
+                meta_head = [eb for eb in merged if getattr(eb, "is_metadata", False) or getattr(eb, "is_header_metadata", False)]
+                non_meta_merged = sorted(
+                    [eb for eb in merged if not (getattr(eb, "is_metadata", False) or getattr(eb, "is_header_metadata", False))],
+                    key=lambda eb: (int(eb.start_ms), int(eb.end_ms)),
+                )
+                blocks = meta_head + non_meta_merged
+            else:
+                blocks = clipped
 
         track.caption_source = srt_path
         track.subtitle_blocks = list(blocks)
@@ -1426,7 +1501,12 @@ class AppWindow(QMainWindow):
         canvas.refresh_layout()
         canvas.track_state_changed.emit()
         canvas.update()
-        place_tag = f"từ Playhead ({playhead_ms / 1000.0:.1f}s)" if (eff_placement == "from_playhead" and playhead_ms > 0) else "từ đầu (00:00)"
+        if eff_placement == "in_out":
+            place_tag = f"trong vùng In/Out ({io_in / 1000.0:.1f}s – {io_out / 1000.0:.1f}s)"
+        elif eff_placement == "from_playhead" and playhead_ms > 0:
+            place_tag = f"từ Playhead ({playhead_ms / 1000.0:.1f}s)"
+        else:
+            place_tag = "từ đầu (00:00)"
         event_bus.notify.emit(
             "success",
             f"Đã nạp '{os.path.basename(srt_path)}' vào track {track.name} ({len(blocks)} câu, {place_tag}).",
@@ -1454,6 +1534,94 @@ class AppWindow(QMainWindow):
             self.script_editor_panel.load_blocks_direct(blocks, title, save_path=None)
             self._set_editor_sources(self.media_studio.timeline_sequence.dialogue_paths())
         self.media_studio.set_subtitle_blocks(vm.blocks)
+
+    def _on_blocks_moved_to_track(self, target_track, items: list, copy_mode: bool):
+        """Di chuyển hoặc Alt+sao chép các khối phụ đề sang một track phụ đề khác (C1/C2...)."""
+        import copy
+        from src.core.types import SubtitleBlock
+
+        seq = self.media_studio.timeline_sequence
+        canvas = self.media_studio.audio_station.timeline_canvas
+        src_track = canvas._active_caption_track()
+        vm = self.script_editor_panel.vm
+        if target_track is None or target_track not in seq.tracks or target_track is src_track:
+            return
+        if not items:
+            return
+
+        non_meta_indices = [
+            i for i, b in enumerate(vm.blocks)
+            if not getattr(b, "is_metadata", False) and not getattr(b, "is_header_metadata", False)
+        ]
+
+        added_blocks: list[SubtitleBlock] = []
+        moved_vm_indices: list[int] = []
+        for tl_idx, new_s, new_e in items:
+            if not (0 <= tl_idx < len(non_meta_indices)):
+                continue
+            vm_idx = non_meta_indices[tl_idx]
+            src_blk = vm.blocks[vm_idx]
+            old_dur = int(src_blk.end_ms) - int(src_blk.start_ms)
+            new_dur = int(new_e) - int(new_s)
+            shifted_words = []
+            if getattr(src_blk, "words", None) and old_dur == new_dur:
+                shift_sec = (int(new_s) - int(src_blk.start_ms)) / 1000.0
+                for w in src_blk.words:
+                    w_copy = copy.deepcopy(w)
+                    if isinstance(w_copy, dict):
+                        if "start" in w_copy:
+                            w_copy["start"] = float(w_copy["start"]) + shift_sec
+                        if "end" in w_copy:
+                            w_copy["end"] = float(w_copy["end"]) + shift_sec
+                    else:
+                        if hasattr(w_copy, "start"):
+                            w_copy.start = float(w_copy.start) + shift_sec
+                        if hasattr(w_copy, "end"):
+                            w_copy.end = float(w_copy.end) + shift_sec
+                    shifted_words.append(w_copy)
+            cloned = SubtitleBlock.from_seconds(
+                int(new_s) / 1000.0,
+                int(new_e) / 1000.0,
+                src_blk.text,
+                words=shifted_words or None,
+                source=getattr(src_blk, "source", "") or "",
+            )
+            cloned.disabled = bool(getattr(src_blk, "disabled", False))
+            cloned.locked = False
+            added_blocks.append(cloned)
+            moved_vm_indices.append(vm_idx)
+
+        if not added_blocks:
+            return
+
+        target_existing = list(getattr(target_track, "subtitle_blocks", None) or [])
+        meta_head = [b for b in target_existing if getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False)]
+        non_meta_target = [b for b in target_existing if not (getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False))]
+        non_meta_target.extend(added_blocks)
+        non_meta_target.sort(key=lambda b: (int(b.start_ms), int(b.end_ms)))
+        merged_target = meta_head + non_meta_target
+        target_track.subtitle_blocks = merged_target
+
+        if not copy_mode:
+            rm_set = set(moved_vm_indices)
+            remaining = [b for i, b in enumerate(vm.blocks) if i not in rm_set]
+            vm._apply_blocks(remaining)
+            src_track.subtitle_blocks = list(vm.blocks)
+
+        if hasattr(canvas, "_other_cap_cache"):
+            canvas._other_cap_cache.clear()
+        canvas.focus_caption_track(target_track)
+
+        # Chọn lại đúng các khối vừa chuyển/sao chép trên track đích
+        added_ids = {id(b) for b in added_blocks}
+        new_tl_indices = {
+            idx for idx, blk in enumerate(non_meta_target) if id(blk) in added_ids
+        }
+        canvas._set_selection([], new_tl_indices)
+        canvas.update()
+
+        verb = "sao chép" if copy_mode else "di chuyển"
+        event_bus.notify.emit("success", f"Đã {verb} {len(added_blocks)} khối phụ đề sang {target_track.name}.", 2200)
 
     def _preview_all_available_files(self):
         """
@@ -1543,6 +1711,8 @@ class AppWindow(QMainWindow):
             panel._action_merge_blocks(target_indices)
         elif action == "snap":
             panel._action_snap_captions(target_indices, scope_info)
+        elif action.startswith("snap:"):
+            panel._action_snap_captions(target_indices, scope_info, mode_override=action.split(":", 1)[1])
         elif action == "rechunk":
             canvas = self.media_studio.audio_station.timeline_canvas
             scopes = canvas.build_caption_scopes(canvas.selected_audio_main_clips())
@@ -2107,6 +2277,7 @@ class AppWindow(QMainWindow):
             self.show_workspace()
             self._focus_script_editor()
             self._sync_splitter_sizes()
+            self._auto_rechunk_after_generate()
             self.queue_panel._update_control_states()
             self._sync_primary_action_state()
             return
@@ -2133,16 +2304,22 @@ class AppWindow(QMainWindow):
         self.queue_panel._update_control_states()
         self._sync_primary_action_state()
 
-    def _auto_rechunk_after_generate(self) -> None:
-        """Tự động chạy preset 'Nhịp thở' sau khi trích xuất xong (bật/tắt trong Cài đặt, mặc định bật)."""
+    def _auto_rechunk_after_generate(
+        self,
+        target_indices: set[int] | None = None,
+        scope_label: str = "toàn bộ",
+    ) -> None:
+        """Tự động chạy preset 'Nhịp thở' (+ Snap) sau khi trích xuất xong (bật/tắt trong Cài đặt, mặc định bật)."""
         from src.core.system_settings import SystemSettingsManager
         if not getattr(SystemSettingsManager().settings, "auto_rechunk_after_generate", True):
             return
         panel = getattr(self, "script_editor_panel", None)
         if panel is None or not panel.vm.blocks or panel.vm.is_rechunking:
             return
-        logger.info("[AutoRechunk] Tự động tái cấu trúc khối sau khi tạo phụ đề (preset Nhịp thở)")
-        panel._apply_rechunk_quick("smart", None, "toàn bộ")
+        if target_indices is not None and not target_indices:
+            return
+        logger.info(f"[AutoRechunk] Tự động tái cấu trúc khối sau khi tạo phụ đề (preset Nhịp thở, {scope_label})")
+        panel._apply_rechunk_quick("smart", target_indices, scope_label)
 
     def _place_extracted_captions(self, run_paths: list[str]):
         """
@@ -2257,7 +2434,27 @@ class AppWindow(QMainWindow):
         if not jobs:
             event_bus.notify.emit("warning", "Vùng In/Out không chạm clip nào trên A1 (track lời thoại).", 3000)
             return
-        self._run_region_jobs(jobs, options, f"Đang cắt vùng In/Out ({len(jobs)} clip)...")
+        total_dur_ms = sum(max(0, int(j["e"]) - int(j["s"])) for j in jobs)
+        dur_txt = (
+            f"{int(total_dur_ms // 60_000)}m{int((total_dur_ms % 60_000) // 1000):02d}s"
+            if total_dur_ms >= 60_000 else f"{total_dur_ms / 1000:.1f}s"
+        )
+        logger.info(f"[GenerateInOut] in_ms={in_ms}, out_ms={out_ms}, total_dur={total_dur_ms / 1000:.1f}s ({len(jobs)} clip)")
+        from src.engines.base_engine import BaseCTranslate2Engine
+        is_gpu = (options.device or "auto").strip().lower() != "cpu" and BaseCTranslate2Engine.is_cuda_available()
+        warn_limit_ms = (30 * 60 * 1000) if is_gpu else (5 * 60 * 1000)
+        if total_dur_ms > warn_limit_ms:
+            hw_note = "đang chạy GPU" if is_gpu else "đang chạy CPU nên có thể mất nhiều phút"
+            reply = QMessageBox.question(
+                self,
+                "Xác nhận tạo phụ đề đoạn dài",
+                f"Đoạn sắp nhận dạng dài {dur_txt} ({hw_note}).\n\nBạn có muốn tiếp tục không?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if reply != QMessageBox.Yes:
+                return
+        self._run_region_jobs(jobs, options, f"Đang cắt vùng nhận dạng ({dur_txt}, {len(jobs)} clip)...")
 
     def _generate_marker_region(self, in_ms: int, out_ms: int, note: str):
         """Tạo phụ đề vùng Marker và truyền ghi chú làm từ khóa gợi ý (initial_prompt) cho Whisper."""
@@ -2697,6 +2894,18 @@ class AppWindow(QMainWindow):
         self.show_workspace()
         self._focus_script_editor()
         self._sync_splitter_sizes()
+        vm_blocks = self.script_editor_panel.vm.blocks
+        inserted_indices = {
+            i for i, b in enumerate(vm_blocks)
+            if not getattr(b, "is_metadata", False)
+            and not getattr(b, "is_header_metadata", False)
+            and any(int(b.end_ms) > g1 and int(b.start_ms) < g2 for g1, g2 in ranges)
+        }
+        if inserted_indices:
+            self._auto_rechunk_after_generate(
+                target_indices=inserted_indices,
+                scope_label="vùng vừa tạo",
+            )
 
     def _handle_regenerate_request(self, start_ms: int, end_ms: int):
         if self.task_manager.is_running:
@@ -3113,6 +3322,133 @@ class AppWindow(QMainWindow):
             return
         if self._get_effective_tab_index() == 1 and hasattr(self, "script_editor_panel"):
             self.script_editor_panel._action_cut_at_playhead()
+
+    def _check_updates_on_startup(self):
+        """Kiểm tra bản cập nhật mới từ GitHub Releases ở luồng nền khi mở app (lỗi mạng bỏ qua im lặng)."""
+        try:
+            from src.core.system_settings import SystemSettingsManager
+            cfg = SystemSettingsManager().settings
+            if not getattr(cfg, "auto_check_updates", True):
+                return
+            manifest_url = (getattr(cfg, "update_manifest_url", "") or "").strip()
+            if not manifest_url:
+                return
+        except Exception:
+            return
+
+        from PySide6.QtCore import QThread, Signal
+        from src.services.updater_service import check_for_update
+
+        class _StartupUpdateCheckThread(QThread):
+            found_update = Signal(object)
+
+            def __init__(self, url: str, parent=None):
+                super().__init__(parent)
+                self._url = url
+
+            def run(self):
+                try:
+                    info = check_for_update(self._url, timeout=8.0)
+                    if info.is_newer and not info.requires_full_reinstall:
+                        self.found_update.emit(info)
+                except Exception:
+                    pass
+
+        self._startup_update_thread = _StartupUpdateCheckThread(manifest_url, self)
+        self._startup_update_thread.found_update.connect(self._on_startup_update_found)
+        self._startup_update_thread.start()
+
+    def _on_startup_update_found(self, info):
+        from PySide6.QtWidgets import QProgressDialog
+        from PySide6.QtCore import QThread, Signal
+        from src.core.version import APP_VERSION
+        from src.services.updater_service import (
+            is_portable_frozen,
+            launch_swap_and_restart,
+            stage_patch_from_url,
+        )
+
+        size_mb = (
+            f"{info.patch_size_bytes / (1024 * 1024):.2f} MB"
+            if info.patch_size_bytes > 0
+            else "nhẹ (~1 MB)"
+        )
+        notes = info.changelog or "(Không có ghi chú phát hành)"
+        reply = QMessageBox.question(
+            self,
+            f"Có bản cập nhật mới v{info.version}",
+            f"Phiên bản hiện tại: v{APP_VERSION}\n"
+            f"Phiên bản mới: v{info.version} ({size_mb})\n\n"
+            f"Nội dung thay đổi:\n{notes}\n\n"
+            "Bạn có muốn tải về và cập nhật ngay không?",
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        base_dir = self.paths.base_dir
+        self._startup_dl_progress = QProgressDialog("Đang tải gói cập nhật...", "Hủy", 0, 100, self)
+        self._startup_dl_progress.setWindowTitle("Cập nhật phần mềm")
+        self._startup_dl_progress.setWindowModality(Qt.WindowModal)
+        self._startup_dl_progress.setMinimumDuration(0)
+        self._startup_dl_progress.setValue(0)
+
+        class _StartupUpdateDownloadThread(QThread):
+            progress_changed = Signal(int, int)
+            finished_ok = Signal(str)
+            finished_err = Signal(str)
+
+            def run(self):
+                try:
+                    _, staged_ver = stage_patch_from_url(
+                        info,
+                        base_dir,
+                        progress_cb=lambda d, t: self.progress_changed.emit(int(d), int(t)),
+                    )
+                    self.finished_ok.emit(staged_ver)
+                except Exception as ex:
+                    self.finished_err.emit(str(ex))
+
+        def _on_prog(done: int, total: int):
+            dlg = getattr(self, "_startup_dl_progress", None)
+            if dlg is None:
+                return
+            if total > 0:
+                dlg.setValue(max(0, min(100, int(done * 100 / total))))
+            else:
+                dlg.setRange(0, 0)
+
+        def _on_err(err: str):
+            dlg = getattr(self, "_startup_dl_progress", None)
+            if dlg is not None:
+                dlg.close()
+                self._startup_dl_progress = None
+            QMessageBox.warning(self, "Tải cập nhật thất bại", f"Chi tiết lỗi:\n{err}")
+
+        def _on_ok(staged_ver: str):
+            dlg = getattr(self, "_startup_dl_progress", None)
+            if dlg is not None:
+                dlg.setValue(100)
+                dlg.close()
+                self._startup_dl_progress = None
+            if not is_portable_frozen():
+                QMessageBox.information(
+                    self,
+                    "Đã kiểm chứng gói cập nhật",
+                    f"Gói cập nhật v{staged_ver} hợp lệ và đã giải nén vào '_update_staging/app_new'.\n"
+                    "(Chế độ Source không tự ghi đè mã nguồn dev).",
+                )
+                return
+            try:
+                launch_swap_and_restart(base_dir)
+                QApplication.quit()
+            except Exception as ex:
+                QMessageBox.critical(self, "Lỗi cập nhật", f"Không thể khởi chạy trình hoán đổi:\n{ex}")
+
+        self._startup_dl_thread = _StartupUpdateDownloadThread(self)
+        self._startup_dl_thread.progress_changed.connect(_on_prog)
+        self._startup_dl_thread.finished_ok.connect(_on_ok)
+        self._startup_dl_thread.finished_err.connect(_on_err)
+        self._startup_dl_thread.start()
 
     def closeEvent(self, event):
         if self.task_manager.is_running:

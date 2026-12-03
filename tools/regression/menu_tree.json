@@ -19,16 +19,58 @@
    true,
    [
     [
-     "2 câu đang chọn (Đề xuất)",
-     true
+     "Snap Out (Kéo đuôi)",
+     true,
+     [
+      [
+       "2 câu đang chọn (Đề xuất)",
+       true
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ],
+      [
+       "Toàn bộ (3 câu)",
+       true
+      ]
+     ]
     ],
     [
-     "In/Out (cần ≥ 2 câu)",
-     false
+     "Snap In (Kéo đầu)",
+     true,
+     [
+      [
+       "2 câu đang chọn (Đề xuất)",
+       true
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ],
+      [
+       "Toàn bộ (3 câu)",
+       true
+      ]
+     ]
     ],
     [
-     "Toàn bộ (3 câu)",
-     true
+     "Snap Center (Gặp giữa)",
+     true,
+     [
+      [
+       "2 câu đang chọn (Đề xuất)",
+       true
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ],
+      [
+       "Toàn bộ (3 câu)",
+       true
+      ]
+     ]
     ]
    ]
   ],
@@ -119,12 +161,46 @@
    true,
    [
     [
-     "Toàn bộ (3 câu) (Đề xuất)",
-     true
+     "Snap Out (Kéo đuôi)",
+     true,
+     [
+      [
+       "Toàn bộ (3 câu) (Đề xuất)",
+       true
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ]
+     ]
     ],
     [
-     "In/Out (cần ≥ 2 câu)",
-     false
+     "Snap In (Kéo đầu)",
+     true,
+     [
+      [
+       "Toàn bộ (3 câu) (Đề xuất)",
+       true
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ]
+     ]
+    ],
+    [
+     "Snap Center (Gặp giữa)",
+     true,
+     [
+      [
+       "Toàn bộ (3 câu) (Đề xuất)",
+       true
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ]
+     ]
     ]
    ]
   ],
@@ -212,19 +288,61 @@
   ],
   [
    "Snap khít (< 0.8s)",
-   true,
+   false,
    [
     [
-     "2 câu đang chọn (Đề xuất)",
-     false
+     "Snap Out (Kéo đuôi)",
+     false,
+     [
+      [
+       "2 câu đang chọn (Đề xuất)",
+       false
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ],
+      [
+       "Toàn bộ (3 câu)",
+       false
+      ]
+     ]
     ],
     [
-     "In/Out (cần ≥ 2 câu)",
-     false
+     "Snap In (Kéo đầu)",
+     false,
+     [
+      [
+       "2 câu đang chọn (Đề xuất)",
+       false
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ],
+      [
+       "Toàn bộ (3 câu)",
+       false
+      ]
+     ]
     ],
     [
-     "Toàn bộ (3 câu)",
-     false
+     "Snap Center (Gặp giữa)",
+     false,
+     [
+      [
+       "2 câu đang chọn (Đề xuất)",
+       false
+      ],
+      [
+       "In/Out (cần ≥ 2 câu)",
+       false
+      ],
+      [
+       "Toàn bộ (3 câu)",
+       false
+      ]
+     ]
     ]
    ]
   ],
@@ -309,7 +427,7 @@
      true
     ],
     [
-     "Toàn bộ Timeline (2 clip A1)",
+     "Toàn bộ Timeline (2 clip A1 · 1m00s)",
      true
     ],
     [
@@ -359,7 +477,7 @@
      true
     ],
     [
-     "Toàn bộ Timeline (2 clip A1)",
+     "Toàn bộ Timeline (2 clip A1 · 1m00s)",
      true
     ]
    ]
@@ -527,7 +645,7 @@
        false
       ],
       [
-       "Toàn bộ Timeline (2 clip A1)",
+       "Toàn bộ Timeline (2 clip A1 · 1m00s)",
        true
       ]
      ]
@@ -669,7 +787,7 @@
        true
       ],
       [
-       "Toàn bộ Timeline (2 clip A1)",
+       "Toàn bộ Timeline (2 clip A1 · 1m00s)",
        true
       ]
      ]

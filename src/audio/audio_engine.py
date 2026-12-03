@@ -95,6 +95,8 @@ class _LowLatencyPcmPlayer:
         clamped = max(0, min(int(start_ms), self.duration_ms))
         self._anchor_ms = clamped
         self._anchor_perf = time.perf_counter()
+        self._smooth_ms = float(clamped)
+        self._smooth_perf = self._anchor_perf
         self._last_proc_usec = 0
         self._last_proc_perf = self._anchor_perf
         self._seek_dirty = False
@@ -113,7 +115,7 @@ class _LowLatencyPcmPlayer:
             return
         if start_ms is not None:
             target = max(0, min(int(start_ms), self.duration_ms))
-            if abs(self.position_ms() - target) > 15:
+            if abs(self._anchor_ms - target) > 5 or abs(self.position_ms() - target) > 15:
                 self._anchor_ms = target
                 self._seek_dirty = True
         if self._anchor_ms >= self.duration_ms:
@@ -124,6 +126,8 @@ class _LowLatencyPcmPlayer:
         now = time.perf_counter()
         self._anchor_perf = now
         self._last_proc_perf = now
+        self._smooth_ms = float(self._anchor_ms)
+        self._smooth_perf = now
         self._is_playing = True
         if not self._seek_dirty and state.value == QAudio.State.SuspendedState.value:
             self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
@@ -142,6 +146,8 @@ class _LowLatencyPcmPlayer:
         if self.sink is None:
             return
         self._anchor_ms = self.position_ms()
+        self._smooth_ms = float(self._anchor_ms)
+        self._smooth_perf = time.perf_counter()
         self._is_playing = False
         if self.sink.state().value == QAudio.State.ActiveState.value:
             self.sink.suspend()
@@ -154,6 +160,8 @@ class _LowLatencyPcmPlayer:
         self._anchor_ms = target
         self._anchor_perf = now
         self._last_proc_perf = now
+        self._smooth_ms = float(target)
+        self._smooth_perf = now
         if not self._is_playing:
             # Đang dừng / đang scrub: chỉ đánh dấu vị trí, tuyệt đối không reset WASAPI liên tục
             self._seek_dirty = True
@@ -165,36 +173,49 @@ class _LowLatencyPcmPlayer:
         self._last_proc_usec = 0
         self._seek_dirty = False
 
-    def position_ms(self) -> int:
+    def position_ms_f(self) -> float:
         if self.sink is None:
-            return 0
+            return 0.0
         if not self._is_playing:
-            return self._anchor_ms
-        # Đọc đồng hồ phần cứng WASAPI (processedUSecs) kết hợp nội suy mịn giữa hai kỳ nạp buffer (~15-30ms)
+            return float(self._anchor_ms)
         now = time.perf_counter()
         proc_usec = int(self.sink.processedUSecs())
-        if proc_usec != getattr(self, "_last_proc_usec", 0):
-            self._last_proc_usec = proc_usec
-            self._last_proc_perf = now
-            sub_ms = 0
-        elif self.sink.state().value == QAudio.State.ActiveState.value and proc_usec > self._sink_base_usec:
-            sub_ms = min(40, max(0, int((now - getattr(self, "_last_proc_perf", now)) * 1000.0)))
+        hw_ms = float(self._anchor_ms) + max(0.0, (proc_usec - self._sink_base_usec) / 1000.0)
+        smooth_ms = float(getattr(self, "_smooth_ms", self._anchor_ms))
+        smooth_perf = float(getattr(self, "_smooth_perf", now))
+        dt_ms = min(50.0, max(0.0, (now - smooth_perf) * 1000.0))
+        self._smooth_perf = now
+
+        pred = smooth_ms + dt_ms
+        if abs(hw_ms - pred) > 150.0:
+            smooth_ms = hw_ms
+        elif proc_usec > self._sink_base_usec:
+            converged = pred + (hw_ms - pred) * 0.12
+            # Đơn điệu tăng: không bao giờ giật lùi khi processedUSecs cập nhật theo khối buffer
+            smooth_ms = max(smooth_ms, converged)
         else:
-            sub_ms = 0
-        elapsed_ms = max(0, (proc_usec - self._sink_base_usec) // 1000) + sub_ms
-        pos = max(0, min(self.duration_ms, self._anchor_ms + elapsed_ms))
+            smooth_ms = pred
+
+        pos_f = max(0.0, min(float(self.duration_ms), smooth_ms))
+        self._smooth_ms = pos_f
+        pos = int(round(pos_f))
         if self._buffer is not None and self.sink.state().value == QAudio.State.IdleState.value and pos < self.duration_ms - 100:
             # Tự phục hồi nếu WASAPI rơi vào IdleState do underrun thoáng qua
             self._anchor_ms = pos
             self._anchor_perf = now
             self._last_proc_perf = now
+            self._smooth_ms = float(pos)
+            self._smooth_perf = now
             self.sink.reset()
             self._buffer.seek(self._byte_pos_for_ms(pos))
             self.sink.start(self._buffer)
             self._sink_base_usec = 0
             self._last_proc_usec = 0
             self._seek_dirty = False
-        return pos
+        return pos_f
+
+    def position_ms(self) -> int:
+        return int(round(self.position_ms_f()))
 
     def set_volume(self, volume: float):
         self._volume = max(0.0, min(1.0, float(volume)))
@@ -647,13 +668,13 @@ class AudioEngine:
             self.video_player.stop()
             self.video_player.setPosition(0)
 
-    def seek(self, position_real_ms: int):
+    def seek(self, position_real_ms: int, sync_video: bool = True):
         if not self.is_loaded:
             return
         safe_pos = max(0, min(position_real_ms, self.real_duration_ms))
         if self._use_pcm:
             self._pcm_player.seek(safe_pos)
-            if self.has_video:
+            if sync_video and self.has_video:
                 self.sync_video_frame(safe_pos, self._pcm_player._is_playing)
             return
         status = self.player.mediaStatus()
@@ -661,9 +682,17 @@ class AudioEngine:
             self._pending_audio_seek_ms = safe_pos
         else:
             self._pending_audio_seek_ms = None
-        self.player.setPosition(safe_pos)
-        if self.has_video:
+        if sync_video or not self.has_video:
+            self.player.setPosition(safe_pos)
+        if sync_video and self.has_video:
             self.sync_video_frame(safe_pos, self.player.playbackState() == _PLAYING)
+
+    def get_position_ms_f(self) -> float:
+        if not self.is_loaded:
+            return 0.0
+        if self._use_pcm:
+            return self._pcm_player.position_ms_f()
+        return float(self.get_position_ms())
 
     def get_position_ms(self) -> int:
         if not self.is_loaded:

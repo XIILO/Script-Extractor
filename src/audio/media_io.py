@@ -1057,3 +1057,32 @@ def extract_audio_media(
         logger.error(f"[ExtractAudio:{fmt}] Lỗi trích xuất '{resolved}': {ex}", exc_info=True)
         safe_remove(dst_path)
         return False, str(ex)
+
+
+def cleanup_stale_temp_wavs(max_age_sec: float = 3600.0) -> int:
+    """Dọn các file tạm segment_* / timeline_mixdown_* cũ còn sót lại trong %TEMP% (khi app bị tắt ngang)."""
+    tmp_dir = tempfile.gettempdir()
+    cutoff = time.time() - max(0.0, float(max_age_sec))
+    prefixes = ("segment_", "timeline_mixdown_")
+    exts = (".wav", ".srt", ".vtt", ".txt", ".json")
+    removed = 0
+    try:
+        entries = os.scandir(tmp_dir)
+    except OSError:
+        return 0
+    with entries:
+        for entry in entries:
+            try:
+                if not entry.is_file():
+                    continue
+                name = entry.name
+                if not name.startswith(prefixes) or not name.lower().endswith(exts):
+                    continue
+                if entry.stat().st_mtime <= cutoff:
+                    os.remove(entry.path)
+                    removed += 1
+            except OSError:
+                continue
+    if removed > 0:
+        logger.info(f"[TempCleanup] Đã dọn {removed} tệp tạm cũ trong '{tmp_dir}'.")
+    return removed

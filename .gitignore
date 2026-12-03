@@ -60,3 +60,9 @@ scratch/
 
 # --- May contain a real API key: commit .example only, never the real file ---
 config/ai_chat_api.json
+
+# --- Hot-Update staging & patches ---
+dist_patches/
+_update_staging/
+app_bak/
+app_failed/

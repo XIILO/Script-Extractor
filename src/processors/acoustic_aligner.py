@@ -329,18 +329,31 @@ class AcousticAligner:
     def _slice_block(start_sec: float, end_sec: float, tokens: List[str], words: Optional[List[Word]],
                      cut_indices: List[int], cut_times: List[float], joiner: str = " ") -> List[SubtitleBlock]:
         """
-        Cắt khối tại cut_indices (token cuối của mỗi khúc) và cut_times.
-        Các khúc nối liền nhau; khúc đầu giữ nguyên start gốc, khúc cuối giữ nguyên end gốc.
+        Cắt khối tại cut_indices (token cuối của mỗi khúc).
+        Khi có `words` khớp 1-1: neo start/end từng khúc theo đúng mốc từ nói thật (`words[lo].start` / `words[hi-1].end`)
+        để không bị kéo điểm start của câu sau lùi vào khoảng lặng; không có `words` thì dùng `cut_times`.
         """
         bounds_idx = [-1] + cut_indices + [len(tokens) - 1]
         bounds_t = [start_sec] + cut_times + [end_sec]
+        has_words = bool(words) and len(words) == len(tokens)
         result: List[SubtitleBlock] = []
         for k in range(len(bounds_idx) - 1):
             lo, hi = bounds_idx[k] + 1, bounds_idx[k + 1] + 1
             sub_text = joiner.join(tokens[lo:hi]).strip()
             if not sub_text:
                 continue
-            s_t, e_t = bounds_t[k], bounds_t[k + 1]
+            if has_words:
+                sub_words = words[lo:hi]
+                s_t = max(start_sec, float(sub_words[0].start))
+                if result:
+                    s_t = max(s_t, result[-1].end_ms / 1000.0)
+                e_t = min(end_sec, float(sub_words[-1].end))
+                if hi < len(words):
+                    next_s = float(words[hi].start)
+                    if next_s > s_t + MIN_SUB_BLOCK_SEC:
+                        e_t = min(e_t, next_s)
+            else:
+                s_t, e_t = bounds_t[k], bounds_t[k + 1]
             if e_t <= s_t:
                 e_t = s_t + MIN_SUB_BLOCK_SEC
             result.append(SubtitleBlock.from_seconds(s_t, e_t, sub_text, words=words[lo:hi] if words else None))

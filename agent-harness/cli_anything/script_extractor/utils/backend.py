@@ -402,6 +402,8 @@ def transcribe_media(
     end_ms: int | None = None,
     lang_regions: list[tuple[int, int, str]] | None = None,
     forced_alignment: bool = False,
+    offset_start_ms: int | None = None,
+    offset_end_ms: int | None = None,
 ) -> dict[str, Any]:
     """Run headless Whisper CTranslate2 + FireRedVAD transcription (cả file, hoặc chỉ khoảng In/Out)."""
     ensure_project_env()
@@ -447,6 +449,9 @@ def transcribe_media(
         # (word_count > 0) và ngắt vụn gần như từng cụm từ.
         **({"max_words": int(max_words)} if max_words else {}),
         **({"max_lines": int(max_lines)} if max_lines else {}),
+        # Dời điểm đầu/cuối mỗi khối (ms). None = mặc định ProcessingOptions (đầu 0, đuôi +350ms như GUI)
+        **({"timestamp_offset_start": int(offset_start_ms) / 1000.0} if offset_start_ms is not None else {}),
+        **({"timestamp_offset_end": int(offset_end_ms) / 1000.0} if offset_end_ms is not None else {}),
         audio_normalization=False,
         forced_alignment=bool(forced_alignment),
     )

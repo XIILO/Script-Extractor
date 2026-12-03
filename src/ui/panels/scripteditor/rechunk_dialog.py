@@ -29,18 +29,24 @@ def quick_config(kind: str, scope: str = "all") -> Dict[str, Any]:
             vad_ok = FireRedVadEngine.is_downloaded()
         except Exception:
             vad_ok = False
+        try:
+            from src.core.types import RuntimePaths
+            from src.engines.ctc_aligner import CTCForcedAligner
+            mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
+        except Exception:
+            mms_ok = False
         return {
             "mode": "smart",
-            "dwell_ms": 120,
-            "drop_ratio": 0.45,
+            "dwell_ms": 50,
+            "drop_ratio": 0.80,
             "protect_connectors": True,
-            # Chỉ chẻ thêm: không phá ranh giới người dùng đã sửa tay
-            "merge_runs": False,
+            "merge_runs": True,
             "use_vad_pacing": vad_ok,
-            "use_mms_align": False,
-            "hybrid_max_words": 16,
-            "scene_cut_aware": False,
-            "label": "Nhịp thở AI",
+            "use_mms_align": mms_ok,
+            "hybrid_max_words": 8,
+            "scene_cut_aware": True,
+            "auto_snap": True,
+            "label": "Nhịp thở AI (gộp rồi ngắt)",
             "scope": scope,
         }
     if kind == "llm":
@@ -50,6 +56,7 @@ def quick_config(kind: str, scope: str = "all") -> Dict[str, Any]:
             "max_chars_per_line": 42,
             "max_lines": 2,
             "scene_cut_aware": False,
+            "auto_snap": True,
             "label": "Ngữ nghĩa AI",
             "scope": scope,
         }
@@ -66,6 +73,7 @@ def quick_config(kind: str, scope: str = "all") -> Dict[str, Any]:
         "min_gap_sec": preset.get("min_gap_sec", 0.005),
         "use_punctuation": True,
         "scene_cut_aware": False,
+        "auto_snap": True,
         "label": preset["label"],
         "scope": scope,
     }
@@ -182,13 +190,13 @@ class RechunkEngineDialog(QDialog):
         self.rb_smart_merge = self.smart_way_grp.button(1)
         self.rb_smart_split.setToolTip("Giữ ranh giới khối hiện có, chỉ chẻ thêm tại khoảng nghỉ")
         self.rb_smart_merge.setToolTip("Gộp các khối cách nhau dưới 1,2 giây rồi ngắt lại từ đầu")
-        self.rb_smart_split.setChecked(True)
+        self.rb_smart_merge.setChecked(True)
         lay_smart.addWidget(self.way_seg, 0, Qt.AlignLeft)
 
         self.spin_smart_dwell = ScrubSpinBox(pnl_smart)
         self.spin_smart_dwell.setRange(40, 500)
         self.spin_smart_dwell.setSingleStep(10)
-        self.spin_smart_dwell.setValue(120)
+        self.spin_smart_dwell.setValue(50)
         self.spin_smart_dwell.setSuffix(" ms")
         self.spin_smart_dwell.setFixedWidth(92)
         self.spin_smart_dwell.setToolTip("Thời lượng tối thiểu của khoảng nghỉ giữa các cụm từ (khuyên dùng 120–180 ms)")
@@ -197,7 +205,7 @@ class RechunkEngineDialog(QDialog):
         self.spin_smart_drop = ScrubSpinBox(pnl_smart)
         self.spin_smart_drop.setRange(20, 90)
         self.spin_smart_drop.setSingleStep(5)
-        self.spin_smart_drop.setValue(45)
+        self.spin_smart_drop.setValue(80)
         self.spin_smart_drop.setSuffix(" %")
         self.spin_smart_drop.setFixedWidth(92)
         self.spin_smart_drop.setToolTip("Độ sâu sụt giảm năng lượng so với đỉnh phát âm liền trước")
@@ -205,7 +213,7 @@ class RechunkEngineDialog(QDialog):
 
         self.spin_smart_cap = ScrubSpinBox(pnl_smart)
         self.spin_smart_cap.setRange(0, 30)
-        self.spin_smart_cap.setValue(16)
+        self.spin_smart_cap.setValue(8)
         self.spin_smart_cap.setSuffix(" từ")
         self.spin_smart_cap.setSpecialValueText("Không giới hạn")
         self.spin_smart_cap.setFixedWidth(106)
@@ -228,7 +236,7 @@ class RechunkEngineDialog(QDialog):
             mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
         except Exception:
             mms_ok = False
-        self.chk_smart_mms.setChecked(False)
+        self.chk_smart_mms.setChecked(mms_ok)
         self.chk_smart_mms.setEnabled(mms_ok)
         self.chk_smart_mms.setToolTip(
             "Dùng MMS-300M ONNX căn chỉnh lại mốc từng từ (~15–25ms) trước khi cắt nhịp thở "
@@ -322,12 +330,23 @@ class RechunkEngineDialog(QDialog):
 
         card_lay.addWidget(self.stack)
 
-        # Tuỳ chọn chung: Khớp chuyển cảnh video
+        # Tuỳ chọn chung: Khớp chuyển cảnh video & Tự động Snap
         self.chk_scene_cut = AppleSwitch(card)
-        self.chk_scene_cut.setChecked(False)
+        self.chk_scene_cut.setChecked(self.has_audio)
         self.chk_scene_cut.setEnabled(self.has_audio)
         self.chk_scene_cut.setToolTip("Dò điểm cắt cảnh trên video để tránh phụ đề vắt ngang cú chuyển cảnh")
         card_lay.addLayout(self._param_row("Khớp chuyển cảnh video", self.chk_scene_cut, card))
+
+        from src.core.system_settings import SystemSettingsManager
+        sys_cfg = SystemSettingsManager().settings
+        snap_gap_ms = int(getattr(sys_cfg, "snap_gap_ms", 800))
+        self.chk_auto_snap = AppleSwitch(card)
+        self.chk_auto_snap.setChecked(True)
+        self.chk_auto_snap.setToolTip(
+            f"Tự động nối đuôi khối trước chạm đầu khối sau (Snap Out) trong phạm vi vừa chia lại "
+            f"(khoảng hở ≤ {snap_gap_ms / 1000:.1f}s)."
+        )
+        card_lay.addLayout(self._param_row("Tự động Snap Out (kéo đuôi)", self.chk_auto_snap, card))
 
         lay.addWidget(card)
 
@@ -397,6 +416,7 @@ class RechunkEngineDialog(QDialog):
     def get_configuration(self) -> Dict[str, Any]:
         mode = self.btn_grp.checkedId()
         scene_cut = self.chk_scene_cut.isChecked() and self.has_audio
+        auto_snap = self.chk_auto_snap.isChecked()
         if mode == 0:
             return {
                 "mode": "smart",
@@ -408,6 +428,7 @@ class RechunkEngineDialog(QDialog):
                 "use_mms_align": self.chk_smart_mms.isChecked() and self.chk_smart_mms.isEnabled(),
                 "hybrid_max_words": self.spin_smart_cap.value(),
                 "scene_cut_aware": scene_cut,
+                "auto_snap": auto_snap,
                 "label": "Nhịp thở AI" + (" (gộp rồi ngắt)" if self.rb_smart_merge.isChecked() else ""),
                 "scope": self._selected_scope_key,
             }
@@ -418,6 +439,7 @@ class RechunkEngineDialog(QDialog):
                 "max_chars_per_line": self.spin_llm_cpl.value(),
                 "max_lines": self.spin_llm_lines.value(),
                 "scene_cut_aware": scene_cut,
+                "auto_snap": auto_snap,
                 "label": "Ngữ nghĩa AI",
                 "scope": self._selected_scope_key,
             }
@@ -436,6 +458,7 @@ class RechunkEngineDialog(QDialog):
             "min_gap_sec": preset.get("min_gap_sec", 0.005),
             "use_punctuation": self.chk_text_punct.isChecked(),
             "scene_cut_aware": scene_cut,
+            "auto_snap": auto_snap,
             "label": preset.get("label") or "Chuẩn hiển thị",
             "scope": self._selected_scope_key,
         }

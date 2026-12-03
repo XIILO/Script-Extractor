@@ -1,0 +1,69 @@
+name: Release Hot-Update Patch
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version number (e.g. 2.1.1)"
+        required: true
+      notes:
+        description: "Release changelog notes"
+        required: false
+        default: "Cập nhật tính năng và sửa lỗi"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Extract version and release notes
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ github.event.inputs.version }}"
+            NOTES="${{ github.event.inputs.notes }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+            NOTES=$(git tag -l --format='%(contents)' "$TAG" | sed '/^-----BEGIN PGP SIGNATURE-----/,$d')
+            if [ -z "$NOTES" ]; then
+              NOTES="Phát hành phiên bản $TAG"
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          {
+            echo 'notes<<EOF'
+            echo "$NOTES"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build Hot-Update patch & manifest
+        run: |
+          python tools/build_patch.py \
+            --version "${{ steps.meta.outputs.version }}" \
+            --notes "${{ steps.meta.outputs.notes }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Script Extractor v${{ steps.meta.outputs.version }}"
+          body: "${{ steps.meta.outputs.notes }}"
+          files: |
+            dist_patches/Script_Extractor_patch_${{ steps.meta.outputs.version }}.zip
+            dist_patches/latest.json

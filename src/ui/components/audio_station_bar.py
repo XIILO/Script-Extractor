@@ -135,12 +135,19 @@ class AudioStationBar(QFrame):
         """)
         self._build_ui()
 
-        # Tần số quét 60fps (~16ms) kết hợp High-Precision Interpolation Clock chống giật Playhead
+        # Tần số quét ~83Hz (12ms) với PreciseTimer để tránh lệch nhịp 15.6ms trên Windows (chống khựng khung hình)
         self.sync_timer = QTimer(self)
         self.sync_timer.setTimerType(Qt.PreciseTimer)
-        self.sync_timer.setInterval(16)
+        self.sync_timer.setInterval(12)
         self.sync_timer.timeout.connect(self._sync_audio_loop)
         self._last_emitted_pos: int = -1
+
+        # Gom các lệnh tua video nặng khi đang kéo Playhead (tối đa ~9 lần/giây) để kéo chuột mượt 60fps
+        self._scrub_video_timer = QTimer(self)
+        self._scrub_video_timer.setSingleShot(True)
+        self._scrub_video_timer.setInterval(110)
+        self._scrub_video_timer.timeout.connect(self._flush_scrub_video_seek)
+        self._pending_scrub_video_ms: int | None = None
 
         self.hide()
 
@@ -727,27 +734,35 @@ class AudioStationBar(QFrame):
             return
         import time
         if self.is_playing:
+            self._scrub_video_timer.stop()
+            self._pending_scrub_video_ms = None
+            paused_pos = int(round(self._smooth_pos_ms)) if self._clock_locked else int(round(getattr(self.timeline_canvas, "current_pos_ms", 0) or 0))
             self.audio_engine.pause()
+            if getattr(self.audio_engine, "using_pcm", False):
+                paused_pos = self.audio_engine.get_position_ms()
+            self.timeline_canvas.set_position(paused_pos)
             self.btn_play.setIcon(get_icon("play", "#ffffff", 14))
             self.btn_play.setObjectName("primaryButton")
             self.sync_timer.stop()
             self._resume_after_scrub = False
             self._clock_locked = False
         else:
-            # Neo theo vị trí kim hiện tại trên canvas nếu vừa seek/scrub để không bị giật về mốc keyframe cũ
-            canvas_pos = int(getattr(self.timeline_canvas, "current_pos_ms", 0) or 0)
+            # Luôn lấy vị trí kim hiện tại trên timeline làm chuẩn tuyệt đối — không bao giờ giật về eng_pos cũ
+            self._scrub_video_timer.stop()
+            self._pending_scrub_video_ms = None
+            dur = max(0, int(self.audio_engine.real_duration_ms))
+            canvas_pos = max(0, min(dur, int(round(getattr(self.timeline_canvas, "current_pos_ms", 0) or 0))))
             eng_pos = self.audio_engine.get_position_ms()
-            start_pos = canvas_pos if abs(canvas_pos - eng_pos) <= 1500 else eng_pos
+            start_pos = canvas_pos
             use_pcm = bool(getattr(self.audio_engine, "using_pcm", False))
-            did_seek = abs(eng_pos - start_pos) > (25 if use_pcm else 250)
+            pcm_dirty = bool(use_pcm and getattr(self.audio_engine._pcm_player, "_seek_dirty", False))
+            did_seek = pcm_dirty or abs(eng_pos - start_pos) > 20
             now = time.perf_counter()
             self._play_anchor_ms = start_pos
             self._last_raw_pos = eng_pos
             self._last_sync_perf_time = now
             self._smooth_pos_ms = float(start_pos)
             self._last_frame_perf = now
-            # Nếu đang dùng PCM QAudioSink hoặc không cần re-seek thì mở khoá đồng hồ ngay để tiếng và kim chạy tức thì;
-            # chỉ chờ mẫu âm thanh đầu tiên khi vừa seek trên QMediaPlayer để chống giật lùi (repeat).
             self._clock_locked = use_pcm or (not did_seek)
             self.audio_engine.play(start_pos if did_seek else None)
             self.btn_play.setIcon(get_icon("pause", "#ffffff", 14))
@@ -756,12 +771,16 @@ class AudioStationBar(QFrame):
         self.is_playing = not self.is_playing
         self._refresh_play_tooltip()
 
-    def pause(self):
+    def pause(self, sync_canvas: bool = True):
         self._resume_after_scrub = False
         self._clock_locked = False
+        self._scrub_video_timer.stop()
+        self._pending_scrub_video_ms = None
         if not self.audio_engine.is_loaded or not self.is_playing:
             return
         self.audio_engine.pause()
+        if sync_canvas and getattr(self.audio_engine, "using_pcm", False):
+            self.timeline_canvas.set_position(self.audio_engine.get_position_ms())
         self.btn_play.setIcon(get_icon("play", "#ffffff", 14))
         self.btn_play.setObjectName("primaryButton")
         self.sync_timer.stop()
@@ -785,6 +804,12 @@ class AudioStationBar(QFrame):
         self.playback_position_changed.emit(ms)
         self.seek_requested.emit(ms)
 
+    def _flush_scrub_video_seek(self):
+        ms = self._pending_scrub_video_ms
+        self._pending_scrub_video_ms = None
+        if ms is not None and self.audio_engine.is_loaded and self.audio_engine.has_video:
+            self.audio_engine.sync_video_frame(ms, False)
+
     def _on_timeline_seek(self, ms: int):
         if not self.audio_engine.is_loaded:
             return
@@ -805,23 +830,22 @@ class AudioStationBar(QFrame):
         if self.lbl_time.text() != time_str:
             self.lbl_time.setText(time_str)
 
+        if self.is_playing:
+            self.pause(sync_canvas=False)
+
         if scrubbing:
-            if self.is_playing and not self._resume_after_scrub:
-                self._resume_after_scrub = True
-                self.audio_engine.pause()
-            if now - self._last_scrub_seek_perf >= 0.065:
-                self._last_scrub_seek_perf = now
-                self.audio_engine.seek(ms)
-        else:
-            self._last_scrub_seek_perf = now
-            if self._resume_after_scrub or self.is_playing:
-                self._resume_after_scrub = False
-                self._play_anchor_ms = ms
-                self._clock_locked = False
-                self.audio_engine.play(ms)
-                self._last_raw_pos = self.audio_engine.get_position_ms()
-            else:
-                self.audio_engine.seek(ms)
+            self.audio_engine.seek(ms, sync_video=False)
+            if self.audio_engine.has_video:
+                self._pending_scrub_video_ms = ms
+                if not self._scrub_video_timer.isActive():
+                    self._scrub_video_timer.start()
+            self.playback_position_changed.emit(ms)
+            return
+
+        self._scrub_video_timer.stop()
+        self._pending_scrub_video_ms = None
+        self._last_scrub_seek_perf = now
+        self.audio_engine.seek(ms, sync_video=True)
         self.seek_requested.emit(ms)
         self.playback_position_changed.emit(ms)
 
@@ -831,54 +855,53 @@ class AudioStationBar(QFrame):
         if getattr(self.timeline_canvas, "_is_scrubbing_playhead", False):
             return
         import time
-        raw_pos = self.audio_engine.get_position_ms()
+        raw_pos_f = self.audio_engine.get_position_ms_f()
+        raw_pos = int(round(raw_pos_f))
         dur = self.audio_engine.real_duration_ms
         now = time.perf_counter()
 
-        # Đồng hồ PLL (Phase-Locked Loop) mượt 60fps khoá theo mẫu âm thanh thực:
-        # 1. Khi vừa bấm Play/Seek (_clock_locked=False): đợi raw_pos hội tụ vào lân cận _play_anchor_ms (±350ms)
-        #    hoặc sau 180ms để chống QMediaPlayer trả mẫu cũ trước khi seek xong làm kim nhảy vọt.
-        # 2. Khi đã khoá (_clock_locked=True): nội suy liên tục đến 140ms (bù chu kỳ cập nhật 60-100ms của
-        #    Windows Media Foundation mà không bị khựng ở mốc 35ms), hội tụ êm khi có mẫu mới.
         if self.is_playing:
             dt_ms = max(0.0, min(50.0, (now - self._last_frame_perf) * 1000.0))
             self._last_frame_perf = now
-            if not self._clock_locked:
-                near_anchor = abs(raw_pos - self._play_anchor_ms) <= 350
-                timed_out = (now - self._last_sync_perf_time) >= 0.18
+            if getattr(self.audio_engine, "_use_pcm", False):
+                # PcmAudioPlayer.position_ms_f() đã tự khoá pha đơn điệu theo đồng hồ WASAPI
+                self._smooth_pos_ms = raw_pos_f
+                self._last_raw_pos = raw_pos
+                self._last_sync_perf_time = now
+                pos_f = min(float(dur), max(0.0, raw_pos_f))
+                pos = int(round(pos_f))
+            elif not self._clock_locked:
+                # Chờ đồng hồ âm thanh bắt kịp sau khi vừa seek+play: vẫn cho kim tiến mượt đều thay vì đứng khựng
+                self._smooth_pos_ms = min(float(dur), self._smooth_pos_ms + dt_ms)
+                near_anchor = abs(raw_pos_f - self._smooth_pos_ms) <= 350.0
+                timed_out = (now - self._last_sync_perf_time) >= 0.35
                 if (raw_pos != self._last_raw_pos and near_anchor) or timed_out:
                     self._clock_locked = True
-                    base_pos = raw_pos if near_anchor else self._play_anchor_ms
                     self._last_raw_pos = raw_pos
                     self._last_sync_perf_time = now
-                    self._smooth_pos_ms = max(self._smooth_pos_ms, float(base_pos))
+                    if near_anchor:
+                        self._smooth_pos_ms = max(self._smooth_pos_ms, raw_pos_f)
                 pos_f = min(float(dur), max(0.0, self._smooth_pos_ms))
                 pos = int(round(pos_f))
             else:
+                pred = self._smooth_pos_ms + dt_ms
                 if raw_pos != self._last_raw_pos:
-                    diff = self._smooth_pos_ms - float(raw_pos)
-                    if abs(diff) > 450.0:
-                        self._smooth_pos_ms = float(raw_pos)
-                    elif diff > 20.0:
-                        # Kim đang đi trước đồng hồ âm thanh một chút: bước tiến chậm lại để đồng hồ âm thanh bắt kịp êm
-                        self._smooth_pos_ms = min(float(dur), self._smooth_pos_ms + dt_ms * 0.35)
-                    elif diff < -20.0:
-                        # Kim đang trễ hơn đồng hồ âm thanh: hội tụ mềm về raw_pos
-                        self._smooth_pos_ms = max(self._smooth_pos_ms, float(raw_pos) + diff * 0.35)
+                    if abs(raw_pos_f - pred) > 450.0:
+                        self._smooth_pos_ms = raw_pos_f
                     else:
-                        self._smooth_pos_ms = max(self._smooth_pos_ms, float(raw_pos))
+                        self._smooth_pos_ms = max(self._smooth_pos_ms, pred + (raw_pos_f - pred) * 0.20)
                     self._last_raw_pos = raw_pos
                     self._last_sync_perf_time = now
                 else:
                     elapsed_since_raw = (now - self._last_sync_perf_time) * 1000.0
                     if elapsed_since_raw <= 140.0:
-                        self._smooth_pos_ms = min(float(dur), self._smooth_pos_ms + dt_ms)
+                        self._smooth_pos_ms = min(float(dur), pred)
                 pos_f = min(float(dur), max(0.0, self._smooth_pos_ms))
                 pos = int(round(pos_f))
         else:
-            self._smooth_pos_ms = float(raw_pos)
+            self._smooth_pos_ms = raw_pos_f
             self._last_frame_perf = now
-            pos_f = float(raw_pos)
+            pos_f = raw_pos_f
             pos = raw_pos
 
         if pos >= dur > 0:
@@ -892,7 +915,8 @@ class AudioStationBar(QFrame):
         if self.lbl_time.text() != time_str:
             self.lbl_time.setText(time_str)
 
-        self.audio_engine.sync_video_frame(pos, self.is_playing)
+        if self.is_playing or pos != self._last_emitted_pos:
+            self.audio_engine.sync_video_frame(pos, self.is_playing)
         self.timeline_canvas.set_position(pos_f)
         if pos != self._last_emitted_pos:
             self._last_emitted_pos = pos

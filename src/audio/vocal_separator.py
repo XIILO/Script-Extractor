@@ -114,7 +114,8 @@ def separate_file(model_path: str, src_path: str, vocals_path: str, music_path: 
     """
     import onnxruntime as ort
 
-    session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+    from src.engines.ort_providers import create_ort_session
+    session, _prov = create_ort_session(model_path, prefer_gpu=True, tag="VocalSeparator")
     input_name = session.get_inputs()[0].name
     mix = _load_stereo_int16(src_path)
     n = mix.shape[1]

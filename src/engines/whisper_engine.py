@@ -258,11 +258,11 @@ class WhisperEngine(BaseCTranslate2Engine):
         return list(DEFAULT_SUPPRESS_TOKENS)
 
     def _build_candidates(self, req_dev: str, req_comp: str) -> list[tuple[str, str]]:
-        """Thứ tự thử cấu hình: đúng yêu cầu -> GPU int8 -> CPU. CPU giữ compute type người dùng chọn nếu họ chọn CPU."""
+        """Thứ tự thử cấu hình: đúng yêu cầu -> GPU int8_float16 -> GPU int8 -> CPU."""
         candidates: list[tuple[str, str]] = []
         wants_gpu = req_dev in ("cuda", "gpu", "auto")
         if wants_gpu and not self._cuda_disabled_for_session and self.is_cuda_available():
-            candidates += [("cuda", req_comp), ("cuda", "int8")]
+            candidates += [("cuda", req_comp), ("cuda", "int8_float16"), ("cuda", "int8")]
         if req_dev == "cpu":
             candidates.append(("cpu", req_comp))
         candidates.append(("cpu", "int8"))
@@ -553,7 +553,10 @@ class WhisperEngine(BaseCTranslate2Engine):
                 model = self.get_model(model_path=options.model_size, device=dev, compute_type=comp, cpu_threads=options.cpu_threads)
                 notify(f"Đang trích xuất với [{display_model_name}]...")
                 start_time = time.time()
-                segments, info = self._run_inference(model, audio_input, whisper_kwargs, notify, cancel_event)
+                segments, info = self._run_inference_auto(
+                    model, audio_input, whisper_kwargs, notify, cancel_event,
+                    device=dev, total_dur_sec=total_dur_sec,
+                )
 
                 if fine_vad_intervals:
                     filtered = self._filter_segments_by_vad(segments, fine_vad_intervals, language=info.language,
@@ -595,8 +598,42 @@ class WhisperEngine(BaseCTranslate2Engine):
 
         raise last_exception or RuntimeError("Không có cấu hình phần cứng nào khả dụng để chạy Whisper.")
 
+    @classmethod
+    def _run_inference_auto(
+        cls,
+        model: WhisperModel,
+        audio_input: Any,
+        whisper_kwargs: dict,
+        notify: Callable,
+        cancel_event: Any,
+        *,
+        device: str,
+        total_dur_sec: float,
+    ) -> tuple[list[TranscriptionSegment], TranscriptionInfo]:
+        """Trên CUDA với audio dài (>= 60s), thử BatchedInferencePipeline (batch_size=8) để tăng tốc 3-4x; fallback tuần tự nếu lỗi."""
+        if device == "cuda" and total_dur_sec >= 60.0 and not whisper_kwargs.get("condition_on_previous_text", False):
+            try:
+                from faster_whisper import BatchedInferencePipeline
+                batched_kwargs = dict(whisper_kwargs)
+                batched_kwargs["batch_size"] = 8
+                ct = batched_kwargs.get("clip_timestamps")
+                if isinstance(ct, (list, tuple)) and ct and not isinstance(ct[0], dict):
+                    pairs = [{"start": float(ct[i]), "end": float(ct[i + 1])}
+                             for i in range(0, len(ct) - 1, 2) if float(ct[i + 1]) > float(ct[i])]
+                    if pairs:
+                        batched_kwargs["clip_timestamps"] = pairs
+                    else:
+                        batched_kwargs.pop("clip_timestamps", None)
+                pipeline = BatchedInferencePipeline(model=model)
+                return cls._run_inference(pipeline, audio_input, batched_kwargs, notify, cancel_event)
+            except TranscriptionCancelled:
+                raise
+            except Exception as ex:
+                logger.warning(f"[CUDA Batched] Không dùng được BatchedInferencePipeline ({ex}), chuyển về luồng tuần tự.")
+        return cls._run_inference(model, audio_input, whisper_kwargs, notify, cancel_event)
+
     @staticmethod
-    def _run_inference(model: WhisperModel, audio_input: Any, whisper_kwargs: dict,
+    def _run_inference(model: Any, audio_input: Any, whisper_kwargs: dict,
                        notify: Callable, cancel_event: Any) -> tuple[list[TranscriptionSegment], TranscriptionInfo]:
         start_time = time.time()
         raw_segments, info = model.transcribe(audio_input, **whisper_kwargs)
@@ -794,7 +831,15 @@ class WhisperEngine(BaseCTranslate2Engine):
             last_exception = None
             for dev, comp in self._build_candidates(req_dev, req_comp):
                 try:
-                    if probe_path:
+                    if (
+                        dev == "cuda"
+                        and self._model is not None
+                        and self._last_config is not None
+                        and self._last_config[1] == "cuda"
+                        and os.path.normcase(self._last_config[0]) == os.path.normcase(self.validate_model_path(options.model_size))
+                    ):
+                        model = self._model
+                    elif probe_path:
                         model = self._get_probe_model(probe_path, dev, comp, options.cpu_threads)
                     else:
                         model = self.get_model(

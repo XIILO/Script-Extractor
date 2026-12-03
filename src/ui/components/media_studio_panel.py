@@ -27,6 +27,7 @@ class MediaStudioPanel(QFrame):
     subtitles_batch_changed = Signal(list)
     blocks_duplicated = Signal(object)
     blocks_pasted = Signal(object)
+    blocks_moved_to_track = Signal(object, object, bool)
     clips_moved = Signal(object, int, object, str)
     link_requested = Signal(object, object, bool)
     clips_added = Signal(object)
@@ -88,6 +89,7 @@ class MediaStudioPanel(QFrame):
             timeline_canvas.subtitles_batch_changed.connect(self.subtitles_batch_changed.emit)
             timeline_canvas.blocks_duplicated.connect(self.blocks_duplicated.emit)
             timeline_canvas.blocks_pasted.connect(self.blocks_pasted.emit)
+            timeline_canvas.blocks_moved_to_track.connect(self.blocks_moved_to_track.emit)
         self.audio_station.subtitles_batch_changed.connect(self.subtitles_batch_changed.emit)
         self.audio_station.clips_moved.connect(self._on_timeline_layout_changed)
         self.audio_station.clips_moved.connect(self.clips_moved.emit)
@@ -139,6 +141,9 @@ class MediaStudioPanel(QFrame):
 
     def _on_playhead_advanced(self, pos_ms: int):
         """Bắt đúng câu thoại tại Playhead (O(log N)) và xác định clip đang phát để highlight Media Pool."""
+        if pos_ms == getattr(self, "_last_advanced_pos_ms", -1):
+            return
+        self._last_advanced_pos_ms = pos_ms
         # 1. Đồng bộ câu thoại phụ đề sang Video Preview
         if self._parsed_subtitles and self._cached_starts:
             idx = bisect.bisect_right(self._cached_starts, pos_ms) - 1

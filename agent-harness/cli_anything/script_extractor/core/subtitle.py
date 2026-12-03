@@ -199,12 +199,14 @@ def merge_blocks(session: Session, indices: list[int]) -> dict[str, Any]:
     return {"merged_index": merged_idx, "count": len(new_blocks), "block": blocks_to_dicts(new_blocks)[merged_idx]}
 
 
-def snap_blocks(session: Session, gap_ms: int = 800, target_indices: set[int] | None = None) -> dict[str, Any]:
+def snap_blocks(session: Session, gap_ms: int = 800, mode: str = "out",
+                target_indices: set[int] | None = None) -> dict[str, Any]:
+    """Nối khối liền nhau theo kiểu 'out' (kéo đuôi trước), 'in' (kéo đầu sau) hoặc 'center' (chia đôi)."""
     session.push_undo()
     new_blocks, snapped = SubtitleDocumentService.snap_adjacent_blocks(
-        session.subtitle_blocks, int(gap_ms), target_indices=target_indices)
+        session.subtitle_blocks, int(gap_ms), mode=mode, target_indices=target_indices)
     session.subtitle_blocks = new_blocks
-    return {"snapped_count": snapped, "count": len(new_blocks)}
+    return {"snapped_count": snapped, "count": len(new_blocks), "mode": mode, "gap_ms": int(gap_ms)}
 
 
 def rechunk(session: Session, audio_paths: list[str], method: str, target_indices: set[int] | None = None,
@@ -393,8 +395,43 @@ def ai_fix_markers(session: Session, marker_index: int | None = None) -> dict[st
     return {**stats, "count": len(session.subtitle_blocks)}
 
 
+def _txt_with_metadata(session: Session, blocks: list[SubtitleBlock]) -> str:
+    """Văn bản TXT kèm khối Audio/Path/Createdate/Size/Length (giống GUI khi bật metadata)."""
+    import time
+
+    from src.services.asset_service import AssetService
+    from src.audio.media_io import get_accurate_audio_duration_ms
+
+    clean = [b for b in blocks if not getattr(b, "is_header_metadata", False) and not b.is_metadata]
+    clips = list(getattr(getattr(session.sequence, "audio_main", None), "clips", []) or [])
+    paths = list(dict.fromkeys(
+        c["path"] for c in clips if c.get("path") and not c.get("disabled", False)
+    ))
+    if not paths:
+        # Không có media nguồn để đọc metadata: xuất nội dung sạch thay vì bịa header
+        return "\n".join(b.text.strip() for b in clean if b.text.strip()) + "\n"
+
+    sections = []
+    for a_path, part in AssetService.split_continuous_blocks_by_audio_clips(clean, paths):
+        norm = AssetService.clean_unicode_path(a_path)
+        meta = AssetService.get_file_metadata(norm)
+        dur_ms = get_accurate_audio_duration_ms(norm)
+        created = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(meta.get("ctime", 0)))
+        header = (
+            f"Audio {os.path.basename(norm)}\n"
+            f"Path: {norm}\n"
+            f"Createdate: {created}\n"
+            f"Size: {meta.get('size', 0)} bytes\n"
+            f"Length: {(dur_ms / 1000.0 if dur_ms > 0 else 0.0):.2f}s\n"
+        )
+        body = "\n".join(b.text.strip() for b in part if b.text.strip()) or "[Chưa có phụ đề - Chỉ có Metadata]"
+        sections.append(f"{header}\n{body}\n")
+    return "\n".join(sections).strip() + "\n"
+
+
 def export_subtitles(session: Session, output_path: str, fmt: str | None = None, *,
-                     start_ms: int | None = None, end_ms: int | None = None, rebase: bool = True) -> dict[str, Any]:
+                     start_ms: int | None = None, end_ms: int | None = None, rebase: bool = True,
+                     include_metadata: bool = False) -> dict[str, Any]:
     out_abs = os.path.abspath(output_path)
     resolved_fmt = (fmt or os.path.splitext(out_abs)[1].lstrip(".") or "srt").lower()
     if resolved_fmt not in ("srt", "vtt", "txt", "json"):
@@ -410,6 +447,14 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
         if not chunks:
             raise ValueError(f"Không có câu phụ đề hoạt động nào trong [{s}..{e}]ms để xuất.")
     export_markers = _collect_project_markers(session, start_ms, end_ms, rebase) if resolved_fmt in ("srt", "vtt", "txt") else []
+    sel_blocks: list[SubtitleBlock] = []
+    if include_metadata and resolved_fmt == "txt":
+        if start_ms is None and end_ms is None:
+            sel_blocks = list(session.subtitle_blocks)
+        else:
+            s_b = int(start_ms or 0)
+            e_b = int(end_ms) if end_ms is not None else max((b.end_ms for b in session.subtitle_blocks), default=0)
+            sel_blocks = [b for b in session.subtitle_blocks if s_b <= (b.start_ms + b.end_ms) / 2 < e_b]
     os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
     with open(out_abs, "w", encoding="utf-8") as f:
         if resolved_fmt == "srt":
@@ -417,7 +462,10 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
         elif resolved_fmt == "vtt":
             SubtitleFormatter.to_vtt(f, chunks, markers=export_markers)
         elif resolved_fmt == "txt":
-            SubtitleFormatter.to_txt(f, chunks, markers=export_markers)
+            if include_metadata:
+                f.write(_txt_with_metadata(session, sel_blocks))
+            else:
+                SubtitleFormatter.to_txt(f, chunks, markers=export_markers)
         else:
             SubtitleFormatter.to_json(f, chunks)
     return {
