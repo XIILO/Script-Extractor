@@ -155,6 +155,9 @@ try:
     os.environ["KMP_INIT_AT_FORK"] = "FALSE"
     os.environ["CT2_CUDA_ALLOW_FALLBACK"] = "1"
     os.environ["CUDA_MODULE_LOADING"] = "LAZY"
+    # Bản Portable dùng windowsmediaplugin (Direct3D11/MediaFoundation); tránh dò ffmpegmediaplugin lỗi
+    if getattr(sys, "frozen", False):
+        os.environ.setdefault("QT_MEDIA_BACKEND", "windows")
     # Ưu tiên giải mã video bằng GPU phần cứng trên Windows (D3D11VA / DXVA2 / CUDA) khi dùng FFmpeg backend
     os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "d3d11va,dxva2,cuda")
 

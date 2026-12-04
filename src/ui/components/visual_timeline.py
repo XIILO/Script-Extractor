@@ -784,11 +784,15 @@ class VisualTimelineCanvas(QWidget):
                     except (ValueError, TypeError):
                         pass
                 elif hasattr(b, "start_ms") and hasattr(b, "end_ms"):
+                    if getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False):
+                        continue
                     normalized.append((int(b.start_ms), int(b.end_ms)))
                     texts.append(str(getattr(b, "text", "") or ""))
                     locked_flags.append(bool(getattr(b, "locked", False)))
                     disabled_flags.append(bool(getattr(b, "disabled", False)))
                 elif isinstance(b, dict):
+                    if b.get("is_metadata") or b.get("metadata_block"):
+                        continue
                     if "start_ms" in b and "end_ms" in b:
                         try:
                             normalized.append((int(b["start_ms"]), int(b["end_ms"])))

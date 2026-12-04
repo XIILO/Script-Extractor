@@ -109,6 +109,7 @@ class AudioStationBar(QFrame):
         self._clock_locked = False
         self._play_anchor_ms = 0
         self._playback_gen = 0
+        self._last_video_sync_perf = 0.0
         self._bg_pool = QThreadPool(self)
         self._bg_pool.setMaxThreadCount(2)
         self._bg_signals = _PlaybackWorkerSignals(self)
@@ -138,7 +139,7 @@ class AudioStationBar(QFrame):
         # Tần số quét ~83Hz (12ms) với PreciseTimer để tránh lệch nhịp 15.6ms trên Windows (chống khựng khung hình)
         self.sync_timer = QTimer(self)
         self.sync_timer.setTimerType(Qt.PreciseTimer)
-        self.sync_timer.setInterval(12)
+        self.sync_timer.setInterval(20)
         self.sync_timer.timeout.connect(self._sync_audio_loop)
         self._last_emitted_pos: int = -1
 
@@ -919,8 +920,12 @@ class AudioStationBar(QFrame):
         if self.lbl_time.text() != time_str:
             self.lbl_time.setText(time_str)
 
-        if self.is_playing or pos != self._last_emitted_pos:
-            self.audio_engine.sync_video_frame(pos, self.is_playing)
+        if self.is_playing:
+            if (now - self._last_video_sync_perf) >= 0.20:
+                self._last_video_sync_perf = now
+                self.audio_engine.sync_video_frame(pos, True)
+        elif pos != self._last_emitted_pos:
+            self.audio_engine.sync_video_frame(pos, False)
         self.timeline_canvas.set_position(pos_f)
         if pos != self._last_emitted_pos:
             self._last_emitted_pos = pos

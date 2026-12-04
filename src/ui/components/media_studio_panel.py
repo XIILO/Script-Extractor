@@ -297,6 +297,7 @@ class MediaStudioPanel(QFrame):
             self._parsed_subtitles.clear()
             self._cached_starts.clear()
             self._last_active_sub_idx = -1
+            self._last_advanced_pos_ms = -1
             self.video_preview.set_subtitle_text("")
             return
 
@@ -338,12 +339,14 @@ class MediaStudioPanel(QFrame):
             self._parsed_subtitles.sort(key=lambda item: item[0])
             self._cached_starts = [item[0] for item in self._parsed_subtitles]
             self._last_active_sub_idx = -1
+            self._last_advanced_pos_ms = -1
             cur_pos = int(getattr(self.audio_station.timeline_canvas, "current_pos_ms", 0) or 0)
             self._on_playhead_advanced(cur_pos)
         else:
             self._parsed_subtitles.clear()
             self._cached_starts.clear()
             self._last_active_sub_idx = -1
+            self._last_advanced_pos_ms = -1
             self.video_preview.set_subtitle_text("")
 
     def set_preview_subtitle_text(self, text: str):

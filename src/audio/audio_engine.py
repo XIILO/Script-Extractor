@@ -355,6 +355,7 @@ class AudioEngine:
         self.is_loaded = False
         self.has_video = False
         self.real_duration_ms = 0
+        self._want_playing = False
 
         self._user_volume: float = 1.0
         self._user_muted: bool = False
@@ -477,6 +478,7 @@ class AudioEngine:
 
         self._load_gen += 1
         self._use_pcm = False
+        self._want_playing = False
         self._pcm_player.close()
         self.audio_output.setMuted(self._user_muted)
         self.audio_output.setVolume(self._user_volume)
@@ -494,6 +496,7 @@ class AudioEngine:
     def _reset_audio_only(self):
         self._load_gen += 1
         self._use_pcm = False
+        self._want_playing = False
         self._pcm_player.close()
         self.player.stop()
         self.player.setSource(QUrl())
@@ -563,8 +566,11 @@ class AudioEngine:
         if self._pending_video_seek_ms is not None:
             self.video_player.setPosition(self._pending_video_seek_ms)
             self._pending_video_seek_ms = None
-        if self.player.playbackState() == _PLAYING and self.video_player.playbackState() != _PLAYING:
-            self.video_player.play()
+        if self._want_playing:
+            if self.video_player.playbackState() != _PLAYING:
+                self.video_player.play()
+        elif self.video_player.playbackState() == _PLAYING:
+            self.video_player.pause()
         if self.video_surface and hasattr(self.video_surface, "update"):
             self.video_surface.update()
 
@@ -585,28 +591,30 @@ class AudioEngine:
     def _set_playing(player: QMediaPlayer, playing: bool) -> None:
         if playing and player.playbackState() != _PLAYING:
             player.play()
-        elif not playing and player.playbackState() == _PLAYING:
-            player.pause()
+        elif not playing:
+            if player.playbackState() == _PLAYING:
+                player.pause()
 
     def sync_video_frame(self, pos_ms: int, is_playing: bool):
         """Chọn clip video theo playhead, hoán nguồn khi sang clip khác và kéo lại khi lệch."""
         if not self.has_video or not self.video_surface:
             return
+        effective_playing = bool(is_playing and self._want_playing)
 
         if not self.video_segments:
             if self._use_pcm:
                 # 1 clip video chạy trên self.player (đã tắt tiếng): đồng bộ hình theo đồng hồ PCM
-                self._set_playing(self.player, is_playing)
+                self._set_playing(self.player, effective_playing)
                 drift = abs(self.player.position() - pos_ms)
-                if is_playing:
+                if effective_playing:
                     now = time.time()
                     if drift > VIDEO_DRIFT_PLAYING_MS and now - self._last_drift_sync_time > VIDEO_DRIFT_RESYNC_INTERVAL_SEC:
                         self._last_drift_sync_time = now
                         self.player.setPosition(pos_ms)
                 elif drift > VIDEO_DRIFT_PAUSED_MS:
                     self.player.setPosition(pos_ms)
-            elif not self.player.source().isEmpty():
-                self._set_playing(self.player, is_playing)
+            elif not self.player.source().isEmpty() and not effective_playing:
+                self._set_playing(self.player, False)
             return
 
         seg = self._segment_at(pos_ms)
@@ -622,15 +630,15 @@ class AudioEngine:
             self._current_video_path = seg["path"]
             self._pending_video_seek_ms = in_clip_pos_ms
             self.video_player.setSource(QUrl.fromLocalFile(seg["path"]))
-            if is_playing:
+            if effective_playing:
                 self.video_player.play()
             else:
                 self.video_player.pause()
             return
 
-        self._set_playing(self.video_player, is_playing)
+        self._set_playing(self.video_player, effective_playing)
         drift = abs(self.video_player.position() - in_clip_pos_ms)
-        if is_playing:
+        if effective_playing:
             now = time.time()
             if drift > VIDEO_DRIFT_PLAYING_MS and now - self._last_drift_sync_time > VIDEO_DRIFT_RESYNC_INTERVAL_SEC:
                 self._last_drift_sync_time = now
@@ -646,6 +654,7 @@ class AudioEngine:
     def play(self, start_real_ms: int | None = None):
         if not self.is_loaded:
             return
+        self._want_playing = True
         if start_real_ms is not None:
             self._last_seek_ms = max(0, min(int(start_real_ms), self.real_duration_ms))
         if self._use_pcm:
@@ -666,26 +675,22 @@ class AudioEngine:
     def pause(self):
         if not self.is_loaded:
             return
-        if self._use_pcm:
-            self._pcm_player.pause()
-            if self.has_video:
-                self.sync_video_frame(self._pcm_player.position_ms(), False)
-            return
+        self._want_playing = False
+        self._pcm_player.pause()
         self.player.pause()
-        if self._multi_clip_video:
-            self.video_player.pause()
+        self.video_player.pause()
 
     def stop(self):
         if not self.is_loaded:
             return
+        self._want_playing = False
         if self._use_pcm:
             self._pcm_player.pause()
             self._pcm_player.seek(0)
         self.player.stop()
         self.player.setPosition(0)
-        if self._multi_clip_video:
-            self.video_player.stop()
-            self.video_player.setPosition(0)
+        self.video_player.stop()
+        self.video_player.setPosition(0)
 
     def seek(self, position_real_ms: int, sync_video: bool = True):
         if not self.is_loaded:
@@ -736,6 +741,7 @@ class AudioEngine:
     def close(self):
         self._load_gen += 1
         self._use_pcm = False
+        self._want_playing = False
         self._last_seek_ms = 0
         self._seek_guard_target_ms = None
         self._seek_guard_until = 0.0

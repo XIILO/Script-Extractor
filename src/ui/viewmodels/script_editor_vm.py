@@ -127,6 +127,8 @@ class ScriptEditorViewModel(QObject):
                 blk.end = end
                 blk.text = text
                 self._blocks_version += 1
+                self._rebuild_markers_cache()
+                self.timeline_updated.emit(self._cached_markers)
 
     def has_content(self) -> bool:
         return bool(self._blocks) or bool(self.history.get_original())

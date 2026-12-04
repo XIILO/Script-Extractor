@@ -48,12 +48,16 @@ class VideoPreviewWidget(QWidget):
         )
         self._stack.addWidget(self._placeholder_label)
 
-        # Trang 1: Bề mặt phát video phần cứng trực tiếp trên GPU
+        # Trang 1: Bề mặt phát video phần cứng trực tiếp trên GPU (không dùng QStyleSheet để tránh ép CPU backing store)
         self._video_widget = QVideoWidget(self)
         self._video_widget.setAspectRatioMode(Qt.KeepAspectRatio)
         self._video_widget.setFocusPolicy(Qt.NoFocus)
         self._video_widget.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self._video_widget.setStyleSheet("background-color: #000000;")
+        from PySide6.QtGui import QColor, QPalette
+        pal = self._video_widget.palette()
+        pal.setColor(QPalette.Window, QColor("#000000"))
+        self._video_widget.setPalette(pal)
+        self._video_widget.setAutoFillBackground(True)
         self._stack.addWidget(self._video_widget)
         self._stack.setCurrentIndex(0)
 
