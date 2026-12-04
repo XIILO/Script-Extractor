@@ -103,8 +103,8 @@ class ProcessingOptions:
     device: str = "auto"  # auto = GPU nếu có, không thì CPU (engine tự hạ cấp)
     
     timestamp_offset_start: float = 0.0
-    # Giữ đuôi phụ đề thêm 1000ms (1s) sau từ cuối: đủ thời gian đọc, vẫn không chồng khối sau (chunker tự kẹp)
-    timestamp_offset_end: float = 1.0
+    # Giữ đuôi phụ đề thêm 2000ms (2s) sau từ cuối: đủ thời gian đọc, vẫn không chồng khối sau (chunker tự kẹp)
+    timestamp_offset_end: float = 2.0
 
     beam_size: int = 5
     best_of: int = 5
