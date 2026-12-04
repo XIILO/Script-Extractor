@@ -738,6 +738,8 @@ class AudioStationBar(QFrame):
             self._scrub_video_timer.stop()
             self._pending_scrub_video_ms = None
             paused_pos = int(round(self._smooth_pos_ms)) if self._clock_locked else int(round(getattr(self.timeline_canvas, "current_pos_ms", 0) or 0))
+            if self.audio_engine.reached_end:
+                paused_pos = int(self.audio_engine.real_duration_ms)
             self.audio_engine.pause()
             if getattr(self.audio_engine, "using_pcm", False):
                 paused_pos = self.audio_engine.get_position_ms()
@@ -753,14 +755,14 @@ class AudioStationBar(QFrame):
             self._pending_scrub_video_ms = None
             dur = max(0, int(self.audio_engine.real_duration_ms))
             canvas_pos = max(0, min(dur, int(round(getattr(self.timeline_canvas, "current_pos_ms", 0) or 0))))
-            if dur > 0 and canvas_pos >= dur - 20:
+            if dur > 0 and (canvas_pos >= dur - 250 or self.audio_engine.reached_end):
                 canvas_pos = 0
                 self.timeline_canvas.set_position(0)
             eng_pos = self.audio_engine.get_position_ms()
             start_pos = canvas_pos
             use_pcm = bool(getattr(self.audio_engine, "using_pcm", False))
             pcm_dirty = bool(use_pcm and getattr(self.audio_engine._pcm_player, "_seek_dirty", False))
-            did_seek = pcm_dirty or abs(eng_pos - start_pos) > 20
+            did_seek = pcm_dirty or abs(eng_pos - start_pos) > 20 or self.audio_engine.reached_end
             now = time.perf_counter()
             self._play_anchor_ms = start_pos
             self._last_raw_pos = eng_pos
@@ -874,34 +876,24 @@ class AudioStationBar(QFrame):
                 self._last_sync_perf_time = now
                 pos_f = min(float(dur), max(0.0, raw_pos_f))
                 pos = int(round(pos_f))
-            elif not self._clock_locked:
-                # Chờ đồng hồ âm thanh bắt kịp sau khi vừa seek+play: vẫn cho kim tiến mượt đều thay vì đứng khựng
-                self._smooth_pos_ms = min(float(dur), self._smooth_pos_ms + dt_ms)
-                near_anchor = abs(raw_pos_f - self._smooth_pos_ms) <= 350.0
-                timed_out = (now - self._last_sync_perf_time) >= 0.35
-                if (raw_pos != self._last_raw_pos and near_anchor) or timed_out:
-                    self._clock_locked = True
-                    self._last_raw_pos = raw_pos
-                    self._last_sync_perf_time = now
-                    if near_anchor:
-                        self._smooth_pos_ms = max(self._smooth_pos_ms, raw_pos_f)
-                pos_f = min(float(dur), max(0.0, self._smooth_pos_ms))
-                pos = int(round(pos_f))
-            else:
-                pred = self._smooth_pos_ms + dt_ms
+            elif True:
+                # Đồng hồ thời gian thực: kim luôn tiến đều theo perf_counter, chỉ neo lại theo position() của
+                # QMediaPlayer (vốn cập nhật thưa, theo khối). Trễ sau thì bắt kịp ngay; lệch lùi chỉ sửa khi
+                # là lệch thật (không phải số 0 cũ sau seek) để không bao giờ giật về đầu track.
+                self._clock_locked = True
+                pred = min(float(dur), self._smooth_pos_ms + dt_ms)
                 if raw_pos != self._last_raw_pos:
-                    if abs(raw_pos_f - pred) <= 450.0:
-                        self._smooth_pos_ms = max(self._smooth_pos_ms, pred + (raw_pos_f - pred) * 0.20)
-                    else:
-                        # Không bao giờ để QMediaPlayer báo trễ (vd 0ms sau seek) kéo playhead giật ngược về đầu track
-                        self._smooth_pos_ms = min(float(dur), pred)
                     self._last_raw_pos = raw_pos
                     self._last_sync_perf_time = now
-                else:
-                    elapsed_since_raw = (now - self._last_sync_perf_time) * 1000.0
-                    if elapsed_since_raw <= 140.0:
-                        self._smooth_pos_ms = min(float(dur), pred)
-                pos_f = min(float(dur), max(0.0, self._smooth_pos_ms))
+                    err = raw_pos_f - pred
+                    if err > 200.0:
+                        pred = raw_pos_f
+                    elif err < -600.0 and raw_pos_f > 500.0:
+                        pred = raw_pos_f
+                    elif abs(err) <= 200.0:
+                        pred = max(self._smooth_pos_ms, pred + err * 0.25)
+                self._smooth_pos_ms = min(float(dur), max(0.0, pred))
+                pos_f = self._smooth_pos_ms
                 pos = int(round(pos_f))
         else:
             self._smooth_pos_ms = raw_pos_f
@@ -909,7 +901,7 @@ class AudioStationBar(QFrame):
             pos_f = raw_pos_f
             pos = raw_pos
 
-        if self.is_playing and pos >= dur > 0:
+        if self.is_playing and dur > 0 and (pos >= dur or self.audio_engine.reached_end):
             self.pause(sync_canvas=False)
             pos = dur
             pos_f = float(dur)

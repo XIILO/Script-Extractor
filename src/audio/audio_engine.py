@@ -364,6 +364,7 @@ class AudioEngine:
         self.has_video = False
         self.real_duration_ms = 0
         self._want_playing = False
+        self._reached_end = False
 
         self._user_volume: float = 1.0
         self._user_muted: bool = False
@@ -505,6 +506,7 @@ class AudioEngine:
         self._load_gen += 1
         self._use_pcm = False
         self._want_playing = False
+        self._reached_end = False
         self._pcm_player.close()
         self.audio_output.setMuted(self._user_muted)
         self.audio_output.setVolume(self._user_volume)
@@ -524,6 +526,7 @@ class AudioEngine:
         self._load_gen += 1
         self._use_pcm = False
         self._want_playing = False
+        self._reached_end = False
         self._pcm_player.close()
         self.player.stop()
         self.player.setSource(QUrl())
@@ -534,6 +537,10 @@ class AudioEngine:
         self._set_playing(self.video_player, False)
 
     def _on_audio_media_status_changed(self, status: QMediaPlayer.MediaStatus):
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            # QMediaPlayer tự dừng ở cuối file (có thể sớm hơn độ dài timeline): báo cho thanh phát biết để dừng gọn
+            self._reached_end = True
+            return
         if status not in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
             return
         if self._pending_audio_seek_ms is not None:
@@ -628,7 +635,7 @@ class AudioEngine:
                 drift = abs(self.player.position() - pos_ms)
                 if effective_playing:
                     now = time.time()
-                    if drift > VIDEO_DRIFT_PLAYING_MS and now - self._last_drift_sync_time > VIDEO_DRIFT_RESYNC_INTERVAL_SEC:
+                    if drift > VIDEO_DRIFT_PLAYING_MS and (drift > 1000 or now - self._last_drift_sync_time > VIDEO_DRIFT_RESYNC_INTERVAL_SEC):
                         self._last_drift_sync_time = now
                         self.player.setPosition(pos_ms)
                 elif drift > VIDEO_DRIFT_PAUSED_MS:
@@ -662,7 +669,8 @@ class AudioEngine:
         drift = abs(self.video_player.position() - in_clip_pos_ms)
         if effective_playing:
             now = time.time()
-            if drift > VIDEO_DRIFT_PLAYING_MS and now - self._last_drift_sync_time > VIDEO_DRIFT_RESYNC_INTERVAL_SEC:
+            # Lệch lớn (vừa seek / phát lại từ đầu) thì kéo ngay; lệch nhỏ mới giãn nhịp để không khựng giải mã
+            if drift > VIDEO_DRIFT_PLAYING_MS and (drift > 1000 or now - self._last_drift_sync_time > VIDEO_DRIFT_RESYNC_INTERVAL_SEC):
                 self._last_drift_sync_time = now
                 self.video_player.setPosition(in_clip_pos_ms)
         elif drift > VIDEO_DRIFT_PAUSED_MS:
@@ -673,22 +681,31 @@ class AudioEngine:
     def _multi_clip_video(self) -> bool:
         return bool(self.video_segments) and self.has_video
 
+    @property
+    def reached_end(self) -> bool:
+        """QMediaPlayer đã tự dừng ở cuối file (chỉ áp dụng khi không phát qua PCM)."""
+        return bool(self._reached_end and not self._use_pcm)
+
     def play(self, start_real_ms: int | None = None):
         if not self.is_loaded:
             return
+        at_end = self._reached_end or self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia
+        self._reached_end = False
         self._want_playing = True
         if start_real_ms is not None:
             self._last_seek_ms = max(0, min(int(start_real_ms), self.real_duration_ms))
+            self._last_drift_sync_time = 0.0
         if self._use_pcm:
             self._pcm_player.play(start_real_ms)
             if self.has_video:
                 self.sync_video_frame(self._pcm_player.position_ms(), True)
             return
-        if start_real_ms is not None:
-            target = max(0, min(int(start_real_ms), self.real_duration_ms))
+        if start_real_ms is not None or at_end:
+            target = max(0, min(int(start_real_ms or 0), self.real_duration_ms))
             self._seek_guard_target_ms = target
             self._seek_guard_until = time.perf_counter() + 1.2
-            if abs(self.player.position() - target) > 20:
+            # Ở EndOfMedia QMediaPlayer đã dừng hẳn: luôn đặt lại vị trí trước khi play để không đứng đen màn
+            if at_end or abs(self.player.position() - target) > 20:
                 self.player.setPosition(target)
         self.player.play()
         if self._multi_clip_video:
@@ -719,6 +736,7 @@ class AudioEngine:
             return
         safe_pos = max(0, min(position_real_ms, self.real_duration_ms))
         self._last_seek_ms = safe_pos
+        self._reached_end = False
         if self._use_pcm:
             self._pcm_player.seek(safe_pos)
             if sync_video and self.has_video:
@@ -764,6 +782,7 @@ class AudioEngine:
         self._load_gen += 1
         self._use_pcm = False
         self._want_playing = False
+        self._reached_end = False
         self._last_seek_ms = 0
         self._seek_guard_target_ms = None
         self._seek_guard_until = 0.0
