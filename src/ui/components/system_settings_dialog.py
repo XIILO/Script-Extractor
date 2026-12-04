@@ -446,6 +446,7 @@ class SystemSettingsDialog(QDialog):
         ])
 
         self.chk_auto_cleanup = AppleSwitch()
+        self.chk_auto_update = AppleSwitch()
         self.spin_max_history = QSpinBox()
         self.spin_max_history.setRange(5, 100)
         self.spin_max_history.setSuffix(" bước")
@@ -456,6 +457,11 @@ class SystemSettingsDialog(QDialog):
         self._add_group(lay, "Ứng dụng", [
             self._row("Tự dọn tệp tạm", "Xóa tệp WAV tạm khi đóng ứng dụng.", self.chk_auto_cleanup),
             self._row("Lịch sử hoàn tác", "Số bước Ctrl+Z tối đa.", self.spin_max_history),
+            self._row(
+                "Tự động cập nhật",
+                "Tự kiểm tra và thông báo bản mới khi mở ứng dụng.",
+                self.chk_auto_update,
+            ),
             self._row(
                 "Cập nhật phần mềm",
                 f"Phiên bản hiện tại: v{APP_VERSION}",
@@ -515,6 +521,7 @@ class SystemSettingsDialog(QDialog):
 
         self.txt_model_dir.setText(cfg.custom_models_dir)
         self.chk_auto_cleanup.setChecked(cfg.auto_cleanup_temp_files)
+        self.chk_auto_update.setChecked(getattr(cfg, "auto_check_updates", True))
         self.spin_max_history.setValue(cfg.max_history_steps)
         self.chk_show_clip_names.setChecked(getattr(cfg, "show_clip_names_on_waveform", True))
         self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
@@ -622,6 +629,7 @@ class SystemSettingsDialog(QDialog):
 
         cfg.custom_models_dir = self.txt_model_dir.text().strip()
         cfg.auto_cleanup_temp_files = self.chk_auto_cleanup.isChecked()
+        cfg.auto_check_updates = self.chk_auto_update.isChecked()
         cfg.max_history_steps = self.spin_max_history.value()
         cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
         cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
