@@ -332,8 +332,9 @@ def launch_swap_and_restart(
     spawn: bool = True,
 ) -> str:
     """
-    Sinh script `_update_staging/_apply_update.cmd` để chờ PID hiện tại thoát,
-    hoán đổi nguyên tử `app -> app_bak`, `app_new -> app`, dọn staging và mở lại app.
+    Sinh script `_update_staging/_apply_update.ps1` chạy ẩn hoàn toàn (không cửa sổ console)
+    để chờ PID hiện tại thoát, hoán đổi nguyên tử `app -> app_bak`, `app_new -> app`,
+    dọn staging và mở lại ứng dụng.
     """
     staging_dir = get_staging_dir(base_dir)
     app_new_dir = os.path.join(staging_dir, "app_new")
@@ -341,61 +342,100 @@ def launch_swap_and_restart(
         raise FileNotFoundError("Không có bản cập nhật đã giải nén trong _update_staging/app_new.")
 
     os.makedirs(staging_dir, exist_ok=True)
-    script_path = os.path.join(staging_dir, "_apply_update.cmd")
+    script_path = os.path.join(staging_dir, "_apply_update.ps1")
     target_pid = int(pid or os.getpid())
     target_exe = exe_path if exe_path is not None else (
         sys.executable if is_portable_frozen() else ""
     )
 
-    relaunch_line = (
-        f'if exist "{target_exe}" start "" "{target_exe}"\n'
-        if target_exe and target_exe.lower().endswith(".exe")
-        else ""
-    )
+    def _ps_quote(s: str) -> str:
+        return "'" + str(s).replace("'", "''") + "'"
 
-    script_content = (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "setlocal enableextensions\r\n"
-        f'set "BASE_DIR={base_dir}"\r\n'
-        f'set "APP_DIR={get_app_dir(base_dir)}"\r\n'
-        f'set "BAK_DIR={get_backup_dir(base_dir)}"\r\n'
-        f'set "NEW_DIR={app_new_dir}"\r\n'
-        f'set "STAGE_DIR={staging_dir}"\r\n'
-        "\r\n"
-        "set /a WAIT_COUNT=0\r\n"
-        ":wait_loop\r\n"
-        f'tasklist /FI "PID eq {target_pid}" 2>nul | find "{target_pid}" >nul\r\n'
-        "if errorlevel 1 goto do_swap\r\n"
-        "set /a WAIT_COUNT+=1\r\n"
-        "if %WAIT_COUNT% GEQ 30 goto do_swap\r\n"
-        "ping -n 2 127.0.0.1 >nul\r\n"
-        "goto wait_loop\r\n"
-        "\r\n"
-        ":do_swap\r\n"
-        "ping -n 2 127.0.0.1 >nul\r\n"
-        'if exist "%BAK_DIR%" rmdir /s /q "%BAK_DIR%"\r\n'
-        'if exist "%APP_DIR%" (\r\n'
-        '    move /y "%APP_DIR%" "%BAK_DIR%" >nul\r\n'
-        ")\r\n"
-        'move /y "%NEW_DIR%" "%APP_DIR%" >nul\r\n'
-        "if errorlevel 1 (\r\n"
-        '    if exist "%BAK_DIR%" if not exist "%APP_DIR%" move /y "%BAK_DIR%" "%APP_DIR%" >nul\r\n'
-        ")\r\n"
-        f"{relaunch_line}"
-        'rmdir /s /q "%STAGE_DIR%" >nul 2>&1\r\n'
-    )
+    ps_content = f"""$ErrorActionPreference = 'Stop'
+$BaseDir  = {_ps_quote(base_dir)}
+$AppDir   = {_ps_quote(get_app_dir(base_dir))}
+$BakDir   = {_ps_quote(get_backup_dir(base_dir))}
+$NewDir   = {_ps_quote(app_new_dir)}
+$StageDir = {_ps_quote(staging_dir)}
+$ExePath  = {_ps_quote(target_exe)}
+$TargetPid = {target_pid}
+$LogDir   = Join-Path $BaseDir 'logs'
+New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+$LogFile  = Join-Path $LogDir 'updater.log'
 
-    with open(script_path, "w", encoding="utf-8", newline="") as f:
-        f.write(script_content)
+function Write-Log([string]$msg) {{
+    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    Add-Content -Path $LogFile -Value "[$ts] $msg" -Encoding UTF8
+}}
+
+try {{
+    Write-Log "Bat dau cap nhat (PID=$TargetPid)"
+    for ($i = 0; $i -lt 60; $i++) {{
+        $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+        if (-not $p) {{ break }}
+        Start-Sleep -Milliseconds 250
+    }}
+    Start-Sleep -Milliseconds 400
+
+    $swapped = $false
+    for ($attempt = 1; $attempt -le 5; $attempt++) {{
+        try {{
+            if (Test-Path $BakDir) {{
+                Remove-Item -Path $BakDir -Recurse -Force
+            }}
+            if (Test-Path $AppDir) {{
+                Move-Item -Path $AppDir -Destination $BakDir -Force
+            }}
+            Move-Item -Path $NewDir -Destination $AppDir -Force
+            $swapped = $true
+            break
+        }} catch {{
+            Write-Log "Lan thu $attempt that bai: $($_.Exception.Message)"
+            if ((Test-Path $BakDir) -and (-not (Test-Path $AppDir))) {{
+                try {{ Move-Item -Path $BakDir -Destination $AppDir -Force }} catch {{}}
+            }}
+            Start-Sleep -Milliseconds 400
+        }}
+    }}
+
+    if ($swapped) {{
+        Write-Log "Hoan doi thanh cong -> khoi dong lai app."
+        if ($ExePath -and $ExePath.ToLower().EndsWith('.exe') -and (Test-Path $ExePath)) {{
+            Start-Process -FilePath $ExePath -WorkingDirectory $BaseDir
+        }}
+    }} else {{
+        Write-Log "Khong the hoan doi sau 5 lan thu."
+    }}
+}} catch {{
+    Write-Log "Loi nghiem trong: $($_.Exception.Message)"
+}} finally {{
+    Start-Sleep -Milliseconds 300
+    Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+}}
+"""
+
+    with open(script_path, "w", encoding="utf-8-sig", newline="\r\n") as f:
+        f.write(ps_content)
 
     if spawn and sys.platform == "win32":
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) | getattr(
-            subprocess, "DETACHED_PROCESS", 0x00000008
-        )
+        # Chỉ dùng CREATE_NO_WINDOW (không kết hợp DETACHED_PROCESS vì sẽ làm mất tác dụng ẩn cửa sổ trên Windows)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         subprocess.Popen(
-            ["cmd.exe", "/c", script_path],
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script_path,
+            ],
             cwd=base_dir,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             creationflags=flags,
             close_fds=True,
         )

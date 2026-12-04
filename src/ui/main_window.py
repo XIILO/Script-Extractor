@@ -3440,7 +3440,7 @@ class AppWindow(QMainWindow):
                 return
             try:
                 launch_swap_and_restart(base_dir)
-                QApplication.quit()
+                os._exit(0)
             except Exception as ex:
                 QMessageBox.critical(self, "Lỗi cập nhật", f"Không thể khởi chạy trình hoán đổi:\n{ex}")
 

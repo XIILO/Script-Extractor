@@ -736,7 +736,8 @@ class SystemSettingsDialog(QDialog):
         except Exception as ex:
             QMessageBox.critical(self, "Lỗi áp dụng cập nhật", f"Không thể khởi chạy trình hoán đổi:\n{ex}")
             return
-        QApplication.quit()
+        import os
+        os._exit(0)
 
     def _action_reset_defaults(self):
         if QMessageBox.question(self, "Xác nhận", "Khôi phục toàn bộ thông số và phím tắt về mặc định ban đầu?") == QMessageBox.Yes:
