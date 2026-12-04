@@ -235,8 +235,21 @@ class VideoPreviewWidget(QWidget):
         if self._current_text == clean_text:
             return
         self._current_text = clean_text
-        if clean_text:
-            self._subtitle_label.setText(clean_text)
+        self._apply_subtitle()
+
+    def _apply_subtitle(self):
+        """
+        Trên trang video, QVideoWidget là bề mặt GPU vẽ đè mọi widget anh em (QLabel overlay bị che kín dù isVisible):
+        giao chữ cho QVideoSink tự vẽ vào khung hình. Trang placeholder / nền đen không có bề mặt GPU nên dùng QLabel.
+        """
+        text = self._current_text
+        on_video = self._stack.currentIndex() == 1
+        if self.video_sink is not None:
+            want = text if on_video else ""
+            if self.video_sink.subtitleText() != want:
+                self.video_sink.setSubtitleText(want)
+        if text and not on_video:
+            self._subtitle_label.setText(text)
             self._subtitle_label.show()
             self._layout_overlays()
         else:
@@ -259,7 +272,7 @@ class VideoPreviewWidget(QWidget):
             self._stack.setCurrentIndex(2)
         else:
             self._stack.setCurrentIndex(1)
-        self._layout_overlays()
+        self._apply_subtitle()
 
     def set_has_video(self, has_video: bool, file_name: str = ""):
         self._has_video = bool(has_video)
@@ -274,4 +287,4 @@ class VideoPreviewWidget(QWidget):
             if not self._has_received_frame:
                 self._connect_first_frame_signal()
             self._stack.setCurrentIndex(2 if self._is_blank else 1)
-        self._layout_overlays()
+        self._apply_subtitle()

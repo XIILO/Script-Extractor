@@ -2752,42 +2752,14 @@ class AppWindow(QMainWindow):
                                                   f"{fmt.upper()} (*.{fmt})")
             if not path:
                 return False
-        shift_ms = int(origin_ms) if origin_ms is not None else 0
-        export_markers: list[dict] = []
-        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
-        if canvas is not None and fmt in ("srt", "vtt", "txt") and getattr(self.media_studio.timeline_sequence, "markers_enabled", True):
-            sel_min_ms = min(int(c["start"] * 1000) for c in chunks) + shift_ms if (block_indices is not None and in_ms is None and out_ms is None) else None
-            sel_max_ms = max(int(c["end"] * 1000) for c in chunks) + shift_ms if (block_indices is not None and in_ms is None and out_ms is None) else None
-            for m, _clip, g1, g2 in canvas._marker_entries():
-                s_ms, e_ms = int(g1), int(g2)
-                if in_ms is not None and out_ms is not None:
-                    if e_ms < int(in_ms) or s_ms > int(out_ms):
-                        continue
-                    s_ms = max(int(in_ms), s_ms) - shift_ms
-                    e_ms = min(int(out_ms), e_ms) - shift_ms
-                elif sel_min_ms is not None and sel_max_ms is not None:
-                    if e_ms < sel_min_ms or s_ms > sel_max_ms:
-                        continue
-                    s_ms, e_ms = max(0, s_ms - shift_ms), max(0, e_ms - shift_ms)
-                note = (m.get("note") or "").strip()
-                if e_ms > s_ms or note:
-                    export_markers.append({
-                        "start_ms": s_ms,
-                        "end_ms": e_ms,
-                        "name": (m.get("name") or "Marker").strip(),
-                        "note": note,
-                    })
         try:
             with open(path, "w", encoding="utf-8") as f:
-                if fmt in ("srt", "vtt", "txt"):
-                    getattr(SubtitleFormatter, f"to_{fmt}")(f, chunks, markers=export_markers)
-                else:
-                    getattr(SubtitleFormatter, f"to_{fmt}")(f, chunks)
+                # Chỉ ghi các câu phụ đề: marker/ghi chú là dữ liệu biên tập của project, không chèn vào tệp phụ đề
+                getattr(SubtitleFormatter, f"to_{fmt}")(f, chunks)
         except OSError as ex:
             event_bus.notify.emit("error", f"Không ghi được tệp: {ex}", 3500)
             return False
-        mk_info = f" (kèm {len(export_markers)} marker)" if export_markers else ""
-        event_bus.notify.emit("success", f"Đã xuất {len(chunks)} câu{mk_info} ra {os.path.basename(path)}", 2500)
+        event_bus.notify.emit("success", f"Đã xuất {len(chunks)} câu ra {os.path.basename(path)}", 2500)
         return True
 
     def _region_generate_options(self):

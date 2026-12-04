@@ -329,7 +329,7 @@ def _collect_project_markers(
     end_ms: int | None,
     rebase: bool,
 ) -> list[dict[str, Any]]:
-    """Thu thập marker của sequence/clip để xuất kèm SRT/VTT/TXT; cắt theo vùng nếu có start_ms/end_ms."""
+    """Thu thập marker của sequence/clip (cho ai-fix-markers); cắt theo vùng nếu có start_ms/end_ms."""
     seq = getattr(session, "sequence", None)
     if seq is None or not getattr(seq, "markers_enabled", True):
         return []
@@ -446,7 +446,6 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
         chunks = _range_chunks(session.subtitle_blocks, s, e, rebase)
         if not chunks:
             raise ValueError(f"Không có câu phụ đề hoạt động nào trong [{s}..{e}]ms để xuất.")
-    export_markers = _collect_project_markers(session, start_ms, end_ms, rebase) if resolved_fmt in ("srt", "vtt", "txt") else []
     sel_blocks: list[SubtitleBlock] = []
     if include_metadata and resolved_fmt == "txt":
         if start_ms is None and end_ms is None:
@@ -458,14 +457,14 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
     os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
     with open(out_abs, "w", encoding="utf-8") as f:
         if resolved_fmt == "srt":
-            SubtitleFormatter.to_srt(f, chunks, markers=export_markers)
+            SubtitleFormatter.to_srt(f, chunks)
         elif resolved_fmt == "vtt":
-            SubtitleFormatter.to_vtt(f, chunks, markers=export_markers)
+            SubtitleFormatter.to_vtt(f, chunks)
         elif resolved_fmt == "txt":
             if include_metadata:
                 f.write(_txt_with_metadata(session, sel_blocks))
             else:
-                SubtitleFormatter.to_txt(f, chunks, markers=export_markers)
+                SubtitleFormatter.to_txt(f, chunks)
         else:
             SubtitleFormatter.to_json(f, chunks)
     return {
@@ -473,6 +472,5 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
         "format": resolved_fmt,
         **({"range_ms": [start_ms, end_ms], "rebased": rebase} if (start_ms is not None or end_ms is not None) else {}),
         "exported_blocks": len(chunks),
-        **({"exported_markers": len(export_markers)} if export_markers else {}),
         "size_bytes": os.path.getsize(out_abs),
     }
