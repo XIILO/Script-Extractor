@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
     QSpinBox, QLineEdit, QFileDialog, QMessageBox, QFrame, QComboBox,
     QKeySequenceEdit, QListWidget, QListWidgetItem, QStackedWidget, QScrollArea,
-    QProgressDialog,
 )
-from PySide6.QtCore import Qt, QSize, QThread, Signal
+from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QKeySequence
 from src.ui import design_tokens as T
 from src.ui.icons import get_icon
@@ -13,56 +12,11 @@ from src.ui.shortcut_engine import PowerToysKeySequenceEdit
 from src.ui.theme_manager import theme
 from src.ui.components.apple_switch import AppleSwitch
 from src.ui.components.segmented_control import SegmentedControl
+from src.ui.components.update_controller import UpdateController
 from src.core.event_bus import event_bus
-from src.core.system_settings import SystemSettings, SystemSettingsManager, DEFAULT_SHORTCUTS
-from src.core.utils import AppEnvironment
-from src.core.version import APP_VERSION, RUNTIME_ABI
+from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
+from src.core.version import APP_VERSION
 from src.services.premiere_installer import PremiereExtensionInstaller
-from src.services.updater_service import (
-    UpdateInfo,
-    check_for_update,
-    is_portable_frozen,
-    launch_swap_and_restart,
-    stage_patch_from_url,
-)
-
-
-class _UpdateCheckWorker(QThread):
-    finished_ok = Signal(object)
-    finished_err = Signal(str)
-
-    def __init__(self, manifest_source: str, parent=None):
-        super().__init__(parent)
-        self._manifest_source = manifest_source
-
-    def run(self):
-        try:
-            info = check_for_update(self._manifest_source)
-            self.finished_ok.emit(info)
-        except Exception as ex:
-            self.finished_err.emit(str(ex))
-
-
-class _UpdateDownloadWorker(QThread):
-    progress_changed = Signal(int, int)
-    finished_ok = Signal(str, str)
-    finished_err = Signal(str)
-
-    def __init__(self, info: UpdateInfo, base_dir: str, parent=None):
-        super().__init__(parent)
-        self._info = info
-        self._base_dir = base_dir
-
-    def run(self):
-        try:
-            app_new_dir, staged_ver = stage_patch_from_url(
-                self._info,
-                self._base_dir,
-                progress_cb=lambda done, total: self.progress_changed.emit(int(done), int(total)),
-            )
-            self.finished_ok.emit(app_new_dir, staged_ver)
-        except Exception as ex:
-            self.finished_err.emit(str(ex))
 
 # Thứ tự khớp với THEME_OPTIONS (id nút trong theme_group)
 THEME_MODES = ("light", "dark", "system")
@@ -619,125 +573,11 @@ class SystemSettingsDialog(QDialog):
             QMessageBox.warning(self, "Thất bại", f"Không thể cài đặt Extension:\n{msg}")
 
     def _action_check_update(self):
-        manifest_src = (
-            getattr(self.manager.settings, "update_manifest_url", "") or ""
-        ).strip() or SystemSettings().update_manifest_url
-
-        self.btn_check_update.setEnabled(False)
-        self.btn_check_update.setText("Đang kiểm tra...")
-        self._update_check_worker = _UpdateCheckWorker(manifest_src, self)
-        self._update_check_worker.finished_ok.connect(self._on_check_update_ok)
-        self._update_check_worker.finished_err.connect(self._on_check_update_err)
-        self._update_check_worker.start()
-
-    def _on_check_update_err(self, err_msg: str):
-        self.btn_check_update.setEnabled(True)
-        self.btn_check_update.setText("Cập nhật")
-        QMessageBox.warning(self, "Không thể kiểm tra cập nhật", f"Chi tiết lỗi:\n{err_msg}")
-
-    def _on_check_update_ok(self, info: UpdateInfo):
-        self.btn_check_update.setEnabled(True)
-        self.btn_check_update.setText("Cập nhật")
-
-        if not info.is_newer:
-            QMessageBox.information(
-                self,
-                "Đã là bản mới nhất",
-                f"Bạn đang sử dụng phiên bản mới nhất (v{APP_VERSION}).",
-            )
-            return
-
-        if info.requires_full_reinstall:
-            QMessageBox.warning(
-                self,
-                "Cần bản Portable đầy đủ",
-                f"Phiên bản mới v{info.version} yêu cầu Runtime ABI {info.min_runtime_abi} "
-                f"(hiện tại: {RUNTIME_ABI}).\n\nVui lòng tải gói Portable đầy đủ mới.",
-            )
-            return
-
-        size_mb = (
-            f"{info.patch_size_bytes / (1024 * 1024):.2f} MB"
-            if info.patch_size_bytes > 0
-            else "nhẹ (~1–2 MB)"
-        )
-        notes = info.changelog or "(Không có ghi chú phát hành)"
-        reply = QMessageBox.question(
+        UpdateController().check_updates(
             self,
-            f"Có bản cập nhật mới v{info.version}",
-            f"Phiên bản hiện tại: v{APP_VERSION}\n"
-            f"Phiên bản mới: v{info.version} ({size_mb})\n\n"
-            f"Nội dung thay đổi:\n{notes}\n\n"
-            "Bạn có muốn tải về và cập nhật ngay không?",
+            silent=False,
+            trigger_button=self.btn_check_update,
         )
-        if reply != QMessageBox.Yes:
-            return
-
-        base_dir = AppEnvironment.get_base_dir()
-        self._dl_progress = QProgressDialog("Đang tải gói cập nhật...", "Hủy", 0, 100, self)
-        self._dl_progress.setWindowTitle("Cập nhật phần mềm")
-        self._dl_progress.setWindowModality(Qt.WindowModal)
-        self._dl_progress.setMinimumDuration(0)
-        self._dl_progress.setValue(0)
-
-        self._update_dl_worker = _UpdateDownloadWorker(info, base_dir, self)
-        self._update_dl_worker.progress_changed.connect(self._on_download_progress)
-        self._update_dl_worker.finished_ok.connect(self._on_download_ok)
-        self._update_dl_worker.finished_err.connect(self._on_download_err)
-        self._update_dl_worker.start()
-
-    def _on_download_progress(self, done: int, total: int):
-        if getattr(self, "_dl_progress", None) is None:
-            return
-        if total > 0:
-            pct = max(0, min(100, int(done * 100 / total)))
-            self._dl_progress.setValue(pct)
-        else:
-            self._dl_progress.setRange(0, 0)
-
-    def _on_download_err(self, err_msg: str):
-        if getattr(self, "_dl_progress", None) is not None:
-            self._dl_progress.close()
-            self._dl_progress = None
-        QMessageBox.warning(self, "Tải cập nhật thất bại", f"Chi tiết lỗi:\n{err_msg}")
-
-    def _on_download_ok(self, _app_new_dir: str, staged_version: str):
-        if getattr(self, "_dl_progress", None) is not None:
-            self._dl_progress.setValue(100)
-            self._dl_progress.close()
-            self._dl_progress = None
-        self._confirm_apply_and_restart(staged_version)
-
-    def _confirm_apply_and_restart(self, staged_version: str):
-        base_dir = AppEnvironment.get_base_dir()
-        if not is_portable_frozen():
-            QMessageBox.information(
-                self,
-                "Đã kiểm chứng gói cập nhật",
-                f"Gói cập nhật v{staged_version} hợp lệ và đã được giải nén vào '_update_staging/app_new'.\n\n"
-                "Lưu ý: Cơ chế tự hoán đổi và khởi động lại chỉ áp dụng khi chạy bản Portable (.exe), "
-                "nên mã nguồn dev hiện tại được giữ nguyên.",
-            )
-            return
-
-        reply = QMessageBox.question(
-            self,
-            "Sẵn sàng cập nhật",
-            f"Bản cập nhật v{staged_version} đã sẵn sàng.\n"
-            "Ứng dụng sẽ đóng trong giây lát để hoán đổi tệp và tự khởi động lại.\n\n"
-            "Tiếp tục ngay?",
-        )
-        if reply != QMessageBox.Yes:
-            return
-
-        self.manager.save()
-        try:
-            launch_swap_and_restart(base_dir)
-        except Exception as ex:
-            QMessageBox.critical(self, "Lỗi áp dụng cập nhật", f"Không thể khởi chạy trình hoán đổi:\n{ex}")
-            return
-        import os
-        os._exit(0)
 
     def _action_reset_defaults(self):
         if QMessageBox.question(self, "Xác nhận", "Khôi phục toàn bộ thông số và phím tắt về mặc định ban đầu?") == QMessageBox.Yes:

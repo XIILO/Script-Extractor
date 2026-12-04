@@ -9,14 +9,18 @@ Dịch vụ Portable Hot-Update:
 """
 from __future__ import annotations
 
+import ast
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -24,6 +28,82 @@ from dataclasses import dataclass
 from typing import Callable
 
 from src.core.version import APP_VERSION, RUNTIME_ABI, is_newer_version
+
+
+class UpdateCancelledError(Exception):
+    """Người dùng đã hủy quá trình tải/cập nhật."""
+
+
+class UpdateEnvironmentError(RuntimeError):
+    """Môi trường không đủ điều kiện cập nhật (thiếu quyền ghi, thiếu dung lượng đĩa)."""
+
+
+def check_write_permission(base_dir: str) -> None:
+    """Kiểm tra thư mục cài đặt có quyền ghi trước khi tải/hoán đổi (tránh lỗi ở Program Files)."""
+    probe = os.path.join(base_dir, f".write_probe_{os.getpid()}")
+    try:
+        os.makedirs(base_dir, exist_ok=True)
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+    except OSError as ex:
+        raise UpdateEnvironmentError(
+            f"Không có quyền ghi vào thư mục ứng dụng:\n{base_dir}\n"
+            f"Hãy di chuyển thư mục ra ngoài Program Files hoặc chạy với quyền phù hợp.\n({ex})"
+        ) from ex
+
+
+def check_disk_space(base_dir: str, required_bytes: int) -> None:
+    """Kiểm tra dung lượng ổ đĩa trống (tối thiểu 50 MB hoặc 5 lần kích thước patch)."""
+    min_needed = max(50 * 1024 * 1024, int(required_bytes or 0) * 5)
+    try:
+        usage = shutil.disk_usage(base_dir)
+    except OSError:
+        return
+    if usage.free < min_needed:
+        free_mb = usage.free / (1024 * 1024)
+        need_mb = min_needed / (1024 * 1024)
+        raise UpdateEnvironmentError(
+            f"Ổ đĩa không đủ dung lượng trống để cập nhật (còn {free_mb:.1f} MB, cần tối thiểu {need_mb:.1f} MB)."
+        )
+
+
+def _urlopen_with_retry(
+    req: urllib.request.Request,
+    timeout: float,
+    retries: int = 3,
+    cancel_event: threading.Event | None = None,
+):
+    """Mở kết nối HTTP(S) có retry + backoff khi mạng chập chờn hoặc server trả 5xx/429."""
+    last_err: Exception | None = None
+    for attempt in range(retries):
+        if cancel_event is not None and cancel_event.is_set():
+            raise UpdateCancelledError("Đã hủy cập nhật.")
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as ex:
+            last_err = ex
+            if ex.code not in (429, 500, 502, 503, 504) or attempt >= retries - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as ex:
+            last_err = ex
+            if attempt >= retries - 1:
+                raise
+        time.sleep(1.0 * (attempt + 1))
+    assert last_err is not None
+    raise last_err
+
+
+def _verify_staged_python_sanity(app_new_dir: str) -> None:
+    """Kiểm chứng cú pháp Python các tệp cốt lõi vừa giải nén trước khi cho phép hoán đổi."""
+    for rel in ("src/core/version.py", "src/ui/main_window.py"):
+        target = os.path.join(app_new_dir, rel.replace("/", os.sep))
+        if os.path.isfile(target):
+            try:
+                with open(target, "r", encoding="utf-8") as f:
+                    ast.parse(f.read(), filename=rel)
+            except (SyntaxError, UnicodeDecodeError) as ex:
+                raise ValueError(f"Gói cập nhật chứa mã nguồn lỗi cú pháp ({rel}): {ex}") from ex
 
 
 @dataclass
@@ -110,7 +190,7 @@ def check_for_update(
             location,
             headers={"User-Agent": f"ScriptExtractor/{current_version}"},
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen_with_retry(req, timeout=timeout, retries=3) as resp:
             raw_bytes = resp.read()
         data = json.loads(raw_bytes.decode("utf-8"))
         source_dir = location.rsplit("/", 1)[0] + "/"
@@ -261,6 +341,8 @@ def stage_patch_from_zip(
             with zf.open(info, "r") as src_f, open(dest_path, "wb") as dst_f:
                 shutil.copyfileobj(src_f, dst_f)
 
+    _verify_staged_python_sanity(app_new_dir)
+
     version_py = os.path.join(app_new_dir, "src", "core", "version.py")
     staged_version = _extract_version_from_file(version_py)
 
@@ -280,49 +362,72 @@ def stage_patch_from_url(
     base_dir: str,
     progress_cb: Callable[[int, int], None] | None = None,
     timeout: float = 60.0,
+    cancel_event: threading.Event | None = None,
 ) -> tuple[str, str]:
-    """Tải gói patch từ HTTP(S) hoặc copy từ LAN/cục bộ rồi giải nén kiểm chứng."""
+    """Tải gói patch từ HTTP(S) hoặc copy từ LAN/cục bộ, hỗ trợ hủy tải và kiểm chứng đầy đủ."""
     if info.requires_full_reinstall:
         raise RuntimeError(
             f"Phiên bản {info.version} yêu cầu Runtime ABI {info.min_runtime_abi} "
             f"(hiện tại: {RUNTIME_ABI}). Vui lòng tải bản Portable đầy đủ."
         )
 
+    check_write_permission(base_dir)
+    check_disk_space(base_dir, info.patch_size_bytes)
+
     staging_dir = get_staging_dir(base_dir)
     os.makedirs(staging_dir, exist_ok=True)
     patch_zip = os.path.join(staging_dir, "patch.zip")
 
-    if _is_http_source(info.patch_url):
-        req = urllib.request.Request(
-            info.patch_url,
-            headers={"User-Agent": f"ScriptExtractor/{APP_VERSION}"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            total = int(resp.headers.get("Content-Length") or info.patch_size_bytes or 0)
-            downloaded = 0
-            with open(patch_zip, "wb") as out_f:
-                while True:
-                    chunk = resp.read(131072)
-                    if not chunk:
-                        break
-                    out_f.write(chunk)
-                    downloaded += len(chunk)
-                    if progress_cb is not None:
-                        progress_cb(downloaded, total)
-    else:
-        if not os.path.isfile(info.patch_url):
-            raise FileNotFoundError(f"Không tìm thấy tệp patch: {info.patch_url}")
-        total = os.path.getsize(info.patch_url)
-        shutil.copy2(info.patch_url, patch_zip)
-        if progress_cb is not None:
-            progress_cb(total, total)
+    try:
+        if _is_http_source(info.patch_url):
+            req = urllib.request.Request(
+                info.patch_url,
+                headers={"User-Agent": f"ScriptExtractor/{APP_VERSION}"},
+            )
+            with _urlopen_with_retry(req, timeout=timeout, retries=3, cancel_event=cancel_event) as resp:
+                total = int(resp.headers.get("Content-Length") or info.patch_size_bytes or 0)
+                downloaded = 0
+                with open(patch_zip, "wb") as out_f:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise UpdateCancelledError("Người dùng đã hủy tải bản cập nhật.")
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        downloaded += len(chunk)
+                        if progress_cb is not None:
+                            progress_cb(downloaded, total)
+        else:
+            if not os.path.isfile(info.patch_url):
+                raise FileNotFoundError(f"Không tìm thấy tệp patch: {info.patch_url}")
+            if cancel_event is not None and cancel_event.is_set():
+                raise UpdateCancelledError("Người dùng đã hủy tải bản cập nhật.")
+            total = os.path.getsize(info.patch_url)
+            shutil.copy2(info.patch_url, patch_zip)
+            if progress_cb is not None:
+                progress_cb(total, total)
 
-    return stage_patch_from_zip(
-        patch_zip,
-        base_dir,
-        expected_sha256=info.patch_sha256,
-        current_abi=RUNTIME_ABI,
-    )
+        if info.patch_size_bytes > 0:
+            actual_size = os.path.getsize(patch_zip)
+            if actual_size != info.patch_size_bytes:
+                raise ValueError(
+                    f"Kích thước tệp tải về không khớp (kỳ vọng {info.patch_size_bytes} bytes, nhận {actual_size} bytes)."
+                )
+
+        return stage_patch_from_zip(
+            patch_zip,
+            base_dir,
+            expected_sha256=info.patch_sha256,
+            current_abi=RUNTIME_ABI,
+        )
+    except Exception:
+        if os.path.isfile(patch_zip):
+            try:
+                os.remove(patch_zip)
+            except OSError:
+                pass
+        raise
 
 
 def launch_swap_and_restart(
@@ -378,7 +483,7 @@ try {{
     Start-Sleep -Milliseconds 400
 
     $swapped = $false
-    for ($attempt = 1; $attempt -le 5; $attempt++) {{
+    for ($attempt = 1; $attempt -le 10; $attempt++) {{
         try {{
             if (Test-Path $BakDir) {{
                 Remove-Item -Path $BakDir -Recurse -Force
@@ -394,17 +499,17 @@ try {{
             if ((Test-Path $BakDir) -and (-not (Test-Path $AppDir))) {{
                 try {{ Move-Item -Path $BakDir -Destination $AppDir -Force }} catch {{}}
             }}
-            Start-Sleep -Milliseconds 400
+            Start-Sleep -Milliseconds 500
         }}
     }}
 
     if ($swapped) {{
         Write-Log "Hoan doi thanh cong -> khoi dong lai app."
-        if ($ExePath -and $ExePath.ToLower().EndsWith('.exe') -and (Test-Path $ExePath)) {{
-            Start-Process -FilePath $ExePath -WorkingDirectory $BaseDir
-        }}
     }} else {{
-        Write-Log "Khong the hoan doi sau 5 lan thu."
+        Write-Log "Khong the hoan doi sau 10 lan thu -> khoi dong lai ban on dinh."
+    }}
+    if ($ExePath -and $ExePath.ToLower().EndsWith('.exe') -and (Test-Path $ExePath)) {{
+        Start-Process -FilePath $ExePath -WorkingDirectory $BaseDir
     }}
 }} catch {{
     Write-Log "Loi nghiem trong: $($_.Exception.Message)"
@@ -444,7 +549,7 @@ try {{
 
 
 def mark_boot_verified(base_dir: str) -> bool:
-    """Xóa các cờ .pending_verify và .booting sau khi ứng dụng khởi động ổn định."""
+    """Xóa các cờ .pending_verify, .booting và dọn _update_staging thừa sau khi khởi động ổn định."""
     app_dir = get_app_dir(base_dir)
     removed = False
     for name in (".pending_verify", ".booting"):
@@ -455,6 +560,9 @@ def mark_boot_verified(base_dir: str) -> bool:
                 removed = True
             except OSError:
                 pass
+    staging_dir = get_staging_dir(base_dir)
+    if os.path.isdir(staging_dir):
+        shutil.rmtree(staging_dir, ignore_errors=True)
     return removed
 
 

@@ -8,6 +8,7 @@ GitHub Actions sẽ tự động build file patch .zip + latest.json và đăng 
 from __future__ import annotations
 
 import argparse
+import compileall
 import os
 import re
 import subprocess
@@ -46,11 +47,24 @@ def main():
     args = parser.parse_args()
 
     clean_ver = args.version.strip().lstrip("vV")
-    if not clean_ver:
-        print("Phiên bản không hợp lệ.", file=sys.stderr)
+    if not re.match(r"^\d+\.\d+\.\d+$", clean_ver):
+        print(f"Phiên bản '{args.version}' không đúng định dạng X.Y.Z (ví dụ: 2.1.6).", file=sys.stderr)
         sys.exit(1)
 
     tag_name = f"v{clean_ver}"
+    tag_exists = subprocess.run(
+        ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag_name}"],
+        cwd=BASE_DIR,
+        capture_output=True,
+    )
+    if tag_exists.returncode == 0:
+        print(f"Tag '{tag_name}' đã tồn tại! Hãy chọn số phiên bản mới hơn.", file=sys.stderr)
+        sys.exit(1)
+
+    if not compileall.compile_dir(os.path.join(BASE_DIR, "src"), quiet=1):
+        print("Phát hiện lỗi cú pháp Python trong src/. Đã hủy phát hành!", file=sys.stderr)
+        sys.exit(1)
+
     _update_version_file(clean_ver)
 
     _run(["git", "add", "-A"])

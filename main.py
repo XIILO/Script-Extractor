@@ -24,7 +24,12 @@ def _bootstrap_external_app(base_dir: str | None = None, is_frozen: bool | None 
     booting_flag = os.path.join(app_dir, ".booting")
 
     rolled_back = False
-    if os.path.isfile(booting_flag) and os.path.isdir(os.path.join(bak_dir, "src")):
+    has_backup = os.path.isdir(os.path.join(bak_dir, "src"))
+    app_broken = not os.path.isdir(os.path.join(app_dir, "src"))
+
+    # Case A: Bản mới crash lúc khởi động (.booting còn) + có app_bak -> khôi phục app_bak
+    # Case B: Mất điện giữa chừng khi hoán đổi (mất app/src) + có app_bak -> khôi phục app_bak
+    if (os.path.isfile(booting_flag) or app_broken) and has_backup:
         failed_dir = os.path.join(root_dir, "app_failed")
         try:
             if os.path.exists(failed_dir):
@@ -37,6 +42,17 @@ def _bootstrap_external_app(base_dir: str | None = None, is_frozen: bool | None 
                 fp = os.path.join(app_dir, name)
                 if os.path.isfile(fp):
                     os.remove(fp)
+            rolled_back = True
+        except Exception:
+            pass
+    # Case C: Bản mới crash lúc khởi động (.booting còn) nhưng KHÔNG có app_bak -> cô lập app/ để chạy bytecode gốc trong .exe
+    elif os.path.isfile(booting_flag) and not has_backup:
+        failed_dir = os.path.join(root_dir, "app_failed")
+        try:
+            if os.path.exists(failed_dir):
+                shutil.rmtree(failed_dir, ignore_errors=True)
+            if os.path.exists(app_dir):
+                os.replace(app_dir, failed_dir)
             rolled_back = True
         except Exception:
             pass

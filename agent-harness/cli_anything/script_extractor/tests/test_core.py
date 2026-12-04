@@ -914,7 +914,7 @@ def test_transcribe_offsets_and_cli_flags():
     from cli_anything.script_extractor.script_extractor_cli import cli
     from src.core.types import ProcessingOptions
 
-    assert ProcessingOptions().timestamp_offset_end == 0.35
+    assert ProcessingOptions().timestamp_offset_end == 2.0
     runner = CliRunner()
     res = runner.invoke(cli, ["transcribe", "run", "--help"])
     assert res.exit_code == 0

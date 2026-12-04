@@ -117,6 +117,7 @@ class SystemSettings:
     recent_projects: List[str] = field(default_factory=list)  # Đường dẫn .sesproj, mới mở nhất trước (trang chủ)
     update_manifest_url: str = "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json"
     auto_check_updates: bool = True
+    skipped_update_version: str = ""
 
 
 class SystemSettingsManager:
