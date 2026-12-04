@@ -42,6 +42,8 @@
     "play_pause_k": "K",
     "step_backward": "J",
     "step_forward": "L",
+    "play_around": "Shift+K",
+    "play_in_out": "Ctrl+Space",
     "step_backward_fast": "Shift+Left",
     "step_forward_fast": "Shift+Right",
     "toggle_mute": "Alt+M",
@@ -93,5 +95,7 @@
     "C:\\Users\\lebin\\Documents\\Script Extractor Studio\\Dự án mới 2\\Dự án mới 2.sesproj",
     "C:\\Users\\Admin\\Documents\\Script Extractor Studio\\video anh lĩnh\\video anh lĩnh.sesproj"
   ],
-  "update_manifest_url": ""
+  "update_manifest_url": "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json",
+  "auto_check_updates": true,
+  "skipped_update_version": ""
 }

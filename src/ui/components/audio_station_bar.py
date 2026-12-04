@@ -146,12 +146,9 @@ class AudioStationBar(QFrame):
         self.sync_timer.timeout.connect(self._sync_audio_loop)
         self._last_emitted_pos: int = -1
 
-        # Gom các lệnh tua video nặng khi đang kéo Playhead (tối đa ~9 lần/giây) để kéo chuột mượt 60fps
-        self._scrub_video_timer = QTimer(self)
-        self._scrub_video_timer.setSingleShot(True)
-        self._scrub_video_timer.setInterval(110)
-        self._scrub_video_timer.timeout.connect(self._flush_scrub_video_seek)
-        self._pending_scrub_video_ms: int | None = None
+        # Tăng mỗi khi người dùng tự điều khiển phát/seek: mixdown nền xong sẽ không kéo playhead về chỗ cũ
+        self._transport_epoch = 0
+        self._rebuild_epoch = 0
 
         # Timer tua ngược cho phím J (Shuttle Left -1x/-2x/-4x chuẩn Premiere)
         self._reverse_shuttle_timer = QTimer(self)
@@ -516,8 +513,17 @@ class AudioStationBar(QFrame):
                 self.timeline_canvas.set_clip_peaks(p, peaks)
         self.timeline_canvas.refresh_layout()
         self.audio_loaded.emit(clips[0]["path"], total)
+        user_moved = self._transport_epoch != self._rebuild_epoch
+        if user_moved:
+            # Trong lúc dựng mixdown người dùng đã kéo kim / bấm phát: giữ đúng chỗ họ đang đứng
+            resume = self.is_playing
+            seek_pos = int(round(getattr(self.timeline_canvas, "current_pos_ms", seek_pos) or 0))
+            if resume:
+                self.pause(sync_canvas=False)
+        else:
+            resume = was_playing
         self.seek(min(seek_pos, total))
-        if was_playing:
+        if resume:
             self.toggle_play()
 
     @staticmethod
@@ -591,6 +597,7 @@ class AudioStationBar(QFrame):
         pos = canvas_pos if (canvas_pos > 0 or eng_pos <= 0) else eng_pos
         was_playing = self.is_playing
         self.pause()
+        self._rebuild_epoch = self._transport_epoch
 
         total = max(1000, seq.end_ms())
         self.timeline_canvas.set_duration(total, keep_view=True)
@@ -783,25 +790,24 @@ class AudioStationBar(QFrame):
         """Khởi động phát tiến tại start_pos với tốc độ rate (1x/2x/4x chuẩn Premiere)."""
         import time
         self._reverse_shuttle_timer.stop()
-        self._scrub_video_timer.stop()
-        self._pending_scrub_video_ms = None
         dur = max(0, int(self.audio_engine.real_duration_ms))
         start_pos = max(0, min(dur, int(start_pos)))
         self._shuttle_rate = float(rate)
         self.audio_engine.set_playback_rate(self._shuttle_rate)
         eng_pos = self.audio_engine.get_position_ms()
         use_pcm = bool(getattr(self.audio_engine, "using_pcm", False))
-        pcm_dirty = bool(use_pcm and getattr(self.audio_engine._pcm_player, "_seek_dirty", False))
-        did_seek = force_seek or pcm_dirty or abs(eng_pos - start_pos) > 20 or self.audio_engine.reached_end
         now = time.perf_counter()
         self._play_anchor_ms = start_pos
         self._last_raw_pos = eng_pos
         self._last_sync_perf_time = now
         self._smooth_pos_ms = float(start_pos)
         self._last_frame_perf = now
-        self._clock_locked = use_pcm or (not did_seek)
+        self._clock_locked = use_pcm
+        self._transport_epoch += 1
         self.timeline_canvas.set_position(start_pos)
-        self.audio_engine.play(start_pos if did_seek else None)
+        # Luôn truyền vị trí kim: trước đây chỉ truyền khi vị trí "đọc được" lệch >20ms, mà số đọc đó bị seek-guard
+        # che (trả về đích trong 1.2s) nên player phát từ chỗ cũ rồi kim giật về khi guard hết hạn.
+        self.audio_engine.play(start_pos)
         self.is_playing = True
         self.btn_play.setIcon(get_icon("pause", "#ffffff", 14))
         self.btn_play.setObjectName("primaryButton")
@@ -812,6 +818,7 @@ class AudioStationBar(QFrame):
     def toggle_play(self):
         if not self.audio_engine.is_loaded:
             return
+        self._transport_epoch += 1
         if self.is_playing or self._reverse_shuttle_timer.isActive():
             self.pause()
             return
@@ -950,8 +957,7 @@ class AudioStationBar(QFrame):
         self._resume_after_scrub = False
         was_clock_locked = self._clock_locked
         self._clock_locked = False
-        self._scrub_video_timer.stop()
-        self._pending_scrub_video_ms = None
+        self.audio_engine.end_scrub()
         was_rev = self._reverse_shuttle_timer.isActive()
         self._reverse_shuttle_timer.stop()
         self._play_around_return_ms = None
@@ -1000,17 +1006,13 @@ class AudioStationBar(QFrame):
         self._last_frame_perf = now
         self._clock_locked = False
         self._last_emitted_pos = ms
+        self._transport_epoch += 1
+        self.audio_engine.end_scrub()
         self.audio_engine.seek(ms)
         self.timeline_canvas.set_position(ms)
         self._update_time_label(ms)
         self.playback_position_changed.emit(ms)
         self.seek_requested.emit(ms)
-
-    def _flush_scrub_video_seek(self):
-        ms = self._pending_scrub_video_ms
-        self._pending_scrub_video_ms = None
-        if ms is not None and self.audio_engine.is_loaded and self.audio_engine.has_video:
-            self.audio_engine.sync_video_frame(ms, False)
 
     def _on_timeline_seek(self, ms: int):
         if not self.audio_engine.is_loaded:
@@ -1036,17 +1038,14 @@ class AudioStationBar(QFrame):
 
         self._update_time_label(ms)
 
+        self._transport_epoch += 1
         if scrubbing:
             self.audio_engine.seek(ms, sync_video=False)
-            if self.audio_engine.has_video:
-                self._pending_scrub_video_ms = ms
-                if not self._scrub_video_timer.isActive():
-                    self._scrub_video_timer.start()
+            self.audio_engine.scrub_video(ms)
             self.playback_position_changed.emit(ms)
             return
 
-        self._scrub_video_timer.stop()
-        self._pending_scrub_video_ms = None
+        self.audio_engine.end_scrub()
         self._last_scrub_seek_perf = now
         self.audio_engine.seek(ms, sync_video=True)
         self.seek_requested.emit(ms)

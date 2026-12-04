@@ -4,7 +4,7 @@ import os
 import sys
 import time
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices, QAudioFormat, QAudioSink, QAudio
-from PySide6.QtCore import QUrl, QIODevice, QBuffer, QByteArray, QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import Qt, QUrl, QIODevice, QBuffer, QByteArray, QObject, QRunnable, QThreadPool, Signal, Slot
 
 from src.core.logger import logger
 from src.audio.media_io import VIDEO_EXTENSIONS, probe_media_file, get_accurate_audio_duration_ms
@@ -14,6 +14,10 @@ VIDEO_DRIFT_PLAYING_MS = 280
 VIDEO_DRIFT_PAUSED_MS = 60
 VIDEO_DRIFT_RESYNC_INTERVAL_SEC = 1.5
 PCM_SAMPLE_RATE = 44100
+PCM_SINK_BUFFER_SEC = 0.25
+# Scrub preview: chỉ gửi lệnh seek kế tiếp khi frame của lệnh trước đã lên hình (latest-wins, không dồn hàng đợi
+# giải mã). Quá hạn này mà chưa có frame (GOP dài / HEVC) thì vẫn gửi để hình không đứng im.
+SCRUB_SEEK_TIMEOUT_SEC = 0.25
 
 _PLAYING = QMediaPlayer.PlaybackState.PlayingState
 
@@ -21,7 +25,8 @@ _PLAYING = QMediaPlayer.PlaybackState.PlayingState
 class _LowLatencyPcmPlayer:
     """
     Bộ phát PCM thuần C++ (QBuffer + QByteArray + QAudioSink WASAPI):
-    - Thread âm thanh C++ đọc trực tiếp từ QBuffer, tuyệt đối KHÔNG chạm Python GIL khi đang phát/vẽ UI.
+    - QAudioSink đọc thẳng từ QBuffer bằng C++, nhưng việc nạp chạy trên event loop của thread UI:
+      buffer phải đủ lớn (PCM_SINK_BUFFER_SEC) để UI khựng không làm cạn tiếng.
     - Seek khi đang dừng chỉ đánh dấu _seek_dirty (0ms, không reset WASAPI liên tục khi scrub).
     """
 
@@ -61,8 +66,10 @@ class _LowLatencyPcmPlayer:
         if not dev.isFormatSupported(fmt):
             return False
         self.sink = QAudioSink(dev, fmt)
-        # Buffer ~40ms theo đúng sample_rate: giảm trễ WASAPI mà vẫn ổn định
-        buf_bytes = max(1280, int(self._sample_rate * 2 * 0.04)) & ~1
+        # QAudioSink pull-mode được nạp dữ liệu trên thread UI: buffer 40ms cũ bị cạn mỗi khi UI khựng >40ms
+        # (vẽ timeline/sóng âm) -> tiếng giật. 250ms chịu được khựng ~200ms; processedUSecs vẫn tính theo
+        # mẫu đã phát nên kim không lệch thêm theo buffer.
+        buf_bytes = max(1280, int(self._sample_rate * 2 * PCM_SINK_BUFFER_SEC)) & ~1
         self.sink.setBufferSize(buf_bytes)
         self.sink.setVolume(0.0 if self._muted else self._volume)
         return True
@@ -182,26 +189,31 @@ class _LowLatencyPcmPlayer:
             return float(self._anchor_ms)
         now = time.perf_counter()
         proc_usec = max(0, int(self.sink.processedUSecs()))
+        last_proc = int(getattr(self, "_last_proc_usec", self._sink_base_usec))
+        if proc_usec < last_proc:
+            # WASAPI reset bộ đếm sau reset()/start() (bất đồng bộ): nối tiếp mốc, không để kim giật về 0
+            self._sink_base_usec = proc_usec - max(0, last_proc - self._sink_base_usec)
+        self._last_proc_usec = proc_usec
         hw_ms = float(self._anchor_ms) + max(0.0, (proc_usec - self._sink_base_usec) / 1000.0)
         smooth_ms = float(getattr(self, "_smooth_ms", self._anchor_ms))
         smooth_perf = float(getattr(self, "_smooth_perf", now))
-        dt_ms = min(50.0, max(0.0, (now - smooth_perf) * 1000.0))
+        # Đồng hồ tường thật (không kẹp 50ms như trước): UI khựng 100-300ms thì kim vẫn theo kịp tiếng,
+        # không tụt lại rồi kéo video lùi theo. Chỉ chặn trên 1s cho trường hợp máy ngủ/treo dài.
+        dt_ms = min(1000.0, max(0.0, (now - smooth_perf) * 1000.0))
         self._smooth_perf = now
 
         pred = smooth_ms + dt_ms
-        if abs(hw_ms - pred) > 150.0:
-            # WASAPI counter glitch sau reset/seek: không để nhảy vọt chạm cuối track hoặc giật về 0,
-            # mà re-baseline lại mốc phần cứng theo tiến trình mượt hiện tại.
-            self._sink_base_usec = proc_usec
-            self._last_proc_usec = proc_usec
-            self._anchor_ms = int(round(pred))
-            smooth_ms = pred
-        elif proc_usec > self._sink_base_usec:
-            converged = pred + (hw_ms - pred) * 0.12
-            # Đơn điệu tăng: không bao giờ giật lùi khi processedUSecs cập nhật theo khối buffer
-            smooth_ms = max(smooth_ms, converged)
+        if proc_usec <= self._sink_base_usec:
+            # Sink chưa đẩy mẫu nào ra loa (vừa start/resume): giữ kim tại mốc để hình không chạy trước tiếng
+            smooth_ms = min(pred, float(self._anchor_ms) + 120.0)
         else:
-            smooth_ms = pred
+            err = hw_ms - pred
+            if abs(err) > 250.0:
+                # Lệch lớn thật sự: đồng hồ phần cứng là chuẩn (tiếng đang phát ở đó)
+                smooth_ms = hw_ms
+            else:
+                # processedUSecs nhảy theo khối buffer ~40ms: hội tụ dần, đơn điệu tăng để kim không giật lùi
+                smooth_ms = max(smooth_ms, pred + err * 0.15)
 
         pos_f = max(0.0, min(float(self.duration_ms), smooth_ms))
         self._smooth_ms = pos_f
@@ -273,6 +285,18 @@ class _LowLatencyPcmPlayer:
 
 class _PcmSignals(QObject):
     pcm_ready = Signal(int, bytes, int, int)
+
+
+class _FrameRelay(QObject):
+    """Nhận videoFrameChanged (có thể từ thread render) và gọi callback trên thread UI."""
+
+    def __init__(self, callback):
+        super().__init__()
+        self._callback = callback
+
+    @Slot()
+    def on_frame(self, *_):
+        self._callback()
 
 
 class _PcmDecodeWorker(QRunnable):
@@ -379,6 +403,11 @@ class AudioEngine:
         self._pcm_player = _LowLatencyPcmPlayer()
         self._pcm_signals = _PcmSignals()
         self._pcm_signals.pcm_ready.connect(self._on_pcm_ready)
+        self._scrub_target_ms: int | None = None
+        self._scrub_issued_ms: int | None = None
+        self._scrub_shown_ms: int | None = None
+        self._scrub_issued_at: float = 0.0
+        self._frame_relay = _FrameRelay(self._on_video_frame_shown)
 
     @property
     def using_pcm(self) -> bool:
@@ -421,6 +450,49 @@ class AudioEngine:
     def set_video_output(self, video_widget):
         self.video_surface = video_widget
         self.player.setVideoOutput(video_widget)
+        sink = video_widget.videoSink() if hasattr(video_widget, "videoSink") else None
+        if sink is not None:
+            # Frame có thể được phát từ thread render: chuyển về thread UI rồi mới seek tiếp
+            sink.videoFrameChanged.connect(self._frame_relay.on_frame, Qt.ConnectionType.QueuedConnection)
+
+    # --- Scrub preview (kéo playhead thấy từng frame như Premiere) ---
+    def scrub_video(self, pos_ms: int) -> None:
+        """Xem trước frame tại pos_ms khi đang kéo playhead. Lệnh mới nhất thắng, không dồn hàng đợi seek."""
+        if not self.is_loaded or not self.has_video or not self.video_surface:
+            return
+        self._scrub_target_ms = max(0, min(int(pos_ms), self.real_duration_ms))
+        inflight = (
+            self._scrub_issued_ms is not None
+            and time.perf_counter() - self._scrub_issued_at < SCRUB_SEEK_TIMEOUT_SEC
+        )
+        if not inflight:
+            self._issue_scrub_seek()
+
+    def _issue_scrub_seek(self) -> None:
+        target = self._scrub_target_ms
+        if target is None or target == self._scrub_shown_ms:
+            self._scrub_issued_ms = None
+            return
+        self._scrub_issued_ms = target
+        self._scrub_issued_at = time.perf_counter()
+        if self.video_segments:
+            self.sync_video_frame(target, False)
+        else:
+            # 1 clip chạy thẳng: self.player giữ cả hình lẫn tiếng, seek khi đang dừng sẽ vẽ frame tại đó
+            self.player.setPosition(target)
+
+    def _on_video_frame_shown(self) -> None:
+        if self._scrub_issued_ms is None:
+            return
+        self._scrub_shown_ms = self._scrub_issued_ms
+        self._scrub_issued_ms = None
+        if self._scrub_target_ms is not None:
+            self._issue_scrub_seek()
+
+    def end_scrub(self) -> None:
+        self._scrub_target_ms = None
+        self._scrub_issued_ms = None
+        self._scrub_shown_ms = None
 
     def set_video_blank_callback(self, cb):
         self._video_blank_cb = cb
@@ -753,6 +825,7 @@ class AudioEngine:
         at_end = self._reached_end or self.player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia
         self._reached_end = False
         self._want_playing = True
+        self.end_scrub()
         if start_real_ms is not None:
             self._last_seek_ms = max(0, min(int(start_real_ms), self.real_duration_ms))
             self._last_drift_sync_time = 0.0
@@ -865,5 +938,6 @@ class AudioEngine:
         self._pending_video_seek_ms = None
         self._pending_audio_seek_ms = None
         self._last_drift_sync_time = 0.0
+        self.end_scrub()
         self.is_loaded = False
         self.has_video = False
