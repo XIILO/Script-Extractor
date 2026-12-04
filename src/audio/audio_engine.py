@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Bộ phát audio/video cho UI (Qt Multimedia). Xử lý media thuần nằm ở src.audio.media_io."""
 import os
+import sys
 import time
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices, QAudioFormat, QAudioSink, QAudio
 from PySide6.QtCore import QUrl, QIODevice, QBuffer, QByteArray, QObject, QRunnable, QThreadPool, Signal
@@ -686,6 +687,22 @@ class AudioEngine:
         """QMediaPlayer đã tự dừng ở cuối file (chỉ áp dụng khi không phát qua PCM)."""
         return bool(self._reached_end and not self._use_pcm)
 
+    @staticmethod
+    def _is_windows_media_backend() -> bool:
+        backend = os.environ.get("QT_MEDIA_BACKEND", "").strip().lower()
+        if backend == "windows":
+            return True
+        if backend == "ffmpeg":
+            return False
+        if getattr(sys, "frozen", False):
+            import PySide6
+            pyside_dir = os.path.dirname(PySide6.__file__)
+            return not any(
+                fn.lower().startswith("avcodec-") and fn.lower().endswith(".dll")
+                for fn in os.listdir(pyside_dir)
+            )
+        return False
+
     def play(self, start_real_ms: int | None = None):
         if not self.is_loaded:
             return
@@ -704,7 +721,9 @@ class AudioEngine:
             target = max(0, min(int(start_real_ms or 0), self.real_duration_ms))
             self._seek_guard_target_ms = target
             self._seek_guard_until = time.perf_counter() + 1.2
-            # Ở EndOfMedia QMediaPlayer đã dừng hẳn: luôn đặt lại vị trí trước khi play để không đứng đen màn
+            if at_end and self._is_windows_media_backend():
+                # Windows Media Foundation plugin hay treo ở EndOfMedia: stop() trước để reset topology
+                self.player.stop()
             if at_end or abs(self.player.position() - target) > 20:
                 self.player.setPosition(target)
         self.player.play()

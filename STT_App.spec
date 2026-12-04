@@ -136,9 +136,6 @@ def _filter_lean_binaries(bin_toc):
 
         if any(x in dest_lower for x in fat_dll_patterns):
             continue
-        # Chặn FFmpeg bản trùng của PySide6 (vì QtMultimedia trên Windows dùng windowsmediaplugin.dll)
-        if dest_lower.startswith('pyside6/') and any(k in base_name for k in ('avcodec-', 'avformat-', 'avutil-', 'swresample-', 'swscale-')):
-            continue
         # Chống nhân đôi cublas trong thư mục con nvidia/
         if base_name.startswith(('cublas64', 'cublaslt64')):
             if base_name in seen_nvidia_dlls:

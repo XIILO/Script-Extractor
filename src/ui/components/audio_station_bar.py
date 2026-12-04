@@ -867,7 +867,7 @@ class AudioStationBar(QFrame):
         now = time.perf_counter()
 
         if self.is_playing:
-            dt_ms = max(0.0, min(50.0, (now - self._last_frame_perf) * 1000.0))
+            dt_ms = max(0.0, min(250.0, (now - self._last_frame_perf) * 1000.0))
             self._last_frame_perf = now
             if getattr(self.audio_engine, "_use_pcm", False):
                 # PcmAudioPlayer.position_ms_f() đã tự khoá pha đơn điệu theo đồng hồ WASAPI
@@ -876,22 +876,23 @@ class AudioStationBar(QFrame):
                 self._last_sync_perf_time = now
                 pos_f = min(float(dur), max(0.0, raw_pos_f))
                 pos = int(round(pos_f))
-            elif True:
-                # Đồng hồ thời gian thực: kim luôn tiến đều theo perf_counter, chỉ neo lại theo position() của
-                # QMediaPlayer (vốn cập nhật thưa, theo khối). Trễ sau thì bắt kịp ngay; lệch lùi chỉ sửa khi
-                # là lệch thật (không phải số 0 cũ sau seek) để không bao giờ giật về đầu track.
+            else:
+                # Đồng hồ thời gian thực: tiến theo perf_counter (không giới hạn 50ms gây trễ sau khung hình nặng)
+                # và bám chặt mốc QMediaPlayer ngay khi có tick mới để video không bao giờ chạy nhanh hơn kim.
                 self._clock_locked = True
                 pred = min(float(dur), self._smooth_pos_ms + dt_ms)
                 if raw_pos != self._last_raw_pos:
                     self._last_raw_pos = raw_pos
                     self._last_sync_perf_time = now
                     err = raw_pos_f - pred
-                    if err > 200.0:
+                    if err > 80.0:
                         pred = raw_pos_f
+                    elif err > 20.0:
+                        pred = pred + err * 0.65
                     elif err < -600.0 and raw_pos_f > 500.0:
                         pred = raw_pos_f
-                    elif abs(err) <= 200.0:
-                        pred = max(self._smooth_pos_ms, pred + err * 0.25)
+                    elif -250.0 <= err < -20.0:
+                        pred = max(self._smooth_pos_ms, pred + err * 0.35)
                 self._smooth_pos_ms = min(float(dur), max(0.0, pred))
                 pos_f = self._smooth_pos_ms
                 pos = int(round(pos_f))
