@@ -71,6 +71,7 @@ class MediaStudioPanel(QFrame):
         layout.addWidget(self.audio_station, 0)
 
         self.audio_station.set_video_output(self.video_preview.video_output_widget)
+        self.audio_station.audio_engine.set_video_blank_callback(self.video_preview.set_video_blank)
 
     def _wire_internal_signals(self):
         self.audio_station.playback_position_changed.connect(self._on_playhead_advanced)

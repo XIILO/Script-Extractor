@@ -344,7 +344,15 @@ class AudioEngine:
 
         self.video_player = QMediaPlayer()
         self.video_player.mediaStatusChanged.connect(self._on_video_media_status_changed)
+        self.player.playbackStateChanged.connect(
+            lambda st: self._enforce_stopped_guard(self.player, st)
+        )
+        self.video_player.playbackStateChanged.connect(
+            lambda st: self._enforce_stopped_guard(self.video_player, st)
+        )
         self.video_surface = None
+        self._video_blank_cb = None
+        self._is_video_blank = False
         self.video_segments: list[dict] = []
         self._current_video_path: str | None = None
         self._pending_video_seek_ms: int | None = None
@@ -404,6 +412,24 @@ class AudioEngine:
     def set_video_output(self, video_widget):
         self.video_surface = video_widget
         self.player.setVideoOutput(video_widget)
+
+    def set_video_blank_callback(self, cb):
+        self._video_blank_cb = cb
+
+    def _set_video_blank(self, blank: bool):
+        b = bool(blank)
+        if self._is_video_blank == b:
+            return
+        self._is_video_blank = b
+        if self._video_blank_cb is not None:
+            try:
+                self._video_blank_cb(b)
+            except Exception:
+                pass
+
+    def _enforce_stopped_guard(self, player: QMediaPlayer, state: QMediaPlayer.PlaybackState):
+        if state == _PLAYING and not self._want_playing:
+            player.pause()
 
     def set_volume(self, volume: float):
         self._user_volume = max(0.0, min(1.0, float(volume)))
@@ -488,6 +514,7 @@ class AudioEngine:
         if self.real_duration_ms <= 0:
             self.real_duration_ms = max(1000, self.player.duration())
         self.is_loaded = True
+        self._set_video_blank(False)
         # 1 clip video chạy thẳng: giữ đồng bộ A/V phần cứng gốc của QMediaPlayer, không tách PCM gây giật/lệch tiếng
         if not (is_single_direct and self.has_video):
             QThreadPool.globalInstance().start(_PcmDecodeWorker(self._load_gen, file_path, self._pcm_signals))
@@ -578,22 +605,14 @@ class AudioEngine:
         for seg in self.video_segments:
             if seg["start_ms"] <= pos_ms < seg["end_ms"]:
                 return seg
-        if not self.video_segments:
-            return None
-        last = max(self.video_segments, key=lambda s: s["end_ms"])
-        if pos_ms >= last["end_ms"]:
-            return last
-        first = min(self.video_segments, key=lambda s: s["start_ms"])
-        # Khoảng trống giữa hai clip trên timeline phi tuyến: không có hình nào để hiện
-        return first if pos_ms < first["start_ms"] else None
+        return None
 
     @staticmethod
     def _set_playing(player: QMediaPlayer, playing: bool) -> None:
         if playing and player.playbackState() != _PLAYING:
             player.play()
         elif not playing:
-            if player.playbackState() == _PLAYING:
-                player.pause()
+            player.pause()
 
     def sync_video_frame(self, pos_ms: int, is_playing: bool):
         """Chọn clip video theo playhead, hoán nguồn khi sang clip khác và kéo lại khi lệch."""
@@ -602,6 +621,7 @@ class AudioEngine:
         effective_playing = bool(is_playing and self._want_playing)
 
         if not self.video_segments:
+            self._set_video_blank(False)
             if self._use_pcm:
                 # 1 clip video chạy trên self.player (đã tắt tiếng): đồng bộ hình theo đồng hồ PCM
                 self._set_playing(self.player, effective_playing)
@@ -619,8 +639,10 @@ class AudioEngine:
 
         seg = self._segment_at(pos_ms)
         if not seg or not seg["has_video"]:
-            self._set_playing(self.video_player, False)
+            self.video_player.pause()
+            self._set_video_blank(True)
             return
+        self._set_video_blank(False)
 
         # Clip đổi tốc độ / đã trim in_ms: tiếng đã cắt/kéo giãn sẵn trong mixdown, hình thì bù in_ms
         in_clip_pos_ms = int(seg.get("in_ms", 0) + max(0, pos_ms - seg["start_ms"]) * seg["speed"])

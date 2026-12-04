@@ -25,6 +25,7 @@ class VideoPreviewWidget(QWidget):
         super().__init__(parent)
         self._is_fullscreen = False
         self._has_video = False
+        self._is_blank = False
         self._has_received_frame = False
         self._current_text = ""
         self._video_file_name = ""
@@ -59,6 +60,13 @@ class VideoPreviewWidget(QWidget):
         self._video_widget.setPalette(pal)
         self._video_widget.setAutoFillBackground(True)
         self._stack.addWidget(self._video_widget)
+
+        # Trang 2: Khoảng đen thuần (chuẩn Premiere khi playhead ở trên clip bị Disable, track ẩn, hoặc khoảng trống)
+        self._black_widget = QWidget(self)
+        self._black_widget.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._black_widget.setPalette(pal)
+        self._black_widget.setAutoFillBackground(True)
+        self._stack.addWidget(self._black_widget)
         self._stack.setCurrentIndex(0)
 
         self.video_sink: QVideoSink = self._video_widget.videoSink()
@@ -239,16 +247,31 @@ class VideoPreviewWidget(QWidget):
         """Trả về QVideoWidget phần cứng để QMediaPlayer render trực tiếp bằng GPU (D3D11/RHI)."""
         return self._video_widget
 
+    def set_video_blank(self, blank: bool):
+        """Hiện nền đen thuần khi playhead nằm trên clip bị Disable/ẩn hoặc khoảng trống."""
+        b = bool(blank)
+        if self._is_blank == b:
+            return
+        self._is_blank = b
+        if not self._has_video:
+            self._stack.setCurrentIndex(0)
+        elif b:
+            self._stack.setCurrentIndex(2)
+        else:
+            self._stack.setCurrentIndex(1)
+        self._layout_overlays()
+
     def set_has_video(self, has_video: bool, file_name: str = ""):
         self._has_video = bool(has_video)
         self._video_file_name = file_name
         self._refresh_placeholder_text()
         if not self._has_video:
+            self._is_blank = False
             self._has_received_frame = False
             self._disconnect_first_frame_signal()
             self._stack.setCurrentIndex(0)
         else:
             if not self._has_received_frame:
                 self._connect_first_frame_signal()
-            self._stack.setCurrentIndex(1)
+            self._stack.setCurrentIndex(2 if self._is_blank else 1)
         self._layout_overlays()
