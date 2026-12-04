@@ -117,7 +117,6 @@ class SystemSettings:
     recent_projects: List[str] = field(default_factory=list)  # Đường dẫn .sesproj, mới mở nhất trước (trang chủ)
     update_manifest_url: str = "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json"
     auto_check_updates: bool = True
-    update_manifest_url: str = ""  # URL tới latest.json hoặc thư mục LAN/NAS chứa bản cập nhật
 
 
 class SystemSettingsManager:
@@ -155,6 +154,8 @@ class SystemSettingsManager:
                         setattr(self.settings, k, self._coerce(k, v))
         except Exception as ex:
             logger.error(f"Lỗi đọc file system_settings.json: {ex}", exc_info=True)
+        if not (getattr(self.settings, "update_manifest_url", "") or "").strip():
+            self.settings.update_manifest_url = SystemSettings.update_manifest_url
         return self.settings
 
     @staticmethod
