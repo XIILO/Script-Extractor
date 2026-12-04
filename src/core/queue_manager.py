@@ -1,7 +1,10 @@
 import os
 from PySide6.QtCore import QObject, Signal
 
-SUPPORTED_AUDIO_EXTENSIONS = ('.mp3', '.wav', '.m4a', '.mp4', '.mkv', '.flac', '.aac', '.ogg', '.wma', '.mov', '.avi', '.webm')
+SUPPORTED_AUDIO_EXTENSIONS = (
+    '.mp3', '.wav', '.m4a', '.flac', '.aac', '.ogg', '.opus', '.wma', '.aiff', '.aif', '.amr', '.mka', '.ac3', '.mp2', '.caf',
+    '.mp4', '.mkv', '.mov', '.avi', '.webm', '.flv', '.m4v', '.wmv', '.ts', '.mts', '.m2ts', '.mpg', '.mpeg', '.3gp', '.ogv', '.vob',
+)
 
 class QueueSignals(QObject):
     file_added = Signal(str, str)

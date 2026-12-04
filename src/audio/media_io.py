@@ -34,7 +34,10 @@ SAMPLE_RATE = 16000
 PCM_SCALE = 32768.0
 WAV_WRITE_CHUNK_SAMPLES = 1 << 20
 TIMELINE_TAIL_PAD_SAMPLES = SAMPLE_RATE // 10
-VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".m4v", ".wmv"}
+VIDEO_EXTENSIONS = {
+    ".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv", ".m4v", ".wmv",
+    ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".3gp", ".ogv", ".vob",
+}
 
 
 # ======================================================================
@@ -836,38 +839,63 @@ def lossless_cut_media(
     )
 
     try:
-        with av.open(resolved) as in_ct:
-            in_streams = []
-            for s in in_ct.streams:
-                if s.type not in allowed_types:
+        anchor_box: list = [None]
+
+        def _select_primary_streams(ct) -> list:
+            selected = []
+            picked_types: set[str] = set()
+            for s in ct.streams:
+                if s.type not in allowed_types or s.type in picked_types:
                     continue
                 if s.type == "video" and getattr(s, "disposition", None) and (int(s.disposition) & 0x0400):
                     # Bỏ qua ảnh bìa (attached_pic) trong MP3/M4A
                     continue
-                in_streams.append(s)
+                selected.append(s)
+                picked_types.add(s.type)
+            return selected
 
-            if not in_streams:
-                if stream_mode == "video_only":
-                    return False, "Tệp nguồn không có luồng video (đây là tệp âm thanh thuần)."
-                if stream_mode == "audio_only":
-                    return False, "Tệp nguồn không có luồng âm thanh."
-                return False, "Tệp nguồn không có luồng video/audio hợp lệ."
+        def _run_remux(seek_from_zero: bool) -> bool:
+            with av.open(resolved) as in_ct:
+                in_streams = _select_primary_streams(in_ct)
+                if not in_streams:
+                    if stream_mode == "video_only":
+                        raise ValueError("Tệp nguồn không có luồng video (đây là tệp âm thanh thuần).")
+                    if stream_mode == "audio_only":
+                        raise ValueError("Tệp nguồn không có luồng âm thanh.")
+                    raise ValueError("Tệp nguồn không có luồng video/audio hợp lệ.")
 
-            has_video = any(s.type == "video" for s in in_streams)
-
-            anchor_box: list = [None]
-
-            def _run_remux(seek_from_zero: bool) -> bool:
+                has_video = any(s.type == "video" for s in in_streams)
                 with av.open(dst_path, mode="w", options=mux_opts) as out_ct:
-                    stream_map = {s.index: out_ct.add_stream_from_template(s) for s in in_streams}
+                    stream_map = {}
+                    active_in_streams = []
+                    for s in in_streams:
+                        try:
+                            out_s = out_ct.add_stream_from_template(s)
+                            try:
+                                out_s.codec_tag = 0
+                            except Exception:
+                                pass
+                            stream_map[s.index] = out_s
+                            active_in_streams.append(s)
+                        except Exception as ex:
+                            logger.debug(f"[LosslessCut] Bỏ qua luồng {s.type}#{s.index} không tương thích container: {ex}")
+                    if not active_in_streams:
+                        raise RuntimeError("Không có luồng tương thích để ghi vào định dạng đích.")
+
                     last_dts: dict[int, int] = {}
+                    dts_shift: dict[int, int] = {}
                     done_streams: set[int] = set()
                     anchor_sec: float | None = None if has_video else start_sec
                     anchor_box[0] = anchor_sec
 
-                    seek_pts = 0 if seek_from_zero else max(0, int(start_sec * av.time_base))
-                    in_ct.seek(seek_pts, backward=True, any_frame=False)
-                    for pkt in in_ct.demux(in_streams):
+                    if not seek_from_zero:
+                        try:
+                            seek_pts = max(0, int(start_sec * av.time_base))
+                            in_ct.seek(seek_pts, backward=True, any_frame=False)
+                        except Exception:
+                            pass
+
+                    for pkt in in_ct.demux(active_in_streams):
                         if pkt.dts is None and pkt.pts is None:
                             continue
                         in_s = pkt.stream
@@ -876,7 +904,7 @@ def lossless_cut_media(
 
                         if t_sec > end_sec + 0.05:
                             done_streams.add(in_s.index)
-                            if len(done_streams) >= len(in_streams):
+                            if len(done_streams) >= len(active_in_streams):
                                 break
                             continue
 
@@ -891,39 +919,51 @@ def lossless_cut_media(
 
                         out_s = stream_map[in_s.index]
                         offset_ticks = int(round(anchor_sec / tb))
-                        raw_dts = pkt.dts if pkt.dts is not None else pkt.pts
-                        raw_pts = pkt.pts if pkt.pts is not None else raw_dts
-                        new_dts = max(0, int(raw_dts) - offset_ticks)
-                        new_pts = max(0, int(raw_pts) - offset_ticks)
+                        raw_dts = int(pkt.dts if pkt.dts is not None else pkt.pts)
+                        raw_pts = int(pkt.pts if pkt.pts is not None else raw_dts)
+                        cts = raw_pts - raw_dts
+
+                        if in_s.index not in dts_shift:
+                            cand_dts = raw_dts - offset_ticks
+                            dts_shift[in_s.index] = -cand_dts if cand_dts < 0 else 0
+                        new_dts = raw_dts - offset_ticks + dts_shift[in_s.index]
 
                         prev_dts = last_dts.get(in_s.index)
                         if prev_dts is not None and new_dts <= prev_dts:
                             new_dts = prev_dts + 1
+                        new_pts = new_dts + cts
                         if new_pts < new_dts:
                             new_pts = new_dts
                         last_dts[in_s.index] = new_dts
 
                         pkt.pts = new_pts
                         pkt.dts = new_dts
+                        try:
+                            pkt.time_base = in_s.time_base
+                        except Exception:
+                            pass
                         pkt.stream = out_s
                         out_ct.mux(pkt)
                     return bool(last_dts)
 
-            wrote_any = _run_remux(seek_from_zero=(start_ms == 0))
-            if not wrote_any and start_ms > 0:
-                safe_remove(dst_path)
-                wrote_any = _run_remux(seek_from_zero=True)
-            if not wrote_any:
-                raise RuntimeError("Không trích xuất được gói dữ liệu nào trong khoảng thời gian đã chọn.")
-            if info is not None:
-                anchor = anchor_box[0] if anchor_box[0] is not None else start_sec
-                info["anchor_ms"] = int(round(max(0.0, anchor) * 1000))
+        wrote_any = _run_remux(seek_from_zero=(start_ms == 0))
+        if not wrote_any and start_ms > 0:
+            safe_remove(dst_path)
+            wrote_any = _run_remux(seek_from_zero=True)
+        if not wrote_any:
+            raise RuntimeError("Không trích xuất được gói dữ liệu nào trong khoảng thời gian đã chọn.")
+        if info is not None:
+            anchor = anchor_box[0] if anchor_box[0] is not None else start_sec
+            info["anchor_ms"] = int(round(max(0.0, anchor) * 1000))
 
         logger.info(
             f"[LosslessCut:{stream_mode}] Đã tách [{start_ms}-{end_ms}ms] "
             f"'{os.path.basename(resolved)}' -> '{dst_path}'"
         )
         return True, dst_path
+    except ValueError as ve:
+        safe_remove(dst_path)
+        return False, str(ve)
     except Exception as ex:
         logger.error(f"[LosslessCut:{stream_mode}] Lỗi tách '{resolved}': {ex}", exc_info=True)
         safe_remove(dst_path)
