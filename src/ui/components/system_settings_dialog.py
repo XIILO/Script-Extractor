@@ -22,6 +22,10 @@ from src.services.premiere_installer import PremiereExtensionInstaller
 THEME_MODES = ("light", "dark", "system")
 THEME_OPTIONS = (("Sáng", "sun"), ("Tối", "moon"), ("Theo hệ thống", "monitor"))
 
+# Kích thước chuẩn chung cho các ô nhập / combobox / nút ở cột phải để thẳng trục dọc
+CONTROL_W = 200
+CONTROL_H = 32
+
 # (icon, tên trang) - thứ tự = chỉ số trang trong pages
 SETTINGS_PAGES = (
     ("sun", "Giao diện"),
@@ -280,11 +284,11 @@ class SystemSettingsDialog(QDialog):
 
     @staticmethod
     def _row(title: str, desc: str, control: QWidget) -> QWidget:
-        """Dòng cài đặt: tên (+ mô tả mờ) bên trái, điều khiển canh phải."""
+        """Dòng cài đặt: tên (+ mô tả ngắn) bên trái, điều khiển canh phải thẳng trục."""
         row = QWidget()
         lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, T.SPACING_SM, 0, T.SPACING_SM)
-        lay.setSpacing(T.SPACING_MD)
+        lay.setContentsMargins(0, T.SPACING_SM + 2, 0, T.SPACING_SM + 2)
+        lay.setSpacing(T.SPACING_LG)
         text_box = QVBoxLayout()
         text_box.setSpacing(2)
         lbl = QLabel(title, row)
@@ -310,11 +314,11 @@ class SystemSettingsDialog(QDialog):
         self.chk_show_clip_names = AppleSwitch()
         self.chk_show_info_toasts = AppleSwitch()
         self._add_group(lay, "", [
-            self._row("Chủ đề màu", "Xem trước ngay khi bấm; Hủy để quay lại chủ đề cũ.", theme_row),
-            self._row("Tên clip trên sóng âm", "Hiện nhãn tên từng clip trên timeline.", self.chk_show_clip_names),
+            self._row("Chủ đề màu", "Xem trước tức thì; Hủy để giữ chủ đề cũ.", theme_row),
+            self._row("Tên clip trên sóng âm", "Hiển thị nhãn tên clip trực tiếp trên timeline.", self.chk_show_clip_names),
             self._row(
                 "Thông báo góc màn hình",
-                "Mặc định tắt: chỉ hiện cảnh báo và lỗi. Bật để hiện thêm thông báo thông tin và thành công ở góc màn hình.",
+                "Hiện thêm thông báo thành công/thông tin (cảnh báo và lỗi luôn bật).",
                 self.chk_show_info_toasts,
             ),
         ])
@@ -381,13 +385,14 @@ class SystemSettingsDialog(QDialog):
         self.chk_api_server = AppleSwitch()
         self.spin_api_port = QSpinBox()
         self.spin_api_port.setRange(1024, 65535)
-        self.spin_api_port.setFixedWidth(120)
+        self.spin_api_port.setFixedSize(CONTROL_W, CONTROL_H)
         btn_sync_cep = QPushButton("Cài đặt / Đồng bộ...")
+        btn_sync_cep.setFixedSize(CONTROL_W, CONTROL_H)
         btn_sync_cep.clicked.connect(self._action_install_extension)
         self._add_group(lay, "", [
             self._row("Cầu nối Premiere", f"Bật máy chủ HTTP nội bộ cho extension. {RESTART_HINT}", self.chk_api_server),
-            self._row("Cổng", RESTART_HINT, self.spin_api_port),
-            self._row("Extension", "Cài hoặc cập nhật extension vào thư mục CEP của Premiere.", btn_sync_cep),
+            self._row("Cổng kết nối", RESTART_HINT, self.spin_api_port),
+            self._row("Extension CEP", "Cài hoặc đồng bộ extension vào Premiere Pro.", btn_sync_cep),
         ])
         lay.addStretch(1)
         return page
@@ -397,43 +402,44 @@ class SystemSettingsDialog(QDialog):
         self.chk_auto_import_srt = AppleSwitch()
         self.chk_auto_rechunk = AppleSwitch()
         self.cmb_snap_mode = QComboBox()
-        self.cmb_snap_mode.addItem("Kéo đuôi khối trước (Out point)", "out")
-        self.cmb_snap_mode.addItem("Kéo đầu khối sau (In point)", "in")
-        self.cmb_snap_mode.addItem("Chia đôi khoảng hở (Center)", "center")
+        self.cmb_snap_mode.setFixedSize(CONTROL_W, CONTROL_H)
+        self.cmb_snap_mode.addItem("Kéo đuôi khối trước", "out")
+        self.cmb_snap_mode.addItem("Kéo đầu khối sau", "in")
+        self.cmb_snap_mode.addItem("Chia đôi khoảng hở", "center")
         self.spin_snap_gap = QSpinBox()
         self.spin_snap_gap.setRange(50, 5000)
         self.spin_snap_gap.setSingleStep(50)
         self.spin_snap_gap.setSuffix(" ms")
-        self.spin_snap_gap.setMinimumWidth(110)
+        self.spin_snap_gap.setFixedSize(CONTROL_W, CONTROL_H)
         self.cmb_srt_drop_placement = QComboBox()
-        self.cmb_srt_drop_placement.setMinimumWidth(250)
-        self.cmb_srt_drop_placement.addItem("Hỏi khi kéo thả (Từ đầu / Từ Playhead)", "ask")
-        self.cmb_srt_drop_placement.addItem("Luôn đặt từ đầu Timeline (00:00)", "from_start")
-        self.cmb_srt_drop_placement.addItem("Luôn đặt từ vị trí Playhead", "from_playhead")
-        self._add_group(lay, "Timeline & Phụ đề (SRT)", [
+        self.cmb_srt_drop_placement.setFixedSize(CONTROL_W, CONTROL_H)
+        self.cmb_srt_drop_placement.addItem("Luôn hỏi", "ask")
+        self.cmb_srt_drop_placement.addItem("Đầu Timeline (00:00)", "from_start")
+        self.cmb_srt_drop_placement.addItem("Tại Playhead", "from_playhead")
+        self._add_group(lay, "Timeline & Phụ đề", [
             self._row(
-                "Tự động nạp kèm phụ đề (SRT/VTT) khi thêm media",
-                "Tự nhận diện và gắn tệp phụ đề cùng tên khi đưa video/âm thanh vào Media Pool hoặc Timeline.",
+                "Tự nạp phụ đề đi kèm",
+                "Gắn tệp .srt/.vtt cùng tên khi thêm media.",
                 self.chk_auto_import_srt,
             ),
             self._row(
-                "Tự động tái cấu trúc sau khi tạo phụ đề",
-                "Chạy preset Nhịp thở ngay khi trích xuất xong (chỉ chẻ thêm, không phá ranh giới đã sửa tay).",
+                "Tự tách nhịp sau trích xuất",
+                "Áp dụng preset Nhịp thở sau khi tạo phụ đề.",
                 self.chk_auto_rechunk,
             ),
             self._row(
-                "Vị trí đặt phụ đề khi kéo thả SRT vào Timeline",
-                "Chọn cách xác định mốc bắt đầu khi kéo tệp SRT từ Media Pool xuống Timeline (chuẩn Premiere Pro).",
+                "Vị trí thả SRT lên Timeline",
+                "Mốc đặt khi kéo thả phụ đề vào Timeline.",
                 self.cmb_srt_drop_placement,
             ),
             self._row(
-                "Kiểu snap phụ đề",
-                "Khi nối hai khối liền nhau: kéo đuôi khối trước, kéo đầu khối sau, hay chia đôi khoảng hở để hai mép gặp nhau ở giữa.",
+                "Kiểu nối khối (Snap)",
+                "Mép được kéo khi nối hai khối liền kề.",
                 self.cmb_snap_mode,
             ),
             self._row(
-                "Ngưỡng snap phụ đề",
-                "Chỉ nối khi khoảng hở nhỏ hơn giá trị này. Khoảng lặng dài hơn được giữ nguyên (ngắt cảnh tự nhiên).",
+                "Ngưỡng nối khối",
+                "Bỏ qua khoảng lặng dài hơn ngưỡng này.",
                 self.spin_snap_gap,
             ),
         ])
@@ -441,15 +447,17 @@ class SystemSettingsDialog(QDialog):
         self.chk_auto_cleanup = AppleSwitch()
         self.spin_max_history = QSpinBox()
         self.spin_max_history.setRange(5, 100)
-        self.spin_max_history.setFixedWidth(100)
+        self.spin_max_history.setSuffix(" bước")
+        self.spin_max_history.setFixedSize(CONTROL_W, CONTROL_H)
         self.btn_check_update = QPushButton("Cập nhật")
+        self.btn_check_update.setFixedSize(CONTROL_W, CONTROL_H)
         self.btn_check_update.clicked.connect(self._action_check_update)
-        self._add_group(lay, "Hệ thống", [
-            self._row("Tự dọn tệp tạm", "Xóa các tệp WAV giải mã tạm khi đóng ứng dụng.", self.chk_auto_cleanup),
-            self._row("Số bước hoàn tác", "Số thao tác tối đa có thể Ctrl+Z.", self.spin_max_history),
+        self._add_group(lay, "Ứng dụng", [
+            self._row("Tự dọn tệp tạm", "Xóa tệp WAV tạm khi đóng ứng dụng.", self.chk_auto_cleanup),
+            self._row("Lịch sử hoàn tác", "Số bước Ctrl+Z tối đa.", self.spin_max_history),
             self._row(
                 "Cập nhật phần mềm",
-                f"Phiên bản hiện tại: v{APP_VERSION}. Tự động tải bản mới và giữ nguyên model AI.",
+                f"Phiên bản hiện tại: v{APP_VERSION}",
                 self.btn_check_update,
             ),
         ])
@@ -473,7 +481,7 @@ class SystemSettingsDialog(QDialog):
                 kse = PowerToysKeySequenceEdit()
                 kse.setMaximumSequenceLength(1)
                 kse.setClearButtonEnabled(True)
-                kse.setFixedWidth(172)
+                kse.setFixedSize(CONTROL_W, CONTROL_H)
                 self._shortcut_edits[key_name] = kse
                 row = self._row(display_text, "", kse)
                 rows.append(row)
