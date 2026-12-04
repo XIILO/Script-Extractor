@@ -34,6 +34,8 @@ DEFAULT_SHORTCUTS: Dict[str, str] = {
     "play_pause_k": "K",
     "step_backward": "J",
     "step_forward": "L",
+    "play_around": "Shift+K",
+    "play_in_out": "Ctrl+Space",
     "step_backward_fast": "Shift+Left",
     "step_forward_fast": "Shift+Right",
     "toggle_mute": "Alt+M",

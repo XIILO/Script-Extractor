@@ -408,13 +408,15 @@ class AppWindow(QMainWindow):
             ShortcutBinding(lambda: self._handle_timeline_clipboard("paste"), skip_if_typing=True, predicate=self._timeline_has_focus),
         )
 
-        # 3. Phát lại, Âm thanh & Toàn màn hình
+        # 3. Phát lại, Âm thanh & Toàn màn hình (chuẩn transport J/K/L, Shift+K, Ctrl+Space của Premiere Pro)
         playback_specs = (
             ("play_pause", self._handle_global_space_playback, False, False, True),
-            ("play_pause_k", station.toggle_play, True, False, True),
+            ("play_pause_k", station.shuttle_stop, True, False, True),
+            ("step_backward", station.shuttle_backward, True, False, True),
+            ("step_forward", station.shuttle_forward, True, False, True),
+            ("play_around", station.play_around, True, False, True),
+            ("play_in_out", station.play_in_to_out, True, False, True),
             ("toggle_mute", station._toggle_mute, True, False, True),
-            ("step_backward", lambda: station._step_position(-1000), True, True, True),
-            ("step_forward", lambda: station._step_position(1000), True, True, True),
             ("step_backward_fast", lambda: station._step_position(-5000), True, True, True),
             ("step_forward_fast", lambda: station._step_position(5000), True, True, True),
             ("zoom_in", lambda: station.timeline_canvas.zoom_in(), True, True, False),

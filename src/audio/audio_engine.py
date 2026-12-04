@@ -371,6 +371,8 @@ class AudioEngine:
         self._user_muted: bool = False
         self._load_gen: int = 0
         self._use_pcm: bool = False
+        self._pcm_loaded: bool = False
+        self._playback_rate: float = 1.0
         self._last_seek_ms: int = 0
         self._seek_guard_target_ms: int | None = None
         self._seek_guard_until: float = 0.0
@@ -391,10 +393,15 @@ class AudioEngine:
             cur_ms = self._last_seek_ms
         elif cur_ms < 50 and self._last_seek_ms > 200:
             cur_ms = self._last_seek_ms
-        if not self._pcm_player.load_pcm(pcm_bytes, sample_rate, start_ms=cur_ms, auto_play=was_playing):
+        if not self._pcm_player.load_pcm(pcm_bytes, sample_rate, start_ms=cur_ms, auto_play=was_playing and abs(self._playback_rate - 1.0) < 1e-3):
             return
+        self._pcm_loaded = True
         self._pcm_player.set_volume(self._user_volume)
         self._pcm_player.set_muted(self._user_muted)
+        if abs(self._playback_rate - 1.0) >= 1e-3:
+            self._use_pcm = False
+            self.audio_output.setMuted(self._user_muted)
+            return
         # Tắt tiếng QMediaPlayer để chỉ phát qua QAudioSink PCM (tránh phát đúp)
         self.audio_output.setMuted(True)
         if not (self.has_video and not self._multi_clip_video):
@@ -506,9 +513,12 @@ class AudioEngine:
 
         self._load_gen += 1
         self._use_pcm = False
+        self._pcm_loaded = False
+        self._playback_rate = 1.0
         self._want_playing = False
         self._reached_end = False
         self._pcm_player.close()
+        self.player.setPlaybackRate(1.0)
         self.audio_output.setMuted(self._user_muted)
         self.audio_output.setVolume(self._user_volume)
 
@@ -526,10 +536,13 @@ class AudioEngine:
     def _reset_audio_only(self):
         self._load_gen += 1
         self._use_pcm = False
+        self._pcm_loaded = False
+        self._playback_rate = 1.0
         self._want_playing = False
         self._reached_end = False
         self._pcm_player.close()
         self.player.stop()
+        self.player.setPlaybackRate(1.0)
         self.player.setSource(QUrl())
         self.video_segments.clear()
         self._pending_video_seek_ms = None
@@ -654,8 +667,9 @@ class AudioEngine:
 
         # Clip đổi tốc độ / đã trim in_ms: tiếng đã cắt/kéo giãn sẵn trong mixdown, hình thì bù in_ms
         in_clip_pos_ms = int(seg.get("in_ms", 0) + max(0, pos_ms - seg["start_ms"]) * seg["speed"])
-        if self.video_player.playbackRate() != seg["speed"]:
-            self.video_player.setPlaybackRate(seg["speed"])
+        target_rate = float(seg["speed"]) * self._playback_rate
+        if abs(self.video_player.playbackRate() - target_rate) > 1e-3:
+            self.video_player.setPlaybackRate(target_rate)
         if self._current_video_path != seg["path"]:
             self._current_video_path = seg["path"]
             self._pending_video_seek_ms = in_clip_pos_ms
@@ -703,6 +717,36 @@ class AudioEngine:
             )
         return False
 
+    def set_playback_rate(self, rate: float):
+        """Đổi tốc độ phát (Shuttle 1x / 2x / 4x chuẩn Premiere), tự chuyển khỏi PCM cố định 1x khi cần."""
+        rate = max(0.25, min(4.0, float(rate or 1.0)))
+        if abs(self._playback_rate - rate) < 1e-3 and abs(self.player.playbackRate() - rate) < 1e-3:
+            return
+        cur_pos = self.get_position_ms() if self.is_loaded else 0
+        was_playing = bool(self._want_playing and self.is_loaded)
+        self._playback_rate = rate
+        self.player.setPlaybackRate(rate)
+        if not self.is_loaded:
+            return
+        if abs(rate - 1.0) >= 1e-3 and self._use_pcm:
+            self._pcm_player.pause()
+            self._use_pcm = False
+            self.audio_output.setMuted(self._user_muted)
+            self.player.setPosition(cur_pos)
+            if was_playing:
+                self.player.play()
+        elif abs(rate - 1.0) < 1e-3 and self._pcm_loaded and not self._use_pcm:
+            self.player.pause()
+            self.audio_output.setMuted(True)
+            self._use_pcm = True
+            self._pcm_player.seek(cur_pos)
+            if was_playing:
+                self._pcm_player.play(cur_pos)
+        if self.has_video and self._multi_clip_video:
+            seg = self._segment_at(cur_pos)
+            if seg and seg["has_video"]:
+                self.video_player.setPlaybackRate(float(seg["speed"]) * rate)
+
     def play(self, start_real_ms: int | None = None):
         if not self.is_loaded:
             return
@@ -717,6 +761,8 @@ class AudioEngine:
             if self.has_video:
                 self.sync_video_frame(self._pcm_player.position_ms(), True)
             return
+        if abs(self.player.playbackRate() - self._playback_rate) > 1e-3:
+            self.player.setPlaybackRate(self._playback_rate)
         if start_real_ms is not None or at_end:
             target = max(0, min(int(start_real_ms or 0), self.real_duration_ms))
             self._seek_guard_target_ms = target
@@ -800,6 +846,8 @@ class AudioEngine:
     def close(self):
         self._load_gen += 1
         self._use_pcm = False
+        self._pcm_loaded = False
+        self._playback_rate = 1.0
         self._want_playing = False
         self._reached_end = False
         self._last_seek_ms = 0
@@ -807,8 +855,10 @@ class AudioEngine:
         self._seek_guard_until = 0.0
         self._pcm_player.close()
         self.player.stop()
+        self.player.setPlaybackRate(1.0)
         self.player.setSource(QUrl())
         self.video_player.stop()
+        self.video_player.setPlaybackRate(1.0)
         self.video_player.setSource(QUrl())
         self.video_segments.clear()
         self._current_video_path = None
