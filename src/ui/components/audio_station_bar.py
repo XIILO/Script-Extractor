@@ -752,6 +752,9 @@ class AudioStationBar(QFrame):
             self._pending_scrub_video_ms = None
             dur = max(0, int(self.audio_engine.real_duration_ms))
             canvas_pos = max(0, min(dur, int(round(getattr(self.timeline_canvas, "current_pos_ms", 0) or 0))))
+            if dur > 0 and canvas_pos >= dur - 20:
+                canvas_pos = 0
+                self.timeline_canvas.set_position(0)
             eng_pos = self.audio_engine.get_position_ms()
             start_pos = canvas_pos
             use_pcm = bool(getattr(self.audio_engine, "using_pcm", False))
@@ -886,10 +889,11 @@ class AudioStationBar(QFrame):
             else:
                 pred = self._smooth_pos_ms + dt_ms
                 if raw_pos != self._last_raw_pos:
-                    if abs(raw_pos_f - pred) > 450.0:
-                        self._smooth_pos_ms = raw_pos_f
-                    else:
+                    if abs(raw_pos_f - pred) <= 450.0:
                         self._smooth_pos_ms = max(self._smooth_pos_ms, pred + (raw_pos_f - pred) * 0.20)
+                    else:
+                        # Không bao giờ để QMediaPlayer báo trễ (vd 0ms sau seek) kéo playhead giật ngược về đầu track
+                        self._smooth_pos_ms = min(float(dur), pred)
                     self._last_raw_pos = raw_pos
                     self._last_sync_perf_time = now
                 else:
@@ -904,10 +908,10 @@ class AudioStationBar(QFrame):
             pos_f = raw_pos_f
             pos = raw_pos
 
-        if pos >= dur > 0:
-            self.toggle_play()
-            pos = 0
-            pos_f = 0.0
+        if self.is_playing and pos >= dur > 0:
+            self.pause(sync_canvas=False)
+            pos = dur
+            pos_f = float(dur)
 
         pos_sec = int(pos / 1000)
         dur_sec = int(dur / 1000)

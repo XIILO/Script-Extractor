@@ -102,7 +102,8 @@ class _LowLatencyPcmPlayer:
         self._seek_dirty = False
         self._buffer.seek(self._byte_pos_for_ms(clamped))
         self.sink.start(self._buffer)
-        self._sink_base_usec = 0
+        self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
+        self._last_proc_usec = self._sink_base_usec
         if auto_play:
             self._is_playing = True
         else:
@@ -138,8 +139,8 @@ class _LowLatencyPcmPlayer:
         self.sink.reset()
         self._buffer.seek(self._byte_pos_for_ms(self._anchor_ms))
         self.sink.start(self._buffer)
-        self._sink_base_usec = 0
-        self._last_proc_usec = 0
+        self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
+        self._last_proc_usec = self._sink_base_usec
         self._seek_dirty = False
 
     def pause(self):
@@ -169,8 +170,8 @@ class _LowLatencyPcmPlayer:
         self.sink.reset()
         self._buffer.seek(self._byte_pos_for_ms(target))
         self.sink.start(self._buffer)
-        self._sink_base_usec = 0
-        self._last_proc_usec = 0
+        self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
+        self._last_proc_usec = self._sink_base_usec
         self._seek_dirty = False
 
     def position_ms_f(self) -> float:
@@ -179,7 +180,7 @@ class _LowLatencyPcmPlayer:
         if not self._is_playing:
             return float(self._anchor_ms)
         now = time.perf_counter()
-        proc_usec = int(self.sink.processedUSecs())
+        proc_usec = max(0, int(self.sink.processedUSecs()))
         hw_ms = float(self._anchor_ms) + max(0.0, (proc_usec - self._sink_base_usec) / 1000.0)
         smooth_ms = float(getattr(self, "_smooth_ms", self._anchor_ms))
         smooth_perf = float(getattr(self, "_smooth_perf", now))
@@ -188,7 +189,12 @@ class _LowLatencyPcmPlayer:
 
         pred = smooth_ms + dt_ms
         if abs(hw_ms - pred) > 150.0:
-            smooth_ms = hw_ms
+            # WASAPI counter glitch sau reset/seek: không để nhảy vọt chạm cuối track hoặc giật về 0,
+            # mà re-baseline lại mốc phần cứng theo tiến trình mượt hiện tại.
+            self._sink_base_usec = proc_usec
+            self._last_proc_usec = proc_usec
+            self._anchor_ms = int(round(pred))
+            smooth_ms = pred
         elif proc_usec > self._sink_base_usec:
             converged = pred + (hw_ms - pred) * 0.12
             # Đơn điệu tăng: không bao giờ giật lùi khi processedUSecs cập nhật theo khối buffer
@@ -209,8 +215,8 @@ class _LowLatencyPcmPlayer:
             self.sink.reset()
             self._buffer.seek(self._byte_pos_for_ms(pos))
             self.sink.start(self._buffer)
-            self._sink_base_usec = 0
-            self._last_proc_usec = 0
+            self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
+            self._last_proc_usec = self._sink_base_usec
             self._seek_dirty = False
         return pos_f
 
@@ -354,6 +360,9 @@ class AudioEngine:
         self._user_muted: bool = False
         self._load_gen: int = 0
         self._use_pcm: bool = False
+        self._last_seek_ms: int = 0
+        self._seek_guard_target_ms: int | None = None
+        self._seek_guard_until: float = 0.0
         self._pcm_player = _LowLatencyPcmPlayer()
         self._pcm_signals = _PcmSignals()
         self._pcm_signals.pcm_ready.connect(self._on_pcm_ready)
@@ -367,6 +376,10 @@ class AudioEngine:
             return
         was_playing = (self.player.playbackState() == _PLAYING)
         cur_ms = self.get_position_ms()
+        if not was_playing:
+            cur_ms = self._last_seek_ms
+        elif cur_ms < 50 and self._last_seek_ms > 200:
+            cur_ms = self._last_seek_ms
         if not self._pcm_player.load_pcm(pcm_bytes, sample_rate, start_ms=cur_ms, auto_play=was_playing):
             return
         self._pcm_player.set_volume(self._user_volume)
@@ -633,13 +646,19 @@ class AudioEngine:
     def play(self, start_real_ms: int | None = None):
         if not self.is_loaded:
             return
+        if start_real_ms is not None:
+            self._last_seek_ms = max(0, min(int(start_real_ms), self.real_duration_ms))
         if self._use_pcm:
             self._pcm_player.play(start_real_ms)
             if self.has_video:
                 self.sync_video_frame(self._pcm_player.position_ms(), True)
             return
-        if start_real_ms is not None and abs(self.player.position() - int(start_real_ms)) > 20:
-            self.player.setPosition(int(start_real_ms))
+        if start_real_ms is not None:
+            target = max(0, min(int(start_real_ms), self.real_duration_ms))
+            self._seek_guard_target_ms = target
+            self._seek_guard_until = time.perf_counter() + 1.2
+            if abs(self.player.position() - target) > 20:
+                self.player.setPosition(target)
         self.player.play()
         if self._multi_clip_video:
             self.sync_video_frame(self.player.position(), True)
@@ -672,11 +691,14 @@ class AudioEngine:
         if not self.is_loaded:
             return
         safe_pos = max(0, min(position_real_ms, self.real_duration_ms))
+        self._last_seek_ms = safe_pos
         if self._use_pcm:
             self._pcm_player.seek(safe_pos)
             if sync_video and self.has_video:
                 self.sync_video_frame(safe_pos, self._pcm_player._is_playing)
             return
+        self._seek_guard_target_ms = safe_pos
+        self._seek_guard_until = time.perf_counter() + 1.2
         status = self.player.mediaStatus()
         if status not in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
             self._pending_audio_seek_ms = safe_pos
@@ -701,11 +723,22 @@ class AudioEngine:
             return self._pcm_player.position_ms()
         if self._pending_audio_seek_ms is not None and self.player.playbackState() != _PLAYING:
             return self._pending_audio_seek_ms
-        return self.player.position()
+        raw = self.player.position()
+        if (
+            self._seek_guard_target_ms is not None
+            and time.perf_counter() < self._seek_guard_until
+            and abs(raw - self._seek_guard_target_ms) > 300
+        ):
+            return self._seek_guard_target_ms
+        self._seek_guard_target_ms = None
+        return raw
 
     def close(self):
         self._load_gen += 1
         self._use_pcm = False
+        self._last_seek_ms = 0
+        self._seek_guard_target_ms = None
+        self._seek_guard_until = 0.0
         self._pcm_player.close()
         self.player.stop()
         self.player.setSource(QUrl())
