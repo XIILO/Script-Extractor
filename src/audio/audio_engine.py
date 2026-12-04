@@ -9,9 +9,9 @@ from src.core.logger import logger
 from src.audio.media_io import VIDEO_EXTENSIONS, probe_media_file, get_accurate_audio_duration_ms
 
 # Ngưỡng lệch video so với playhead audio trước khi seek lại (seek liên tục làm giật hình)
-VIDEO_DRIFT_PLAYING_MS = 180
+VIDEO_DRIFT_PLAYING_MS = 280
 VIDEO_DRIFT_PAUSED_MS = 60
-VIDEO_DRIFT_RESYNC_INTERVAL_SEC = 0.8
+VIDEO_DRIFT_RESYNC_INTERVAL_SEC = 1.5
 PCM_SAMPLE_RATE = 44100
 
 _PLAYING = QMediaPlayer.PlaybackState.PlayingState

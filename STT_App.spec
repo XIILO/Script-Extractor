@@ -24,6 +24,7 @@ hidden_imports = [
     'psutil',
     'PIL',
     'jinja2',
+    'PySide6.QtOpenGLWidgets',
     'src.core.version',
     'src.services.updater_service',
     'src.engines.ort_providers',

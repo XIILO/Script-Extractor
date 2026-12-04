@@ -172,6 +172,14 @@ class VideoPreviewWidget(QWidget):
 
         self._view = _VideoPreviewGraphicsView(self._scene, self)
         self._view.setFocusPolicy(Qt.NoFocus)
+        if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
+            try:
+                from PySide6.QtOpenGLWidgets import QOpenGLWidget
+                gl_vp = QOpenGLWidget()
+                self._view.setViewport(gl_vp)
+                self._view.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
+            except Exception as ex:
+                logger.debug(f"[VideoPreview] Fallback CPU viewport (không nạp được OpenGL): {ex}")
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -179,9 +187,23 @@ class VideoPreviewWidget(QWidget):
         layout.addWidget(self._view)
 
         self.video_sink: QVideoSink = self._video_item.videoSink()
-        self.video_sink.videoFrameChanged.connect(self._on_first_frame)
+        self._first_frame_connected = False
+        self._connect_first_frame_signal()
 
         self._setup_shortcuts()
+
+    def _connect_first_frame_signal(self):
+        if not self._first_frame_connected:
+            self.video_sink.videoFrameChanged.connect(self._on_first_frame)
+            self._first_frame_connected = True
+
+    def _disconnect_first_frame_signal(self):
+        if self._first_frame_connected:
+            try:
+                self.video_sink.videoFrameChanged.disconnect(self._on_first_frame)
+            except (RuntimeError, TypeError):
+                pass
+            self._first_frame_connected = False
 
     def _setup_shortcuts(self):
         # Toàn bộ phím tắt toàn màn hình (F / F11 / Esc / F12) đi qua ShortcutDispatcher ở MainWindow
@@ -209,9 +231,12 @@ class VideoPreviewWidget(QWidget):
 
     def _on_first_frame(self, frame: QVideoFrame):
         if self._has_received_frame:
+            self._disconnect_first_frame_signal()
             return
         if frame is not None and frame.isValid():
             self._has_received_frame = True
+            # Ngắt ngay sau khung hình đầu để Python không bị gọi lại ở mỗi frame 30-60fps
+            self._disconnect_first_frame_signal()
             self._view.viewport().update()
 
     def _sync_scene_geometry(self):
@@ -258,5 +283,9 @@ class VideoPreviewWidget(QWidget):
         self._video_file_name = file_name
         if not has_video:
             self._has_received_frame = False
+            self._disconnect_first_frame_signal()
+        else:
+            if not self._has_received_frame:
+                self._connect_first_frame_signal()
         self._video_item.setVisible(bool(has_video))
         self._view.viewport().update()

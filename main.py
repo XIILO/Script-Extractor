@@ -155,6 +155,8 @@ try:
     os.environ["KMP_INIT_AT_FORK"] = "FALSE"
     os.environ["CT2_CUDA_ALLOW_FALLBACK"] = "1"
     os.environ["CUDA_MODULE_LOADING"] = "LAZY"
+    # Ưu tiên giải mã video bằng GPU phần cứng trên Windows (D3D11VA / DXVA2 / CUDA) khi dùng FFmpeg backend
+    os.environ.setdefault("QT_FFMPEG_DECODING_HW_DEVICE_TYPES", "d3d11va,dxva2,cuda")
 
     if sys.platform == "win32":
         base_dir = AppEnvironment.get_base_dir()
