@@ -7,9 +7,106 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QEvent, QRect, QRectF
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QTextOption
 from src.core.logger import logger
 from src.ui.theme_manager import theme
+
+
+class _SubtitleOverlay(QWidget):
+    """
+    Phụ đề nổi trên Video Preview. QVideoWidget là bề mặt GPU vẽ đè mọi widget con cùng cấp, nên lớp này là cửa sổ
+    Tool trong suốt (owned bởi cửa sổ chính): luôn nằm trên video, không nhận chuột/focus, thu nhỏ theo cửa sổ chính.
+    Kiểu chữ: cỡ chữ theo chiều cao vùng hình, nền tối mờ bo góc nhẹ, chữ trắng có bóng mảnh.
+    """
+
+    MAX_WIDTH_RATIO = 0.78
+    BOTTOM_MARGIN_RATIO = 0.06
+
+    def __init__(self, owner: QWidget):
+        super().__init__(owner, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+                         | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._text = ""
+        self._font = QFont(self.font())
+        self._font.setWeight(QFont.Weight.Medium)
+        self._pad_x = 10.0
+        self._pad_y = 4.0
+        self._lines: list[str] = []
+
+    def set_text(self, text: str):
+        self._text = text
+        self.update()
+
+    def place(self, video_rect_global: QRect):
+        """Đặt khối chữ ở đáy vùng hình thật (đã trừ viền đen letterbox), căn giữa."""
+        if not self._text or video_rect_global.width() < 40 or video_rect_global.height() < 40:
+            self.hide()
+            return
+        vh = video_rect_global.height()
+        px = max(11.0, min(22.0, vh * 0.032))
+        self._font.setPixelSize(int(round(px)))
+        self._pad_x = round(px * 0.65)
+        self._pad_y = round(px * 0.25)
+        fm = QFontMetricsF(self._font)
+        max_text_w = video_rect_global.width() * self.MAX_WIDTH_RATIO - 2 * self._pad_x
+        self._lines = self._wrap(self._text, fm, max_text_w)
+        line_h = fm.height()
+        text_w = max(fm.horizontalAdvance(ln) for ln in self._lines)
+        box_w = int(text_w + 2 * self._pad_x + 2)
+        box_h = int(line_h * len(self._lines) + 2 * self._pad_y + 1)
+        x = video_rect_global.center().x() - box_w // 2
+        y = video_rect_global.bottom() - int(vh * self.BOTTOM_MARGIN_RATIO) - box_h
+        self.setGeometry(x, y, box_w, box_h)
+        if not self.isVisible():
+            self.show()
+        self.update()
+
+    @staticmethod
+    def _wrap(text: str, fm: QFontMetricsF, max_w: float) -> list[str]:
+        lines: list[str] = []
+        for para in text.split("\n"):
+            cur = ""
+            for word in para.split():
+                trial = f"{cur} {word}" if cur else word
+                if cur and fm.horizontalAdvance(trial) > max_w:
+                    lines.append(cur)
+                    cur = word
+                else:
+                    cur = trial
+            if cur:
+                lines.append(cur)
+        return lines or [""]
+
+    def paintEvent(self, event):
+        if not self._text:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = min(6.0, r.height() / 4.0)
+        bg = QPainterPath()
+        bg.addRoundedRect(r, radius, radius)
+        p.fillPath(bg, QColor(12, 12, 16, 135))
+        p.setFont(self._font)
+        fm = QFontMetricsF(self._font)
+        line_h = fm.height()
+        opt = QTextOption(Qt.AlignHCenter | Qt.AlignVCenter)
+        opt.setWrapMode(QTextOption.NoWrap)
+        y = self._pad_y
+        shadow = QColor(0, 0, 0, 170)
+        fg = QColor(255, 255, 255, 240)
+        for ln in self._lines:
+            row = QRectF(0, y, r.width(), line_h)
+            p.setPen(shadow)
+            p.drawText(row.translated(0, 1), ln, opt)
+            p.setPen(fg)
+            p.drawText(row, ln, opt)
+            y += line_h
+        p.end()
 
 
 class VideoPreviewWidget(QWidget):
@@ -88,6 +185,10 @@ class VideoPreviewWidget(QWidget):
             "font-weight: 600;"
         )
         self._subtitle_label.hide()
+        self._sub_overlay = _SubtitleOverlay(self)
+        self._watched_window = None
+        if self.video_sink is not None:
+            self.video_sink.videoSizeChanged.connect(self._place_sub_overlay)
 
         # Overlay viền kéo thả file
         self._drop_overlay = QLabel("Thả Media / Phụ đề vào Preview", self)
@@ -161,6 +262,61 @@ class VideoPreviewWidget(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._layout_overlays()
+        self._place_sub_overlay()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._place_sub_overlay()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._watch_top_window()
+        self._place_sub_overlay()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._sub_overlay.hide()
+
+    def _watch_top_window(self):
+        top = self.window()
+        if top is self._watched_window:
+            return
+        if self._watched_window is not None:
+            self._watched_window.removeEventFilter(self)
+        self._watched_window = top
+        if top is not None:
+            top.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if obj is self._watched_window:
+            et = event.type()
+            if et in (QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.WindowStateChange, QEvent.LayoutRequest):
+                self._place_sub_overlay()
+            elif et == QEvent.Hide:
+                self._sub_overlay.hide()
+        return super().eventFilter(obj, event)
+
+    def _video_rect(self) -> QRect:
+        """Vùng hình thật trong widget (KeepAspectRatio): bỏ phần viền đen trên/dưới hoặc hai bên."""
+        w, h = self.width(), self.height()
+        vs = self.video_sink.videoSize() if self.video_sink is not None else None
+        if vs is None or vs.width() <= 0 or vs.height() <= 0:
+            return QRect(0, 0, w, h)
+        scale = min(w / vs.width(), h / vs.height())
+        vw, vh = int(vs.width() * scale), int(vs.height() * scale)
+        return QRect((w - vw) // 2, (h - vh) // 2, vw, vh)
+
+    def _place_sub_overlay(self):
+        overlay = getattr(self, "_sub_overlay", None)
+        if overlay is None:
+            return
+        on_video = self._stack.currentIndex() == 1
+        if not (self._current_text and on_video and self.isVisible() and not self.window().isMinimized()):
+            overlay.hide()
+            return
+        r = self._video_rect()
+        overlay.set_text(self._current_text)
+        overlay.place(QRect(self.mapToGlobal(r.topLeft()), r.size()))
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -213,6 +369,8 @@ class VideoPreviewWidget(QWidget):
             self.showFullScreen()
             self._is_fullscreen = True
         self._layout_overlays()
+        self._watch_top_window()
+        self._place_sub_overlay()
         return self._is_fullscreen
 
     def dump_panoramic_diagnostics(self):
@@ -240,14 +398,12 @@ class VideoPreviewWidget(QWidget):
     def _apply_subtitle(self):
         """
         Trên trang video, QVideoWidget là bề mặt GPU vẽ đè mọi widget anh em (QLabel overlay bị che kín dù isVisible):
-        giao chữ cho QVideoSink tự vẽ vào khung hình. Trang placeholder / nền đen không có bề mặt GPU nên dùng QLabel.
+        dùng cửa sổ nổi _SubtitleOverlay. Trang placeholder / nền đen không có bề mặt GPU nên dùng QLabel.
         """
         text = self._current_text
         on_video = self._stack.currentIndex() == 1
-        if self.video_sink is not None:
-            want = text if on_video else ""
-            if self.video_sink.subtitleText() != want:
-                self.video_sink.setSubtitleText(want)
+        self._watch_top_window()
+        self._place_sub_overlay()
         if text and not on_video:
             self._subtitle_label.setText(text)
             self._subtitle_label.show()
