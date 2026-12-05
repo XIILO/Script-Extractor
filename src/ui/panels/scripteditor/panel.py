@@ -746,14 +746,32 @@ class ScriptEditorPanel(QWidget):
             self.vm.switch_to_blocks_mode(self.doc_editor.toPlainText())
 
     def _action_split_block(self):
-        sel = list(self.virtual_list.selected_indices)
+        sel = [i for i in self.virtual_list.selected_indices if 0 <= i < len(self.vm.blocks)]
+        if len(sel) != 1:
+            focused_idx = self.virtual_list.focused_block_index()
+            if 0 <= focused_idx < len(self.vm.blocks):
+                sel = [focused_idx]
+                self.virtual_list.selected_indices = {focused_idx}
+            elif not sel:
+                tl_sel = sorted(self._timeline_selected_full_indices())
+                if len(tl_sel) == 1:
+                    sel = tl_sel
         if len(sel) == 1:
             self.vm.update_blocks_cache(self.virtual_list.get_blocks())
-            cursor_pos = getattr(self.virtual_list, "last_context_cursor_pos", -1)
+            ctx_pos = getattr(self.virtual_list, "last_context_cursor_pos", -1)
+            self.virtual_list.last_context_cursor_pos = -1
+            cursor_pos = ctx_pos if ctx_pos >= 0 else self.virtual_list.focused_text_cursor_pos(sel[0])
             self.vm.split_block(target_index=sel[0], cursor_position=cursor_pos)
 
     def _action_merge_blocks(self, target_indices: set[int] | None = None):
-        raw = target_indices if target_indices is not None else self.virtual_list.selected_indices
+        if target_indices is not None:
+            raw = target_indices
+        else:
+            raw = {i for i in self.virtual_list.selected_indices if 0 <= i < len(self.vm.blocks)}
+            if len(raw) < 2:
+                tl_sel = self._timeline_selected_full_indices()
+                if len(tl_sel) >= 2:
+                    raw = tl_sel
         sel = {i for i in raw if 0 <= i < len(self.vm.blocks)}
         if len(sel) >= 2:
             if self.editor_stack.currentIndex() == 0:

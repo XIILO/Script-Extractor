@@ -5,7 +5,7 @@ from collections import deque
 from src.services.asset_service import AssetService
 from src.ui.icons import get_icon
 from src.ui.input_focus import is_typing_in_text_input
-from src.ui.shortcut_engine import ShortcutBinding, ShortcutDispatcher, clean_modifiers
+from src.ui.shortcut_engine import ShortcutBinding, ShortcutDispatcher, clean_modifiers, has_command_modifier
 from src.ui.geometry import StudioTokens
 from src.ui.components.media_studio_panel import MediaStudioPanel
 from PySide6.QtWidgets import (
@@ -437,58 +437,70 @@ class AppWindow(QMainWindow):
             ("zoom_reset", lambda: station.timeline_canvas.reset_zoom(), True, False, False),
         )
         for name, cb, req_m, allow_rep, allow_fs in playback_specs:
+            seq_str = key_of(name)
+            # Phím có Ctrl/Alt/Meta (Ctrl+Space, Alt+M, Ctrl+=, Ctrl+-, Ctrl+0) không chèn ký tự khi gõ
+            skip_t = not has_command_modifier(seq_str)
             dispatcher.bind(
-                key_of(name),
-                ShortcutBinding(cb, skip_if_typing=True, req_media=req_m, allow_repeat=allow_rep, allow_in_fullscreen=allow_fs),
+                seq_str,
+                ShortcutBinding(cb, skip_if_typing=skip_t, req_media=req_m, allow_repeat=allow_rep, allow_in_fullscreen=allow_fs),
             )
         if QKeySequence(key_of("zoom_in")).toString() == "Ctrl+=" and "Ctrl++" not in used_seqs:
             dispatcher.bind(
                 "Ctrl++",
-                ShortcutBinding(lambda: station.timeline_canvas.zoom_in(), skip_if_typing=True, req_media=True, allow_repeat=True),
+                ShortcutBinding(lambda: station.timeline_canvas.zoom_in(), skip_if_typing=False, req_media=True, allow_repeat=True),
             )
 
+        toggle_fs_seq = key_of("toggle_fullscreen")
         dispatcher.bind(
-            key_of("toggle_fullscreen"),
-            ShortcutBinding(video_preview.toggle_fullscreen, skip_if_typing=True, allow_in_fullscreen=True),
+            toggle_fs_seq,
+            ShortcutBinding(video_preview.toggle_fullscreen, skip_if_typing=not has_command_modifier(toggle_fs_seq), allow_in_fullscreen=True),
         )
         dispatcher.bind("F11", ShortcutBinding(video_preview.toggle_fullscreen, skip_if_typing=False, allow_in_fullscreen=True))
         dispatcher.bind("F12", ShortcutBinding(video_preview.dump_panoramic_diagnostics, skip_if_typing=False, allow_in_fullscreen=True))
 
         # 4. Timeline & Kịch bản & Điều hướng trang
+        # Phím có Ctrl/Alt/Meta hoặc Fx được phép chạy kể cả khi con trỏ nằm trong ô chữ khối phụ đề
+        # (nếu người dùng tự đổi sang phím chữ đơn như 'C' hay 'V' thì tự động nhường khi đang gõ chữ)
         timeline_specs = (
-            ("razor_cut", self._safe_razor_cut, True, False, False),
-            ("jump_prev", lambda: self._jump_subtitle_boundary("prev"), True, True, True),
-            ("jump_next", lambda: self._jump_subtitle_boundary("next"), True, True, True),
-            ("jump_start", lambda: self._jump_timeline_edge(False), True, True, False),
-            ("jump_end", lambda: self._jump_timeline_edge(True), True, True, False),
-            ("split_block", lambda: getattr(self.script_editor_panel, "_action_split_block", lambda: None)(), True, False, False),
-            ("join_blocks", lambda: getattr(self.script_editor_panel, "_action_merge_blocks", lambda: None)(), True, False, False),
-            ("tool_select", lambda: self.media_studio.set_timeline_tool("select"), True, True, False),
-            ("tool_track_forward", lambda: self.media_studio.set_timeline_tool("track_fwd"), True, True, False),
-            ("tool_track_backward", lambda: self.media_studio.set_timeline_tool("track_bwd"), True, True, False),
-            ("toggle_snap", self.media_studio.toggle_timeline_snap, True, True, False),
-            ("zoom_fit_toggle", lambda: self.media_studio.toggle_timeline_fit(), True, True, False),
-            ("mark_in", lambda: station.timeline_canvas.set_mark_in(), True, True, False),
-            ("mark_out", lambda: station.timeline_canvas.set_mark_out(), True, True, False),
-            ("clear_in_out", lambda: station.timeline_canvas.clear_marks(), True, True, False),
-            ("trim_start_to_playhead", lambda: self._timeline_trim(lambda c: c.trim_to_playhead("in")), True, True, False),
-            ("trim_end_to_playhead", lambda: self._timeline_trim(lambda c: c.trim_to_playhead("out")), True, True, False),
-            ("edge_to_playhead", lambda: self._timeline_trim(lambda c: c.move_selected_edge_to_playhead()), True, True, False),
-            ("toggle_enable", lambda: self._timeline_trim(lambda c: c.toggle_selection_disabled()), True, True, False),
-            ("add_marker", lambda: self._timeline_trim(lambda c: c.add_marker()), True, True, False),
-            ("marker_in", lambda: self._timeline_trim(lambda c: c.set_marker_in()), True, True, False),
-            ("marker_out", lambda: self._timeline_trim(lambda c: c.set_marker_out()), True, True, False),
-            ("next_marker", lambda: self._jump_marker("next"), True, True, True),
-            ("prev_marker", lambda: self._jump_marker("prev"), True, True, True),
-            ("page_media", lambda: (self.show_workspace(), self._show_page(0)), True, False, False),
-            ("page_script", lambda: (self.show_workspace(), self._show_page(1)), True, False, False),
-            ("page_audio", lambda: (self.show_workspace(), self._show_page(2)), True, False, False),
-            ("page_autoedit", lambda: (self.show_workspace(), self._show_page(3)), True, False, False),
+            ("razor_cut", self._safe_razor_cut, False, False),
+            ("jump_prev", lambda: self._jump_subtitle_boundary("prev"), True, True),
+            ("jump_next", lambda: self._jump_subtitle_boundary("next"), True, True),
+            ("jump_start", lambda: self._jump_timeline_edge(False), True, False),
+            ("jump_end", lambda: self._jump_timeline_edge(True), True, False),
+            ("split_block", lambda: getattr(self.script_editor_panel, "_action_split_block", lambda: None)(), False, False),
+            ("join_blocks", lambda: getattr(self.script_editor_panel, "_action_merge_blocks", lambda: None)(), False, False),
+            ("tool_select", lambda: self.media_studio.set_timeline_tool("select"), True, False),
+            ("tool_track_forward", lambda: self.media_studio.set_timeline_tool("track_fwd"), True, False),
+            ("tool_track_backward", lambda: self.media_studio.set_timeline_tool("track_bwd"), True, False),
+            ("toggle_snap", self.media_studio.toggle_timeline_snap, True, False),
+            ("zoom_fit_toggle", lambda: self.media_studio.toggle_timeline_fit(), True, False),
+            ("mark_in", lambda: station.timeline_canvas.set_mark_in(), True, False),
+            ("mark_out", lambda: station.timeline_canvas.set_mark_out(), True, False),
+            ("clear_in_out", lambda: station.timeline_canvas.clear_marks(), True, False),
+            ("trim_start_to_playhead", lambda: self._timeline_trim(lambda c: c.trim_to_playhead("in")), True, False),
+            ("trim_end_to_playhead", lambda: self._timeline_trim(lambda c: c.trim_to_playhead("out")), True, False),
+            ("edge_to_playhead", lambda: self._timeline_trim(lambda c: c.move_selected_edge_to_playhead()), True, False),
+            ("toggle_enable", lambda: self._timeline_trim(lambda c: c.toggle_selection_disabled()), True, False),
+            ("add_marker", lambda: self._timeline_trim(lambda c: c.add_marker()), True, False),
+            ("marker_in", lambda: self._timeline_trim(lambda c: c.set_marker_in()), True, False),
+            ("marker_out", lambda: self._timeline_trim(lambda c: c.set_marker_out()), True, False),
+            ("next_marker", lambda: self._jump_marker("next"), True, True),
+            ("prev_marker", lambda: self._jump_marker("prev"), True, True),
+            ("page_media", lambda: (self.show_workspace(), self._show_page(0)), False, False),
+            ("page_script", lambda: (self.show_workspace(), self._show_page(1)), False, False),
+            ("page_audio", lambda: (self.show_workspace(), self._show_page(2)), False, False),
+            ("page_autoedit", lambda: (self.show_workspace(), self._show_page(3)), False, False),
         )
-        for name, cb, skip_t, req_m, allow_rep in timeline_specs:
+        for name, cb, req_m, allow_rep in timeline_specs:
+            seq_str = key_of(name)
             dispatcher.bind(
-                key_of(name),
-                ShortcutBinding(cb, skip_if_typing=skip_t, req_media=req_m, allow_repeat=allow_rep),
+                seq_str,
+                ShortcutBinding(
+                    cb,
+                    skip_if_typing=not has_command_modifier(seq_str),
+                    req_media=req_m,
+                    allow_repeat=allow_rep,
+                ),
             )
 
         # 5. Phím điều hướng chuẩn cố định (chỉ gán nếu chưa bị phím cấu hình chiếm)

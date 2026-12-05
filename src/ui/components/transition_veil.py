@@ -20,7 +20,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPalette, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication,
@@ -384,11 +384,36 @@ class SnapshotTransition(QWidget):
             p.end()
         return pm
 
+    def _settle_layouts(self) -> None:
+        """Ép Qt tính xong toàn bộ layout & VirtualList đang chờ trước khi dựng skeleton để vị trí khớp màn thật."""
+        host = self._host
+        QApplication.sendPostedEvents(None, QEvent.LayoutRequest)
+
+        def activate_tree(w: QWidget) -> None:
+            if not w.isVisible():
+                return
+            lay = w.layout()
+            if lay is not None:
+                lay.activate()
+            rt = getattr(w, "_resize_timer", None)
+            render_vp = getattr(w, "_render_viewport", None)
+            if rt is not None and callable(render_vp) and rt.isActive():
+                rt.stop()
+                render_vp()
+            for c in w.children():
+                if isinstance(c, QWidget) and not c.isWindow():
+                    activate_tree(c)
+
+        activate_tree(host)
+        QApplication.sendPostedEvents(None, QEvent.LayoutRequest)
+        activate_tree(host)
+
     # ------------------------------------------------------------------ skeleton
     def _build_skeleton(self) -> QPixmap:
         """Nền từng vùng lấy đúng màu của màn mới (khung video tối vẫn tối, panel trắng vẫn trắng) để lúc lộ ra
         không có cú đổi độ sáng; chi tiết thật được thay bằng các khối bo góc."""
         host = self._host
+        self._settle_layouts()
         R = self._region
         dpr = host.devicePixelRatioF()
         pm = QPixmap(max(1, round(R.width() * dpr)), max(1, round(R.height() * dpr)))
@@ -505,29 +530,27 @@ class SnapshotTransition(QWidget):
         """Dò cây widget đang hiện của màn mới: mỗi control lá thành một khối bo góc đúng chỗ của nó."""
         host = self._host
         host_rect = QRect(self._region)   # chỉ dò trong vùng đang phủ
-        regions: list[tuple[QRectF, float]] = []   # vùng lớn: tô màu nền thật của màn mới
+        regions: list[tuple[QRectF, list | None]] = []   # vùng lớn: tô màu nền thật của màn mới
         panels: list[tuple[QRectF, float, str]] = []
         blocks: list[tuple[QRectF, float, str]] = []
         min_region = max(400, host_rect.width() * host_rect.height() * 0.012)
 
-        def geom(w: QWidget) -> QRect | None:
-            vis = w.visibleRegion().boundingRect()
-            if vis.isEmpty():
-                return None
-            r = QRect(w.mapTo(host, vis.topLeft()), vis.size()).intersected(host_rect)
+        def geom(w: QWidget, clip: QRect) -> QRect | None:
+            # Dùng rect thật cắt theo vùng chứa/viewport (tránh visibleRegion() trả về rỗng khi con đè kín cha)
+            r = QRect(w.mapTo(host, QPoint(0, 0)), w.size()).intersected(clip)
             return None if r.width() < 4 or r.height() < 4 else r
 
         def has_visible_kids(w: QWidget) -> bool:
             return any(isinstance(x, QWidget) and not x.isWindow() and x.isVisible()
                        and not isinstance(x, QScrollBar) for x in w.children())
 
-        def visit(w: QWidget):
+        def visit(w: QWidget, clip: QRect):
             for c in w.children():
                 if not isinstance(c, QWidget) or c.isWindow() or not c.isVisible():
                     continue
                 if isinstance(c, (QScrollBar, QSplitterHandle)):
                     continue
-                r = geom(c)
+                r = geom(c, clip)
                 if r is None:
                     continue
                 rf = QRectF(r)
@@ -544,7 +567,7 @@ class SnapshotTransition(QWidget):
                         regions.append((rf, []))
                     self._label_block(c, rf, blocks)
                 elif isinstance(c, QAbstractItemView):
-                    n = self._view_rows(c, host, host_rect, blocks)
+                    n = self._view_rows(c, host, r, blocks)
                     regions.append((rf, []))
                     if n < 0:
                         panels.append((rf, 8.0, "panel"))
@@ -552,19 +575,30 @@ class SnapshotTransition(QWidget):
                 elif isinstance(c, (QPlainTextEdit, QTextEdit)):
                     panels.append((rf, 8.0, "panel"))
                     self._rows(rf, blocks, row_h=22.0)
-                elif isinstance(c, QAbstractScrollArea) and not has_visible_kids(c.viewport()):
-                    panels.append((rf, 8.0, "panel"))
+                elif isinstance(c, QAbstractScrollArea):
+                    vp = c.viewport()
+                    if has_visible_kids(vp):
+                        vp_clip = geom(vp, r) if vp.isVisible() else r
+                        if rf.width() * rf.height() >= min_region:
+                            kids = [QRectF(g) for k in c.children()
+                                    if isinstance(k, QWidget) and not k.isWindow() and k.isVisible()
+                                    and (g := geom(k, r)) is not None]
+                            regions.append((rf, kids))
+                        if vp_clip is not None:
+                            visit(vp, vp_clip)
+                    else:
+                        panels.append((rf, 8.0, "panel"))
                 elif has_visible_kids(c):
                     if rf.width() * rf.height() >= min_region:
                         kids = [QRectF(g) for k in c.children()
                                 if isinstance(k, QWidget) and not k.isWindow() and k.isVisible()
-                                and (g := geom(k)) is not None]
+                                and (g := geom(k, r)) is not None]
                         regions.append((rf, kids))
-                    visit(c)
+                    visit(c, r)
                 elif rf.width() * rf.height() >= 2400:
                     # Vùng vẽ tuỳ biến lớn (khung video, timeline, track header, waveform...): ảnh thu nhỏ của nó
                     regions.append((rf, None))
-        visit(host)
+        visit(host, host_rect)
         return regions, panels + blocks
 
     @staticmethod
@@ -602,14 +636,28 @@ class SnapshotTransition(QWidget):
                     if clip.contains(r.center().toPoint()):
                         out.append((r, th / 2, "block"))
             y, rows, h = 1, 0, vp.height()
+            probe_x = max(4, min(16, vp.width() // 2))
             while y < h and rows < 60:
-                idx = view.indexAt(QPoint(4, y))
+                idx = view.indexAt(QPoint(probe_x, y))
                 if not idx.isValid():
-                    idx = view.indexAt(QPoint(max(4, vp.width() // 3), y))
+                    # Bỏ qua lề trên nếu danh sách có padding rồi mới dừng
+                    for dy in (4, 8, 12):
+                        if y + dy < h:
+                            idx = view.indexAt(QPoint(probe_x, y + dy))
+                            if idx.isValid():
+                                break
                 if not idx.isValid():
                     break
                 rr = view.visualRect(idx)
-                cols = model.columnCount(idx.parent())
+                if isinstance(view, QTreeView):
+                    cols = view.header().count()
+                elif isinstance(view, QTableView):
+                    cols = view.horizontalHeader().count()
+                else:
+                    try:
+                        cols = model.columnCount(idx.parent())
+                    except TypeError:
+                        cols = 1
                 for col in range(cols):
                     cidx = idx.sibling(idx.row(), col)
                     cr = view.visualRect(cidx)

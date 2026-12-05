@@ -86,6 +86,21 @@ def clean_modifiers(mods) -> Qt.KeyboardModifier:
     return Qt.KeyboardModifiers(mods) & SHORTCUT_MOD_MASK
 
 
+def has_command_modifier(seq_str: str) -> bool:
+    """Đúng khi phím tắt dùng phím lệnh (Ctrl/Alt/Meta hoặc F1-F24), không xung đột việc gõ chữ thường."""
+    if not seq_str:
+        return False
+    seq = QKeySequence(seq_str)
+    if seq.isEmpty():
+        return False
+    comb = seq[0]
+    mods = clean_modifiers(comb.keyboardModifiers())
+    if mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+        return True
+    key_int = int(comb.key())
+    return int(Qt.Key_F1) <= key_int <= int(Qt.Key_F24)
+
+
 def normalize_sequence_code(seq_str: str) -> int | None:
     """Chuyển chuỗi QKeySequence thành mã kết hợp sạch (int) để tra O(1)."""
     if not seq_str:

@@ -24,6 +24,16 @@ def _utf16_pos(text: str, py_idx: int) -> int:
     return len(text[:py_idx].encode("utf-16-le")) // 2
 
 
+def _py_pos_from_utf16(text: str, utf16_pos: int) -> int:
+    """Quy đổi ngược từ UTF-16 code units của QTextCursor về chỉ số ký tự Python."""
+    if utf16_pos <= 0 or not text:
+        return 0
+    encoded = text.encode("utf-16-le")
+    clamped = min(len(encoded), max(0, int(utf16_pos) * 2))
+    clamped -= clamped % 2
+    return len(encoded[:clamped].decode("utf-16-le", errors="ignore"))
+
+
 class TimeScrubLineEdit(QLineEdit):
     """
     QLineEdit nâng cấp hỗ trợ cử chỉ kéo chuột (Hold & Drag Number Scrubber):
@@ -251,7 +261,10 @@ class VirtualBlock(QFrame):
             exact_char_pos = -1
             if watched == self.text_area.viewport():
                 local_pos = self.text_area.viewport().mapFromGlobal(event.globalPos())
-                exact_char_pos = self.text_area.cursorForPosition(local_pos).position()
+                raw = self.text_area.toPlainText()
+                qt_pos = self.text_area.cursorForPosition(local_pos).position()
+                lead_ws = len(raw) - len(raw.lstrip())
+                exact_char_pos = max(0, _py_pos_from_utf16(raw, qt_pos) - lead_ws)
             self.menu_requested.emit(event.globalPos(), exact_char_pos)
             return True
         elif ev_type == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
@@ -383,6 +396,7 @@ class VirtualListManager(QScrollArea):
         self.playback_idx: int = -1
         self.hover_idx: int = -1
         self.last_context_cursor_pos = -1
+        self._last_vp_width: int = 0
         self._cut_preview: tuple[int, int, str, str, int] = (-1, -1, "", "", -1)
         self._force_reload: bool = False
         self._user_scroll_until: float = 0.0
@@ -439,6 +453,28 @@ class VirtualListManager(QScrollArea):
         if self.selected_indices:
             self.last_context_cursor_pos = cursor_pos
             self.context_menu.exec_(global_pos)
+            QTimer.singleShot(0, self._clear_context_cursor_pos)
+
+    def _clear_context_cursor_pos(self):
+        self.last_context_cursor_pos = -1
+
+    def focused_block_index(self) -> int:
+        """Trả về chỉ số khối đang giữ focus bàn phím (ô chữ hoặc ô thời gian), -1 nếu không."""
+        for w in self.block_pool:
+            if w.isVisible() and w.current_idx != -1 and w._has_child_focus():
+                return w.current_idx
+        return -1
+
+    def focused_text_cursor_pos(self, expected_idx: int) -> int:
+        """Vị trí con trỏ chữ (theo ký tự Python, bỏ khoảng trắng đầu nếu có) khi ô chữ khối đang giữ focus."""
+        for w in self.block_pool:
+            if w.isVisible() and w.current_idx == expected_idx and w.text_area.hasFocus():
+                raw = w.text_area.toPlainText()
+                qt_pos = w.text_area.textCursor().position()
+                py_pos = _py_pos_from_utf16(raw, qt_pos)
+                lead_ws = len(raw) - len(raw.lstrip())
+                return max(0, py_pos - lead_ws)
+        return -1
 
     def contextMenuEvent(self, event):
         if self.selected_indices:
@@ -503,6 +539,7 @@ class VirtualListManager(QScrollArea):
             self._ensure_pool_size(needed)
         visible_count = min(len(self.block_pool), (viewport_h // self.ITEM_HEIGHT) + 2)
         vp_width = self.viewport().width()
+        self._last_vp_width = vp_width
 
         for i, block_widget in enumerate(self.block_pool):
             if i < visible_count:
@@ -528,6 +565,11 @@ class VirtualListManager(QScrollArea):
             else:
                 if block_widget.isVisible():
                     block_widget.hide()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._blocks and self.viewport().width() != self._last_vp_width:
+            self._render_viewport()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
