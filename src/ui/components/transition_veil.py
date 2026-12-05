@@ -20,7 +20,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPalette, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication,
@@ -28,14 +28,15 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.theme_manager import theme
+from src.ui.refresh_rate import frame_interval_ms, configure_precise_timer
 
 TRANSITION_MS = 1000   # Tổng thời lượng mặc định, cố định cho mọi chuyển cảnh
 THEME_MS = TRANSITION_MS
 PAGE_MS = TRANSITION_MS
 PANEL_MS = TRANSITION_MS
-APPLY_DELAY_MS = 34    # ~2 khung hình 60Hz: lớp phủ chắc chắn đã lên màn hình trước khi giao diện thật đổi
+APPLY_DELAY_MS = 16    # ~2 khung hình >=120Hz: lớp phủ chắc chắn đã lên màn hình trước khi giao diện thật đổi
 MIN_REGION_PX = 24     # Vùng phủ hẹp hơn mức này (theo bất kỳ chiều nào) thì đổi thẳng
-REVEAL_DELAY_MS = 16   # Hiện cửa sổ ở độ mờ 0, chờ 1 khung cho nội dung mới lên rồi mới bật độ đục
+REVEAL_DELAY_MS = 8    # Hiện cửa sổ ở độ mờ 0, chờ 1 khung >=120Hz cho nội dung mới lên rồi mới bật độ đục
 COVER_MS = 260         # Ảnh màn cũ tan vào skeleton
 MIN_REVEAL_MS = 480    # Skeleton lộ dần ra màn mới, không ngắn hơn mức này dù phía trước bị khựng
 SETTLE_GAP_MS = 40.0   # Nhịp timer trễ hơn mức này = luồng UI còn bận dựng giao diện mới
@@ -78,14 +79,14 @@ class SnapshotTransition(QWidget):
         self._ready_fn: Callable[[], bool] | None = None
 
         self._apply_timer = QTimer(self)
+        self._apply_timer.setTimerType(Qt.PreciseTimer)
         self._apply_timer.setSingleShot(True)
         self._apply_timer.timeout.connect(self.flush)
         self._tick = QTimer(self)
-        self._tick.setInterval(10)
+        configure_precise_timer(self._tick, frame_interval_ms(self._host))
         self._tick.timeout.connect(self._on_tick)
-        self._anim = QPropertyAnimation(self, b"windowOpacity", self)
-        self._anim.setEasingCurve(EASING)
-        self._anim.finished.connect(self._teardown)
+        self._reveal_t0 = 0.0
+        self._reveal_dur_ms = float(MIN_REVEAL_MS)
         self.hide()
 
     # ------------------------------------------------------------------ API
@@ -141,11 +142,11 @@ class SnapshotTransition(QWidget):
             snap = self._capture() if self._can_animate() else None
         if snap is None:
             return self._run_direct(apply_fn)
-        self._anim.stop()
         self._snap = snap
         self._skeleton = None
         self._mix = 0.0
         self._total_ms = max(MIN_REVEAL_MS + COVER_MS, int(duration_ms))
+        configure_precise_timer(self._tick, frame_interval_ms(self._host))
         self.setGeometry(QRect(self._host.mapToGlobal(region.topLeft()), region.size()))
         self._t0 = time.perf_counter()
         self._state = _PENDING
@@ -160,7 +161,7 @@ class SnapshotTransition(QWidget):
                 self._disable_dwm_transitions()
             self.raise_()
             self.repaint()
-            QTimer.singleShot(REVEAL_DELAY_MS, self._raise_opacity)
+            QTimer.singleShot(REVEAL_DELAY_MS, Qt.PreciseTimer, self._raise_opacity)
         else:
             self.raise_()
             self.repaint()
@@ -227,6 +228,13 @@ class SnapshotTransition(QWidget):
         self._last_tick = now
         if self._state == _PENDING:
             return
+        if self._state == _REVEAL:
+            elapsed_ms = (now - self._reveal_t0) * 1000.0
+            p = min(1.0, max(0.0, elapsed_ms / max(1.0, self._reveal_dur_ms)))
+            self.setWindowOpacity(START_OPACITY * (1.0 - _ease(p)))
+            if p >= 1.0:
+                self._teardown()
+            return
         settling = now - self._applied_at < SETTLE_MAX_SEC
         if gap_ms > SETTLE_GAP_MS and settling:
             self._stable_since = 0.0
@@ -258,14 +266,14 @@ class SnapshotTransition(QWidget):
 
     def _start_reveal(self, now: float):
         self._state = _REVEAL
-        self._tick.stop()
         self._snap = None
         remaining = self._total_ms - (now - self._t0) * 1000.0
-        self._anim.stop()
-        self._anim.setDuration(int(max(MIN_REVEAL_MS, remaining)))
-        self._anim.setStartValue(START_OPACITY)
-        self._anim.setEndValue(0.0)
-        self._anim.start()
+        self._reveal_dur_ms = float(max(MIN_REVEAL_MS, remaining))
+        self._reveal_t0 = now
+        self.setWindowOpacity(START_OPACITY)
+        configure_precise_timer(self._tick, frame_interval_ms(self._host))
+        if not self._tick.isActive():
+            self._tick.start()
 
     def _teardown(self):
         self._ready_fn = None

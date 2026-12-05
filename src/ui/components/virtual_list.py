@@ -10,6 +10,7 @@ from PySide6.QtGui import QPainter, QColor, QTextCursor
 from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QTimer
 from src.core.types import SubtitleBlock
 from src.core.event_bus import event_bus
+from src.ui.refresh_rate import frame_interval_ms, emit_period_sec, configure_precise_timer
 
 
 def _nfc(text: str) -> str:
@@ -70,8 +71,8 @@ class TimeScrubLineEdit(QLineEdit):
                     factor = 20
 
                 delta_ms = dx * factor
-                now = time.time()
-                if (now - self._last_scrub_time >= 0.02):
+                now = time.perf_counter()
+                if (now - self._last_scrub_time >= min(0.004, emit_period_sec(self) * 0.5)):
                     self._last_scrub_time = now
                     self.scrub_moved.emit(self.edge_name, delta_ms)
                 event.accept()
@@ -387,10 +388,10 @@ class VirtualListManager(QScrollArea):
         self._user_scroll_until: float = 0.0
         self._programmatic_scroll: bool = False
 
-        # Gom sự kiện resize liên tiếp thành 1 lần render mỗi khung hình (~60fps)
+        # Gom sự kiện resize liên tiếp thành 1 lần render ở tần số màn hình (>=120fps)
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
-        self._resize_timer.setInterval(16)
+        configure_precise_timer(self._resize_timer, frame_interval_ms(self))
         self._resize_timer.timeout.connect(self._render_viewport)
 
         self.MAX_POOL_SIZE = 30

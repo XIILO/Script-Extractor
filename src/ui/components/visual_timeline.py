@@ -11,6 +11,12 @@ from src.ui.theme_manager import theme
 from src.ui.shortcut_engine import clean_modifiers
 from src.core.sequence import Sequence, Track, TRACK_LABEL, set_active_sequence, clip_speed, media_key
 from src.ui.components.marker_dialog import MARKER_COLORS
+from src.ui.refresh_rate import (
+    frame_interval_ms,
+    emit_period_sec,
+    configure_precise_timer,
+    bind_screen_refresh_listener,
+)
 
 
 class VisualTimelineCanvas(QWidget):
@@ -170,13 +176,14 @@ class VisualTimelineCanvas(QWidget):
         self._has_dragged: bool = False
 
         self._is_scrubbing_playhead: bool = False
-        self._last_seek_emit_ms: int = -1
+        self._last_seek_emit_perf: float = 0.0
+        self._scrub_emit_min_sec: float = 0.004
         self._scrub_snap_targets: list[int] | None = None
         self._scrub_last_x: float = 0.0
         self._scrub_last_snap: bool = False
+        self._scrub_autoscroll_last_perf: float = 0.0
         self._scrub_autoscroll_timer = QTimer(self)
-        self._scrub_autoscroll_timer.setTimerType(Qt.PreciseTimer)
-        self._scrub_autoscroll_timer.setInterval(16)
+        configure_precise_timer(self._scrub_autoscroll_timer, frame_interval_ms(self))
         self._scrub_autoscroll_timer.timeout.connect(self._on_scrub_autoscroll_tick)
 
         self._wave_shapes: list = []
@@ -769,8 +776,9 @@ class VisualTimelineCanvas(QWidget):
         if right > left:
             self.update(left, 0, right - left, self.height())
         if self._cut_preview is not None:
-            cap_top, cap_bottom = self._row(self._active_caption_track())
-            self.update(0, int(cap_top), self.width(), int(cap_bottom - cap_top) + 2)
+            r_cut = self._cut_preview_dirty_rect(self._cut_preview)
+            if not r_cut.isEmpty():
+                self.update(r_cut)
 
     def set_subtitle_blocks(self, blocks_data: list):
         normalized = []
@@ -829,14 +837,40 @@ class VisualTimelineCanvas(QWidget):
         self._rebuild_sub_index()
         self.update()
 
+    def _cut_preview_dirty_rect(self, preview: tuple[str, str, int] | None) -> QRect:
+        """Tính vùng bẩn hẹp đúng khối C1 chứa vạch cắt xem trước thay vì vẽ lại cả hàng 1400px."""
+        w = self.width()
+        if w <= 0 or preview is None or self.duration_ms <= 0 or not self.sub_blocks:
+            return QRect()
+        cap_top, cap_bottom = self._row(self._active_caption_track())
+        cy = int(cap_top)
+        ch = int(cap_bottom - cap_top) + 2
+        cut_ms = int(preview[2])
+        v_dur = max(1.0, float(self.view_duration_ms))
+        v_start = float(self.view_start_ms)
+        for idx in self._visible_sub_slice(cut_ms, cut_ms + 1):
+            s_ms, e_ms = self.sub_blocks[idx]
+            if s_ms <= cut_ms <= e_ms:
+                x1 = ((s_ms - v_start) / v_dur) * float(w)
+                x2 = ((e_ms - v_start) / v_dur) * float(w)
+                left = max(0, int(x1) - 6)
+                right = min(w, int(x2) + 8)
+                if right > left:
+                    return QRect(left, cy, right - left, ch)
+                return QRect()
+        return QRect()
+
     def set_cut_preview(self, preview: tuple[str, str, int] | None):
         """Lưu thông tin Smart Cut Preview `(part1, part2, cut_ms)` để hiển thị ngay trong khối C1."""
         nxt = preview if (preview and len(preview) == 3 and preview[0] and preview[1]) else None
         if self._cut_preview == nxt:
             return
+        old_rect = self._cut_preview_dirty_rect(self._cut_preview)
         self._cut_preview = nxt
-        cap_top, cap_bottom = self._row(self._active_caption_track())
-        self.update(0, int(cap_top), self.width(), int(cap_bottom - cap_top) + 2)
+        new_rect = self._cut_preview_dirty_rect(nxt)
+        dirty = old_rect.united(new_rect) if (not old_rect.isEmpty() and not new_rect.isEmpty()) else (new_rect if not new_rect.isEmpty() else old_rect)
+        if not dirty.isEmpty():
+            self.update(dirty)
 
     def _rebuild_sub_index(self):
         """Dựng chỉ mục nhị phân O(N) khi danh sách câu thay đổi để truy vấn O(log N + K) khi vẽ/hover/hit-test."""
@@ -4778,6 +4812,15 @@ class VisualTimelineCanvas(QWidget):
                     self.block_unhovered.emit()
                 self.update()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        bind_screen_refresh_listener(self, self._sync_display_pacing)
+        self._sync_display_pacing()
+
+    def _sync_display_pacing(self):
+        configure_precise_timer(self._scrub_autoscroll_timer, frame_interval_ms(self))
+        self._scrub_emit_min_sec = min(0.004, emit_period_sec(self) * 0.5)
+
     def _on_scrub_autoscroll_tick(self):
         """Tự động cuộn vùng nhìn timeline kiểu Premiere Pro khi đang zoom mà kéo playhead ra sát/quá mép."""
         if not self._is_scrubbing_playhead or self.zoom_level <= 1.0 or self.duration_ms <= 0:
@@ -4798,7 +4841,11 @@ class VisualTimelineCanvas(QWidget):
             self._scrub_autoscroll_timer.stop()
             return
 
-        step_ms = direction * self.view_duration_ms * (0.008 + 0.042 * (overshoot / 220.0))
+        now = time.perf_counter()
+        dt_scale = ((now - self._scrub_autoscroll_last_perf) / 0.016) if self._scrub_autoscroll_last_perf > 0.0 else 0.5
+        self._scrub_autoscroll_last_perf = now
+        dt_scale = max(0.2, min(2.0, dt_scale))
+        step_ms = direction * self.view_duration_ms * (0.008 + 0.042 * (overshoot / 220.0)) * dt_scale
         max_start = max(0.0, float(self.duration_ms) - self.view_duration_ms)
         new_start = max(0.0, min(max_start, self.view_start_ms + step_ms))
         clamped_x = max(0.0, min(w, x))
@@ -4846,12 +4893,13 @@ class VisualTimelineCanvas(QWidget):
             if right > left:
                 self.update(left, 0, right - left, self.height())
             if self._cut_preview is not None:
-                cap_top, cap_bottom = self._row(self._active_caption_track())
-                self.update(0, int(cap_top), w, int(cap_bottom - cap_top) + 2)
+                r_cut = self._cut_preview_dirty_rect(self._cut_preview)
+                if not r_cut.isEmpty():
+                    self.update(r_cut)
 
-        now_ms = int(time.time() * 1000)
-        if force_emit or (now_ms - self._last_seek_emit_ms >= 12):
-            self._last_seek_emit_ms = now_ms
+        now_perf = time.perf_counter()
+        if force_emit or (now_perf - self._last_seek_emit_perf >= self._scrub_emit_min_sec):
+            self._last_seek_emit_perf = now_perf
             self.position_changed.emit(self.current_pos_ms)
 
     def set_highlight_range(self, start_ms: int, end_ms: int, auto_pan: bool = True):

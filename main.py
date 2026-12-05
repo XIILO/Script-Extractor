@@ -249,8 +249,11 @@ def main():
             pass
 
     from PySide6.QtGui import QIcon, QFont, QFontDatabase
-    from PySide6.QtCore import QObject, QEvent
+    from PySide6.QtCore import QObject, QEvent, Qt
     from PySide6.QtWidgets import QComboBox, QAbstractSpinBox
+
+    # Bảo toàn tỉ lệ điểm ảnh chính xác trên màn hình HiDPI / tần số quét cao (>=120Hz)
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
     class GlobalWheelEventFilter(QObject):
         """

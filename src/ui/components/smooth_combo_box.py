@@ -17,6 +17,8 @@ class SmoothComboBox(QComboBox):
 
     def showPopup(self):
         super().showPopup()
+        if MotionTokens.DURATION_DROPDOWN_EXPAND <= 0:
+            return
         popup = self.view().window()
 
         if not popup or self._is_animating:

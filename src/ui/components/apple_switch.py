@@ -1,22 +1,30 @@
 # -*- coding: utf-8 -*-
-from PySide6.QtCore import Qt, Property, QPropertyAnimation, QRectF, Signal
+import time
+from PySide6.QtCore import Qt, Property, QRectF, Signal, QTimer
 from PySide6.QtGui import QPainter, QBrush, QColor
 from PySide6.QtWidgets import (
     QCheckBox, QWidget, QHBoxLayout, QLabel, QPushButton, QDoubleSpinBox
 )
 from src.ui.icons import get_icon
 from src.ui.theme_manager import theme
+from src.ui.refresh_rate import frame_interval_ms, configure_precise_timer
 
 
 class AppleSwitch(QCheckBox):
-    """Công tắc trượt Animated phong cách Apple iOS/macOS chuẩn mực."""
+    """Công tắc trượt Animated phong cách Apple iOS/macOS chuẩn mực (>=120fps)."""
+    _ANIM_DURATION_SEC = 0.110
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFixedSize(34, 18)
         self.setCursor(Qt.PointingHandCursor)
         self._thumb_pos = 1.0 if self.isChecked() else 0.0
-        self._anim = QPropertyAnimation(self, b"thumb_pos", self)
-        self._anim.setDuration(120)
+        self._anim_start_pos = self._thumb_pos
+        self._anim_target_pos = self._thumb_pos
+        self._anim_t0 = 0.0
+        self._anim_timer = QTimer(self)
+        configure_precise_timer(self._anim_timer, frame_interval_ms(self))
+        self._anim_timer.timeout.connect(self._tick_anim)
         self.toggled.connect(self._handle_toggled)
 
     def _get_thumb_pos(self) -> float:
@@ -28,13 +36,27 @@ class AppleSwitch(QCheckBox):
 
     thumb_pos = Property(float, _get_thumb_pos, _set_thumb_pos)
 
+    def _tick_anim(self):
+        elapsed = time.perf_counter() - self._anim_t0
+        p = min(1.0, max(0.0, elapsed / self._ANIM_DURATION_SEC))
+        # OutCubic mượt ở tần số quét cao >=120Hz
+        eased = 1.0 - (1.0 - p) ** 3
+        self._thumb_pos = self._anim_start_pos + (self._anim_target_pos - self._anim_start_pos) * eased
+        self.update()
+        if p >= 1.0:
+            self._thumb_pos = self._anim_target_pos
+            self._anim_timer.stop()
+
     def _handle_toggled(self, checked: bool):
-        self._anim.stop()
-        self._anim.setStartValue(self._thumb_pos)
-        self._anim.setEndValue(1.0 if checked else 0.0)
-        self._anim.start()
+        self._anim_timer.stop()
+        configure_precise_timer(self._anim_timer, frame_interval_ms(self))
+        self._anim_start_pos = self._thumb_pos
+        self._anim_target_pos = 1.0 if checked else 0.0
+        self._anim_t0 = time.perf_counter()
+        self._anim_timer.start()
 
     def setChecked(self, checked: bool):
+        self._anim_timer.stop()
         super().setChecked(checked)
         self._thumb_pos = 1.0 if checked else 0.0
         self.update()

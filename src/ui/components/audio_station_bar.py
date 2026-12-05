@@ -11,6 +11,13 @@ from src.ui.input_focus import is_typing_in_text_input
 from src.audio import media_io
 from src.audio.audio_engine import AudioEngine
 from src.ui.components.visual_timeline import VisualTimelineCanvas, TimelineTrackHeader
+from src.ui.refresh_rate import (
+    nyquist_interval_ms,
+    frame_interval_ms,
+    emit_period_sec,
+    configure_precise_timer,
+    bind_screen_refresh_listener,
+)
 
 
 # Màu phân loại clip trên timeline: là DỮ LIỆU (phân biệt clip), không phải màu theme nên không đổi theo Sáng/Tối
@@ -141,11 +148,11 @@ class AudioStationBar(QFrame):
                 border-radius: 0px;
             }
         """)
-        # Nhịp kim bám tần số quét màn hình (nửa chu kỳ khung: 100Hz -> 5ms, 60Hz -> 8ms) với PreciseTimer:
+        # Nhịp kim bám tần số quét màn hình (>=120Hz -> 2-4ms Nyquist, tránh ngưỡng >=8ms bị Windows gộp nhịp):
         # mỗi khung màn hình luôn có vị trí kim mới, không còn khung "đứng yên" xen kẽ gây cảm giác giật.
+        self._emit_min_interval_sec = emit_period_sec(self)
         self.sync_timer = QTimer(self)
-        self.sync_timer.setTimerType(Qt.PreciseTimer)
-        self.sync_timer.setInterval(8)
+        configure_precise_timer(self.sync_timer, nyquist_interval_ms(self))
         self.sync_timer.timeout.connect(self._sync_audio_loop)
         self._last_emitted_pos: int = -1
         self._last_emit_perf = 0.0
@@ -157,10 +164,9 @@ class AudioStationBar(QFrame):
         self._transport_epoch = 0
         self._rebuild_epoch = 0
 
-        # Timer tua ngược cho phím J (Shuttle Left -1x/-2x/-4x chuẩn Premiere)
+        # Timer tua ngược cho phím J (Shuttle Left -1x/-2x/-4x chuẩn Premiere) ở tần số quét màn hình >=120fps
         self._reverse_shuttle_timer = QTimer(self)
-        self._reverse_shuttle_timer.setTimerType(Qt.PreciseTimer)
-        self._reverse_shuttle_timer.setInterval(50)
+        configure_precise_timer(self._reverse_shuttle_timer, frame_interval_ms(self))
         self._reverse_shuttle_timer.timeout.connect(self._tick_reverse_shuttle)
 
         self._build_ui()
@@ -917,13 +923,18 @@ class AudioStationBar(QFrame):
         next_pos_f = max(0.0, self._smooth_pos_ms - dt_ms)
         self._smooth_pos_ms = next_pos_f
         pos = int(round(next_pos_f))
-        self.timeline_canvas.set_position(pos)
-        self.audio_engine.seek(pos, sync_video=True)
+        self.timeline_canvas.set_position(next_pos_f)
+        self.audio_engine.seek(pos, sync_video=False)
+        self.audio_engine.scrub_video(pos)
         self._update_time_label(pos)
-        if pos != self._last_emitted_pos:
+        if pos != self._last_emitted_pos and (now - self._last_emit_perf) >= self._emit_min_interval_sec:
+            self._last_emit_perf = now
             self._last_emitted_pos = pos
             self.playback_position_changed.emit(pos)
         if pos <= 0:
+            if pos != self._last_emitted_pos:
+                self._last_emitted_pos = pos
+                self.playback_position_changed.emit(pos)
             self.pause(sync_canvas=False)
 
     def play_around(self, preroll_ms: int = 1500, postroll_ms: int = 1500):
@@ -1074,17 +1085,16 @@ class AudioStationBar(QFrame):
         self.seek_requested.emit(ms)
         self.playback_position_changed.emit(ms)
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_refresh_interval()
+
     def _apply_refresh_interval(self):
-        """Nhịp kim = nửa chu kỳ khung của màn hình đang hiển thị (4-8ms), đọc lại mỗi lần Play vì cửa sổ có thể đã sang màn khác."""
-        hz = 60.0
-        try:
-            scr = self.screen() if self.isVisible() else None
-            hz = float(scr.refreshRate()) if scr is not None else 60.0
-        except Exception:
-            pass
-        if not 20.0 <= hz <= 500.0:
-            hz = 60.0
-        self.sync_timer.setInterval(int(min(8, max(4, round(500.0 / hz)))))
+        """Đồng bộ nhịp kim, tua ngược và tần số phát tín hiệu (>=120Hz) theo màn hình đang hiển thị."""
+        bind_screen_refresh_listener(self, self._apply_refresh_interval)
+        configure_precise_timer(self.sync_timer, nyquist_interval_ms(self))
+        configure_precise_timer(self._reverse_shuttle_timer, frame_interval_ms(self))
+        self._emit_min_interval_sec = emit_period_sec(self)
 
     def _sync_audio_loop(self):
         if not self.audio_engine.is_loaded:
@@ -1171,8 +1181,8 @@ class AudioStationBar(QFrame):
             pos = dur
             pos_f = float(dur)
 
-        # Kim vẽ ở mọi nhịp (mượt theo màn hình); nhãn giờ và tín hiệu vị trí (đồng bộ kịch bản/phụ đề) chỉ cần ~60Hz
-        light = self.is_playing and (now - self._last_emit_perf) < 0.016
+        # Kim và toàn bộ tín hiệu đồng bộ (giờ, phụ đề, kịch bản) cập nhật ở nhịp >= 120Hz của màn hình
+        light = self.is_playing and (now - self._last_emit_perf) < self._emit_min_interval_sec
         if self.is_playing:
             if (now - self._last_video_sync_perf) >= 0.20:
                 self._last_video_sync_perf = now
