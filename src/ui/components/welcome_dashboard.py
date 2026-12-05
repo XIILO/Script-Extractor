@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QFrame,
     QSizePolicy, QScrollArea, QLineEdit, QMenu, QToolButton
 )
-from PySide6.QtCore import Qt, Signal, QSize, QEvent, QRectF
+from PySide6.QtCore import Qt, Signal, QSize, QEvent, QRectF, QTimer
 from PySide6.QtGui import QPainter, QPainterPath, QColor, QPixmap, QFontMetrics
 from src.ui import design_tokens as T
 from src.ui.icons import get_icon
@@ -91,90 +91,91 @@ class _ProjectThumbView(QWidget):
         if w <= 2 or h <= 2:
             return
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        try:
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
 
-        r = QRectF(0, 0, w, h)
-        clip_path = QPainterPath()
-        if self._compact:
-            clip_path.addRoundedRect(r, 6.0, 6.0)
-        else:
-            rad = 9.0
-            clip_path.moveTo(0, rad)
-            clip_path.quadTo(0, 0, rad, 0)
-            clip_path.lineTo(w - rad, 0)
-            clip_path.quadTo(w, 0, w, rad)
-            clip_path.lineTo(w, h)
-            clip_path.lineTo(0, h)
-            clip_path.closeSubpath()
-        p.setClipPath(clip_path)
+            r = QRectF(0, 0, w, h)
+            clip_path = QPainterPath()
+            if self._compact:
+                clip_path.addRoundedRect(r, 6.0, 6.0)
+            else:
+                rad = 9.0
+                clip_path.moveTo(0, rad)
+                clip_path.quadTo(0, 0, rad, 0)
+                clip_path.lineTo(w - rad, 0)
+                clip_path.quadTo(w, 0, w, rad)
+                clip_path.lineTo(w, h)
+                clip_path.lineTo(0, h)
+                clip_path.closeSubpath()
+            p.setClipPath(clip_path)
 
-        icon_name, fallback_label = self._placeholder_spec()
-        if self._pixmap is not None and not self._pixmap.isNull():
-            p.fillRect(r, QColor("#0F1014"))
-            scaled = self._pixmap.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-            sx = max(0, (scaled.width() - w) // 2)
-            sy = max(0, (scaled.height() - h) // 2)
-            p.drawPixmap(0, 0, scaled, sx, sy, w, h)
-        else:
-            dark = theme.mode == "dark"
-            bg = QColor("#1C1D22") if dark else (QColor("#23252C") if (self._has_video or self._clip_count > 0) else theme.qcolor("primary_container"))
-            p.fillRect(r, bg)
-            icon_color = "#B4B6C2" if (dark or self._has_video or self._clip_count > 0) else theme.hex("primary")
-            ico_sz = 18 if self._compact else 26
-            ico_pm = get_icon(icon_name, icon_color, ico_sz).pixmap(ico_sz, ico_sz)
-            iy = (h - ico_sz) // 2 if self._compact else max(16, (h - ico_sz) // 2 - 8)
-            p.drawPixmap((w - ico_sz) // 2, iy, ico_pm)
+            icon_name, fallback_label = self._placeholder_spec()
+            if self._pixmap is not None and not self._pixmap.isNull():
+                p.fillRect(r, QColor("#0F1014"))
+                scaled = self._pixmap.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                sx = max(0, (scaled.width() - w) // 2)
+                sy = max(0, (scaled.height() - h) // 2)
+                p.drawPixmap(0, 0, scaled, sx, sy, w, h)
+            else:
+                dark = theme.mode == "dark"
+                bg = QColor("#1C1D22") if dark else (QColor("#23252C") if (self._has_video or self._clip_count > 0) else theme.qcolor("primary_container"))
+                p.fillRect(r, bg)
+                icon_color = "#B4B6C2" if (dark or self._has_video or self._clip_count > 0) else theme.color("primary")
+                ico_sz = 18 if self._compact else 26
+                ico_pm = get_icon(icon_name, icon_color, ico_sz).pixmap(ico_sz, ico_sz)
+                iy = (h - ico_sz) // 2 if self._compact else max(16, (h - ico_sz) // 2 - 8)
+                p.drawPixmap((w - ico_sz) // 2, iy, ico_pm)
+                if not self._compact:
+                    f_sub = p.font()
+                    f_sub.setPixelSize(11)
+                    f_sub.setWeight(f_sub.Weight.Medium)
+                    p.setFont(f_sub)
+                    p.setPen(QColor(icon_color))
+                    p.drawText(QRectF(10, iy + ico_sz + 4, w - 20, 18), Qt.AlignHCenter | Qt.AlignTop, fallback_label)
+
+            # Lớp badge nội dung ở dạng Block
             if not self._compact:
-                f_sub = p.font()
-                f_sub.setPixelSize(11)
-                f_sub.setWeight(f_sub.Weight.Medium)
-                p.setFont(f_sub)
-                p.setPen(QColor(icon_color))
-                p.drawText(QRectF(10, iy + ico_sz + 4, w - 20, 18), Qt.AlignHCenter | Qt.AlignTop, fallback_label)
+                f_badge = p.font()
+                f_badge.setPixelSize(10)
+                f_badge.setBold(True)
+                p.setFont(f_badge)
+                fm = QFontMetrics(f_badge)
 
-        # Lớp badge nội dung ở dạng Block
-        if not self._compact:
-            f_badge = p.font()
-            f_badge.setPixelSize(10)
-            f_badge.setBold(True)
-            p.setFont(f_badge)
-            fm = QFontMetrics(f_badge)
-
-            if self._is_active:
-                txt = "Đang mở"
-                bw = fm.horizontalAdvance(txt) + 14
-                pill = QRectF(8, 8, bw, 19)
-                p.setPen(Qt.NoPen)
-                p.setBrush(theme.qcolor("primary"))
-                p.drawRoundedRect(pill, 9.5, 9.5)
-                p.setPen(theme.qcolor("on_primary"))
-                p.drawText(pill, Qt.AlignCenter, txt)
-
-            dur_w = 0.0
-            if self._duration_str:
-                dur_w = float(fm.horizontalAdvance(self._duration_str) + 12)
-                dpill = QRectF(w - dur_w - 8, h - 25, dur_w, 18)
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(12, 13, 17, 200))
-                p.drawRoundedRect(dpill, 5.0, 5.0)
-                p.setPen(QColor("#F8FAFC"))
-                p.drawText(dpill, Qt.AlignCenter, self._duration_str)
-
-            left_txt = self._clip_name or (f"{self._clip_count} clips" if self._clip_count > 1 else "")
-            if left_txt:
-                max_lw = w - 24.0 - (dur_w + 6.0 if dur_w > 0 else 0.0)
-                if max_lw >= 44.0:
-                    elided = fm.elidedText(left_txt, Qt.ElideRight, int(max_lw - 12))
-                    lw = min(max_lw, float(fm.horizontalAdvance(elided) + 12))
-                    lpill = QRectF(8, h - 25, lw, 18)
+                if self._is_active:
+                    txt = "Đang mở"
+                    bw = fm.horizontalAdvance(txt) + 14
+                    pill = QRectF(8, 8, bw, 19)
                     p.setPen(Qt.NoPen)
-                    p.setBrush(QColor(12, 13, 17, 190))
-                    p.drawRoundedRect(lpill, 5.0, 5.0)
-                    p.setPen(QColor("#E2E8F0"))
-                    p.drawText(lpill, Qt.AlignCenter, elided)
+                    p.setBrush(theme.qcolor("primary"))
+                    p.drawRoundedRect(pill, 9.5, 9.5)
+                    p.setPen(theme.qcolor("on_primary"))
+                    p.drawText(pill, Qt.AlignCenter, txt)
 
-        p.end()
+                dur_w = 0.0
+                if self._duration_str:
+                    dur_w = float(fm.horizontalAdvance(self._duration_str) + 12)
+                    dpill = QRectF(w - dur_w - 8, h - 25, dur_w, 18)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(12, 13, 17, 200))
+                    p.drawRoundedRect(dpill, 5.0, 5.0)
+                    p.setPen(QColor("#F8FAFC"))
+                    p.drawText(dpill, Qt.AlignCenter, self._duration_str)
+
+                left_txt = self._clip_name or (f"{self._clip_count} clips" if self._clip_count > 1 else "")
+                if left_txt:
+                    max_lw = w - 24.0 - (dur_w + 6.0 if dur_w > 0 else 0.0)
+                    if max_lw >= 44.0:
+                        elided = fm.elidedText(left_txt, Qt.ElideRight, int(max_lw - 12))
+                        lw = min(max_lw, float(fm.horizontalAdvance(elided) + 12))
+                        lpill = QRectF(8, h - 25, lw, 18)
+                        p.setPen(Qt.NoPen)
+                        p.setBrush(QColor(12, 13, 17, 190))
+                        p.drawRoundedRect(lpill, 5.0, 5.0)
+                        p.setPen(QColor("#E2E8F0"))
+                        p.drawText(lpill, Qt.AlignCenter, elided)
+        finally:
+            p.end()
 
 
 class _ProjectCardBase(QFrame):
@@ -515,6 +516,10 @@ class WelcomeDashboard(QWidget):
         self._has_active_content = False
         self._view_mode = self._load_saved_view_mode()
         self._grid_cols = 0
+        self._reflow_timer = QTimer(self)
+        self._reflow_timer.setSingleShot(True)
+        self._reflow_timer.setInterval(0)
+        self._reflow_timer.timeout.connect(self._relayout_grid)
         self._thumb_loader = ProjectThumbnailLoader(self)
         self._thumb_loader.thumbnail_ready.connect(self._on_thumbnail_ready)
         self._build_ui()
@@ -778,8 +783,8 @@ class WelcomeDashboard(QWidget):
     def eventFilter(self, watched, event):
         if watched is getattr(getattr(self, "scroll", None), "viewport", lambda: None)() and event.type() == QEvent.Resize:
             if self._view_mode == "block" and self._row_cards:
-                if self._block_columns() != self._grid_cols:
-                    self._relayout_grid()
+                if self._block_columns() != self._grid_cols and not self._reflow_timer.isActive():
+                    self._reflow_timer.start()
         return super().eventFilter(watched, event)
 
     def _block_columns(self) -> int:

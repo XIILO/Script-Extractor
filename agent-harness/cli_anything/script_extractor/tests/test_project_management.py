@@ -246,6 +246,22 @@ def test_project_preview_thumbnail_and_list_block_switch(tmp_path):
     assert dash.view_mode() == "list"
     assert isinstance(dash._row_cards[0], _ProjectRowCard)
 
+    # Render thử cả thẻ trống, audio, offline và video trong Light & Dark theme (chặn lỗi paintEvent)
+    dash.set_view_mode("block", persist=False)
+    dash.set_recent_projects([
+        {"path": proj, "name": "VideoProj", "modified": "05/12/2026", **info},
+        {"path": str(tmp_path / "Empty.sesproj"), "name": "Empty", "modified": "05/12/2026",
+         "preview_media": "", "has_video": False, "clip_count": 0, "duration_ms": 0, "clip_name": "", "media_exists": False},
+        {"path": str(tmp_path / "Audio.sesproj"), "name": "Audio", "modified": "05/12/2026",
+         "preview_media": str(tmp_path / "voice.wav"), "has_video": False, "clip_count": 1, "duration_ms": 4200, "clip_name": "voice.wav", "media_exists": True},
+        {"path": str(tmp_path / "Off.sesproj"), "name": "Offline", "modified": "05/12/2026",
+         "preview_media": str(tmp_path / "missing.mp4"), "has_video": True, "clip_count": 1, "duration_ms": 2000, "clip_name": "missing.mp4", "media_exists": False},
+    ])
+    dash.show()
+    _app.processEvents()
+    pm_render = dash.grab()
+    assert not pm_render.isNull()
+
     loader._pool.waitForDone(2000)
     dash._thumb_loader._pool.waitForDone(2000)
     dash.close()

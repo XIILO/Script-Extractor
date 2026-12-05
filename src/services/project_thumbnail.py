@@ -59,10 +59,7 @@ def extract_video_thumbnail_image(media_path: str, target_w: int = THUMB_W, targ
             if not v_streams:
                 return None
             stream = v_streams[0]
-            try:
-                stream.thread_type = "AUTO"
-            except Exception:
-                pass
+            # Chỉ giải mã 1 khung nên giữ single-thread: thread_type="AUTO" với HEVC dễ treo deadlock FFmpeg khi đóng sớm
 
             # Nhảy vào khoảng 12% clip (tối đa 3.5s) để tránh khung đen đầu video; nếu lỗi thì đọc từ đầu
             dur_sec = 0.0
