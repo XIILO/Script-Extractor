@@ -1958,9 +1958,6 @@ class AppWindow(QMainWindow):
             self._show_page(1)
             panel._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
             return
-        elif action.startswith("rechunk_quick:"):
-            panel._apply_rechunk_quick(action.split(":", 1)[1], target_indices, scope_info)
-            return
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             panel._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)
@@ -2548,19 +2545,47 @@ class AppWindow(QMainWindow):
         target_indices: set[int] | None = None,
         scope_label: str = "toàn bộ",
     ) -> None:
-        """Tự động chạy preset 'Nhịp thở' (+ Snap) sau khi trích xuất xong (bật/tắt trong Cài đặt, mặc định bật)."""
+        """Tự động chạy cấu hình Rechunk mặc định sau khi trích xuất xong (cấu hình tại tab Rechunk)."""
         from src.core.system_settings import SystemSettingsManager
-        if not getattr(SystemSettingsManager().settings, "auto_rechunk_after_generate", True):
+        mgr = SystemSettingsManager()
+        if not getattr(mgr.settings, "auto_rechunk_after_generate", True):
             return
         panel = getattr(self, "script_editor_panel", None)
         if panel is None or not panel.vm.blocks or panel.vm.is_rechunking:
             return
         if target_indices is not None and not target_indices:
             return
-        logger.info(f"[AutoRechunk] Tự động tái cấu trúc khối sau khi tạo phụ đề (preset Nhịp thở, {scope_label})")
-        # ASR vừa trích xuất xong đã có mốc từng từ (từ Whisper hoặc MMS-FA nếu bật forced_alignment):
-        # không chạy lại MMS-300M 300M-param lần nữa để rechunk hoàn tất dưới ~1s thay vì 40-50s.
-        panel._apply_rechunk_quick("smart", target_indices, scope_label, use_mms_align=False)
+        has_audio = bool(panel._get_active_audio_sources())
+        try:
+            from src.engines.firered_vad import FireRedVadEngine
+            vad_ok = FireRedVadEngine.is_downloaded()
+        except Exception:
+            vad_ok = False
+        try:
+            from src.core.types import RuntimePaths
+            from src.engines.ctc_aligner import CTCForcedAligner
+            mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
+        except Exception:
+            mms_ok = False
+
+        cfg = mgr.get_rechunk_config(has_audio=has_audio, vad_available=vad_ok, mms_available=mms_ok)
+        mode = cfg.get("mode", "smart")
+        if mode == "llm":
+            cfg["max_words"] = int(cfg.get("llm_max_words", 12))
+            cfg["max_chars_per_line"] = int(cfg.get("llm_max_chars_per_line", 42))
+            cfg["max_lines"] = int(cfg.get("llm_max_lines", 2))
+            cfg["label"] = "Ngữ nghĩa AI"
+        elif mode == "text":
+            cfg["label"] = "Chuẩn hiển thị"
+        else:
+            cfg["label"] = "Nhịp thở AI" + (" (gộp rồi ngắt)" if cfg.get("merge_runs", True) else "")
+            # ASR vừa xuất sẵn mốc từng từ: tránh chạy lại MMS-300M 40-50s lần nữa trừ khi khối thiếu mốc từ
+            cfg["mms_only_missing_words"] = True
+
+        logger.info(f"[AutoRechunk] Tự động tái cấu trúc sau tạo phụ đề (mode={mode}, {scope_label})")
+        if panel.editor_stack.currentIndex() == 0:
+            panel.vm.update_blocks_cache(panel.virtual_list.get_blocks())
+        panel._apply_rechunk(cfg, target_indices, scope_label)
 
     def _place_extracted_captions(self, run_paths: list[str]):
         """

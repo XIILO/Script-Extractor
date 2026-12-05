@@ -1,26 +1,117 @@
 # -*- coding: utf-8 -*-
-"""Kiểm thử hồi quy cho tối ưu hoá tốc độ Rechunk và gom cửa sổ CTCForcedAligner."""
+"""Kiểm thử hồi quy cho tối ưu hoá tốc độ Rechunk, cấu hình tập trung tại RechunkEngineDialog và gom cửa sổ CTC."""
 from __future__ import annotations
 
 import os
 from unittest.mock import patch
 
 import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMenu
 
+from src.core.system_settings import SystemSettingsManager
 from src.core.types import SubtitleBlock, Word
 from src.engines.ctc_aligner import CTCForcedAligner
 from src.services.subtitle_document_service import SubtitleDocumentService
-from src.ui.panels.scripteditor.rechunk_dialog import quick_config
+from src.ui.components.caption_menu import populate_caption_edit_menu
+from src.ui.components.system_settings_dialog import SystemSettingsDialog
+from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog
 
 
-def test_quick_config_respects_mms_override_and_sets_only_missing():
-    cfg_auto = quick_config("smart", "all", use_mms_align=False)
-    assert cfg_auto["use_mms_align"] is False
-    assert cfg_auto["mms_only_missing_words"] is True
+def test_unified_rechunk_config_defaults_and_persistence(tmp_path):
+    cfg_path = str(tmp_path / "sys_cfg.json")
+    mgr = SystemSettingsManager.__new__(SystemSettingsManager)
+    mgr.config_path = cfg_path
+    from src.core.system_settings import SystemSettings
+    mgr.settings = SystemSettings()
 
-    cfg_manual = quick_config("smart", "all", use_mms_align=True)
-    assert cfg_manual["use_mms_align"] is True
-    assert cfg_manual["mms_only_missing_words"] is True
+    cfg = mgr.get_rechunk_config(has_audio=True, vad_available=True, mms_available=True)
+    assert cfg["mode"] == "smart"
+    assert cfg["auto_rechunk_after_generate"] is True
+    assert cfg["use_mms_align"] is False
+    assert cfg["snap_mode"] == "out"
+    assert cfg["snap_gap_ms"] == 800
+
+    assert mgr.save_rechunk_config({
+        "mode": "text",
+        "max_words": 10,
+        "max_chars_per_line": 32,
+        "max_lines": 1,
+        "use_punctuation": False,
+        "snap_mode": "center",
+        "snap_gap_ms": 650,
+        "auto_rechunk_after_generate": False,
+    })
+    mgr2 = SystemSettingsManager.__new__(SystemSettingsManager)
+    mgr2.config_path = cfg_path
+    mgr2.settings = SystemSettings()
+    mgr2.load()
+    loaded = mgr2.get_rechunk_config(has_audio=True, vad_available=True, mms_available=True)
+    assert loaded["mode"] == "text"
+    assert loaded["max_words"] == 10
+    assert loaded["max_chars_per_line"] == 32
+    assert loaded["max_lines"] == 1
+    assert loaded["use_punctuation"] is False
+    assert loaded["snap_mode"] == "center"
+    assert loaded["snap_gap_ms"] == 650
+    assert loaded["auto_rechunk_after_generate"] is False
+
+
+def test_caption_menu_removes_quick_presets_and_keeps_scopes():
+    _app = QApplication.instance() or QApplication([])
+    menu = QMenu()
+    scopes = {
+        "selected": {0, 1},
+        "selected_label": "2 câu đang chọn",
+        "has_in_out": True,
+        "in_out": {0, 1, 2},
+        "in_out_span": "0.0s – 5.0s",
+        "all_count": 5,
+    }
+    populate_caption_edit_menu(menu, scopes, lambda *_a: None)
+    titles = [act.text() for act in menu.actions() if not act.isSeparator()]
+    assert not any("Tái cấu trúc nhanh" in t for t in titles)
+    rechunk_acts = [act for act in menu.actions() if act.text().startswith("Chia lại câu")]
+    assert len(rechunk_acts) == 1
+    sub_titles = [a.text() for a in rechunk_acts[0].menu().actions() if not a.isSeparator()]
+    assert any("2 câu đang chọn" in t for t in sub_titles)
+    assert any("In/Out" in t for t in sub_titles)
+    assert any("Toàn bộ" in t for t in sub_titles)
+
+
+def test_rechunk_dialog_consolidated_aligned_and_settings_clean():
+    app = QApplication.instance() or QApplication([])
+    sys_dlg = SystemSettingsDialog()
+    sys_dlg._ensure_page_built(3)
+    assert not hasattr(sys_dlg, "chk_auto_rechunk")
+    assert not hasattr(sys_dlg, "cmb_snap_mode")
+    assert not hasattr(sys_dlg, "spin_snap_gap")
+    sys_dlg.close()
+    sys_dlg.deleteLater()
+    app.processEvents()
+
+    dlg = RechunkEngineDialog(
+        has_audio=True,
+        scope_options=[("selected", "2 khối đang chọn"), ("all", "Toàn bộ (5 khối)")],
+        default_scope="selected",
+    )
+    dlg.btn_grp.button(0).setChecked(True)
+    dlg.resize(320, dlg.sizeHint().height())
+    dlg.show()
+    app.processEvents()
+    try:
+        # Không còn dropdown preset nền tảng trong Chuẩn hiển thị
+        assert not hasattr(dlg, "cmb_preset")
+        # Các ô nhập bên phải cùng 1 bề rộng thẳng hàng
+        ctrls = [dlg.spin_smart_dwell, dlg.spin_smart_drop, dlg.spin_smart_cap, dlg.cmb_snap_mode, dlg.spin_snap_gap]
+        xs = {c.mapTo(dlg, c.rect().topLeft()).x() for c in ctrls}
+        ws = {c.width() for c in ctrls}
+        assert len(xs) == 1
+        assert len(ws) == 1
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        app.processEvents()
 
 
 def test_mms_only_missing_words_skips_already_aligned_blocks(tmp_path):
@@ -92,7 +183,6 @@ def test_mms_only_missing_words_skips_already_aligned_blocks(tmp_path):
 
 
 def test_viterbi_align_single_pass_and_grouped_windows():
-    # Kiểm thử _viterbi_align lượt đơn O(T)
     T, V = 40, 10
     lp = np.full((T, V), -5.0, dtype=np.float32)
     lp[:15, 1] = -0.1
@@ -104,7 +194,6 @@ def test_viterbi_align_single_pass_and_grouped_windows():
     assert spans[0][0] <= spans[0][1] <= spans[1][0] <= spans[1][1]
     assert spans[0][2] > 0.5 and spans[1][2] > 0.5
 
-    # Kiểm thử gom cửa sổ _align_grouped_windows chỉ gọi _run_window_log_probs 1 lần cho 2 khối gần nhau
     aligner = CTCForcedAligner.__new__(CTCForcedAligner)
     aligner._vocab = {c: idx + 1 for idx, c in enumerate("abcdefghijklmnopqrstuvwxyz")}
     aligner._blank_id = 0

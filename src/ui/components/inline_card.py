@@ -13,7 +13,7 @@ _QWIDGETSIZE_MAX = 16777215
 
 class _AdaptiveScrollArea(QScrollArea):
     """Vùng cuộn tự co vừa nội dung với form nhỏ và giới hạn tối đa với form lớn."""
-    MAX_HEIGHT = 480
+    MAX_HEIGHT = 640
 
     def __init__(self, parent=None):
         super().__init__(parent)

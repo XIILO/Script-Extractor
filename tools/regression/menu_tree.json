@@ -93,28 +93,6 @@
    ]
   ],
   [
-   "Tái cấu trúc nhanh (2 câu đang chọn)",
-   true,
-   [
-    [
-     "Nhịp thở",
-     true
-    ],
-    [
-     "Chuẩn YouTube",
-     true
-    ],
-    [
-     "Chuẩn Shorts",
-     true
-    ],
-    [
-     "Ngữ nghĩa AI",
-     true
-    ]
-   ]
-  ],
-  [
    "Kiểu chữ (2 câu đang chọn)",
    true,
    [
@@ -214,28 +192,6 @@
     ],
     [
      "Toàn bộ (3 câu)",
-     true
-    ]
-   ]
-  ],
-  [
-   "Tái cấu trúc nhanh (In/Out (1 câu))",
-   true,
-   [
-    [
-     "Nhịp thở",
-     true
-    ],
-    [
-     "Chuẩn YouTube",
-     true
-    ],
-    [
-     "Chuẩn Shorts",
-     true
-    ],
-    [
-     "Ngữ nghĩa AI",
      true
     ]
    ]
@@ -360,28 +316,6 @@
     ],
     [
      "Toàn bộ (3 câu)",
-     false
-    ]
-   ]
-  ],
-  [
-   "Tái cấu trúc nhanh (2 câu đang chọn)",
-   true,
-   [
-    [
-     "Nhịp thở",
-     false
-    ],
-    [
-     "Chuẩn YouTube",
-     false
-    ],
-    [
-     "Chuẩn Shorts",
-     false
-    ],
-    [
-     "Ngữ nghĩa AI",
      false
     ]
    ]

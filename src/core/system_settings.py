@@ -84,6 +84,36 @@ DEFAULT_SHORTCUTS: Dict[str, str] = {
 }
 
 
+DEFAULT_RECHUNK_CONFIG: Dict[str, Any] = {
+    "mode": "smart",              # "smart" | "text" | "llm"
+    # Nhịp thở AI
+    "dwell_ms": 50,
+    "drop_ratio": 0.80,
+    "protect_connectors": True,
+    "merge_runs": True,
+    "use_vad_pacing": True,
+    "use_mms_align": False,
+    "mms_only_missing_words": True,
+    "hybrid_max_words": 8,
+    # Chuẩn hiển thị
+    "max_words": 14,
+    "max_lines": 2,
+    "max_chars_per_line": 42,
+    "max_cps": 20.0,
+    "min_duration_sec": 0.4,
+    "max_duration_sec": 6.0,
+    "min_gap_sec": 0.02,
+    "use_punctuation": True,
+    # AI ngữ nghĩa
+    "llm_max_words": 12,
+    "llm_max_chars_per_line": 42,
+    "llm_max_lines": 2,
+    # Tuỳ chọn chung
+    "scene_cut_aware": True,
+    "auto_snap": True,
+}
+
+
 @dataclass
 class SystemSettings:
     """Domain Model lưu trữ toàn bộ các cờ tính năng, tham số hệ thống và phím tắt tùy biến."""
@@ -101,8 +131,9 @@ class SystemSettings:
     show_info_toasts: bool = False
     # Tự động nạp kèm tệp phụ đề (.srt/.vtt) cùng tên khi đưa media vào Media Pool hoặc Timeline
     auto_import_srt_with_media: bool = True
-    # Tự động tái cấu trúc khối ngay sau khi trích xuất xong (preset "Nhịp thở", chỉ chẻ thêm)
+    # Tự động tái cấu trúc khối ngay sau khi trích xuất xong (cấu hình hợp nhất từ tab Rechunk)
     auto_rechunk_after_generate: bool = True
+    rechunk_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_RECHUNK_CONFIG))
     # Snap phụ đề: ngưỡng khoảng hở tối đa (ms) và mép được kéo khi nối hai khối liền nhau
     # 'out' = kéo đuôi khối trước, 'in' = kéo đầu khối sau, 'center' = chia đôi khoảng hở
     snap_gap_ms: int = 800
@@ -174,6 +205,27 @@ class SystemSettingsManager:
             if isinstance(value, dict):
                 merged.update({str(a): str(s) for a, s in value.items()})
             return merged
+        if key == "rechunk_config":
+            merged = dict(DEFAULT_RECHUNK_CONFIG)
+            if isinstance(value, dict):
+                for rk, def_v in DEFAULT_RECHUNK_CONFIG.items():
+                    if rk not in value:
+                        continue
+                    rv = value[rk]
+                    try:
+                        if isinstance(def_v, bool):
+                            merged[rk] = rv if isinstance(rv, bool) else def_v
+                        elif isinstance(def_v, int):
+                            merged[rk] = int(rv)
+                        elif isinstance(def_v, float):
+                            merged[rk] = float(rv)
+                        elif isinstance(def_v, str):
+                            merged[rk] = rv if isinstance(rv, str) else def_v
+                    except (TypeError, ValueError):
+                        pass
+            if merged.get("mode") not in ("smart", "text", "llm"):
+                merged["mode"] = "smart"
+            return merged
         try:
             if isinstance(default, bool):
                 return value if isinstance(value, bool) else default
@@ -209,6 +261,63 @@ class SystemSettingsManager:
         except Exception as ex:
             logger.error(f"Lỗi ghi file system_settings.json: {ex}", exc_info=True)
             return False
+
+    def get_rechunk_config(self, *, has_audio: bool = True, vad_available: bool = True, mms_available: bool = True) -> Dict[str, Any]:
+        """Trả về bản sao cấu hình Rechunk hợp nhất hiện tại (kèm snap & tự chạy sau tạo phụ đề)."""
+        s = self.settings
+        cfg = dict(DEFAULT_RECHUNK_CONFIG)
+        if isinstance(getattr(s, "rechunk_config", None), dict):
+            cfg.update(s.rechunk_config)
+        if not has_audio and cfg.get("mode") == "smart":
+            cfg["mode"] = "text"
+        cfg["use_vad_pacing"] = bool(cfg.get("use_vad_pacing", True)) and vad_available
+        cfg["use_mms_align"] = bool(cfg.get("use_mms_align", False)) and mms_available
+        cfg["scene_cut_aware"] = bool(cfg.get("scene_cut_aware", True)) and has_audio
+        cfg["auto_rechunk_after_generate"] = bool(getattr(s, "auto_rechunk_after_generate", True))
+        cfg["snap_mode"] = str(getattr(s, "snap_mode", "out") or "out")
+        cfg["snap_gap_ms"] = int(getattr(s, "snap_gap_ms", 800))
+        return cfg
+
+    def save_rechunk_config(
+        self,
+        cfg: Dict[str, Any],
+        *,
+        auto_rechunk_after_generate: bool | None = None,
+        snap_mode: str | None = None,
+        snap_gap_ms: int | None = None,
+    ) -> bool:
+        """Lưu bền vững cấu hình Rechunk + Snap + Tự động sau trích xuất làm mặc định thống nhất."""
+        merged = dict(DEFAULT_RECHUNK_CONFIG)
+        if isinstance(self.settings.rechunk_config, dict):
+            merged.update(self.settings.rechunk_config)
+        for k in DEFAULT_RECHUNK_CONFIG:
+            if k in cfg and cfg[k] is not None:
+                merged[k] = cfg[k]
+        # Map riêng trường UI tab AI ngữ nghĩa nếu caller truyền theo chuẩn get_configuration()
+        if cfg.get("mode") == "llm":
+            if "max_words" in cfg:
+                merged["llm_max_words"] = int(cfg["max_words"])
+            if "max_chars_per_line" in cfg and cfg["max_chars_per_line"] is not None:
+                merged["llm_max_chars_per_line"] = int(cfg["max_chars_per_line"])
+            if "max_lines" in cfg:
+                merged["llm_max_lines"] = int(cfg["max_lines"])
+        elif cfg.get("mode") == "text":
+            for tk in ("max_words", "max_chars_per_line", "max_lines", "max_cps",
+                       "min_duration_sec", "max_duration_sec", "min_gap_sec", "use_punctuation"):
+                if tk in cfg:
+                    merged[tk] = cfg[tk]
+        self.settings.rechunk_config = self._coerce("rechunk_config", merged)
+        if auto_rechunk_after_generate is not None:
+            self.settings.auto_rechunk_after_generate = bool(auto_rechunk_after_generate)
+        elif "auto_rechunk_after_generate" in cfg:
+            self.settings.auto_rechunk_after_generate = bool(cfg["auto_rechunk_after_generate"])
+        sm = snap_mode if snap_mode is not None else cfg.get("snap_mode")
+        if sm in ("out", "in", "center"):
+            self.settings.snap_mode = sm
+        sg = snap_gap_ms if snap_gap_ms is not None else cfg.get("snap_gap_ms")
+        if sg is not None:
+            self.settings.snap_gap_ms = max(50, min(5000, int(sg)))
+        return self.save()
 
     def reset_to_defaults(self) -> None:
         self.settings = SystemSettings()

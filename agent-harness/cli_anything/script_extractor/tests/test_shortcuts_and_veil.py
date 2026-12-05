@@ -82,6 +82,7 @@ def test_split_and_merge_shortcuts_while_cursor_in_text_area():
     finally:
         win._fx._teardown()
         win.close()
+        win.deleteLater()
         app.processEvents()
 
 

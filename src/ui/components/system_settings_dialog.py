@@ -433,17 +433,6 @@ class SystemSettingsDialog(QDialog):
     def _page_system(self) -> QWidget:
         page, lay = self._make_page("Hệ thống")
         self.chk_auto_import_srt = AppleSwitch()
-        self.chk_auto_rechunk = AppleSwitch()
-        self.cmb_snap_mode = QComboBox()
-        self.cmb_snap_mode.setFixedSize(CONTROL_W, CONTROL_H)
-        self.cmb_snap_mode.addItem("Kéo đuôi khối trước", "out")
-        self.cmb_snap_mode.addItem("Kéo đầu khối sau", "in")
-        self.cmb_snap_mode.addItem("Chia đôi khoảng hở", "center")
-        self.spin_snap_gap = QSpinBox()
-        self.spin_snap_gap.setRange(50, 5000)
-        self.spin_snap_gap.setSingleStep(50)
-        self.spin_snap_gap.setSuffix(" ms")
-        self.spin_snap_gap.setFixedSize(CONTROL_W, CONTROL_H)
         self.cmb_srt_drop_placement = QComboBox()
         self.cmb_srt_drop_placement.setFixedSize(CONTROL_W, CONTROL_H)
         self.cmb_srt_drop_placement.addItem("Luôn hỏi", "ask")
@@ -456,24 +445,9 @@ class SystemSettingsDialog(QDialog):
                 self.chk_auto_import_srt,
             ),
             self._row(
-                "Tự tách nhịp sau trích xuất",
-                "Áp dụng preset Nhịp thở sau khi tạo phụ đề.",
-                self.chk_auto_rechunk,
-            ),
-            self._row(
                 "Vị trí thả SRT lên Timeline",
                 "Mốc đặt khi kéo thả phụ đề vào Timeline.",
                 self.cmb_srt_drop_placement,
-            ),
-            self._row(
-                "Kiểu nối khối (Snap)",
-                "Mép được kéo khi nối hai khối liền kề.",
-                self.cmb_snap_mode,
-            ),
-            self._row(
-                "Ngưỡng nối khối",
-                "Bỏ qua khoảng lặng dài hơn ngưỡng này.",
-                self.spin_snap_gap,
             ),
         ])
 
@@ -563,11 +537,6 @@ class SystemSettingsDialog(QDialog):
             self.chk_auto_update.setChecked(getattr(cfg, "auto_check_updates", True))
             self.spin_max_history.setValue(cfg.max_history_steps)
             self.chk_auto_import_srt.setChecked(getattr(cfg, "auto_import_srt_with_media", True))
-            self.chk_auto_rechunk.setChecked(getattr(cfg, "auto_rechunk_after_generate", True))
-            self.spin_snap_gap.setValue(int(getattr(cfg, "snap_gap_ms", 800)))
-            snap_mode = getattr(cfg, "snap_mode", "out")
-            idx_snap = self.cmb_snap_mode.findData(snap_mode)
-            self.cmb_snap_mode.setCurrentIndex(idx_snap if idx_snap >= 0 else 0)
             placement = getattr(cfg, "srt_drop_placement", "ask")
             idx_p = self.cmb_srt_drop_placement.findData(placement)
             self.cmb_srt_drop_placement.setCurrentIndex(idx_p if idx_p >= 0 else 0)
@@ -688,9 +657,6 @@ class SystemSettingsDialog(QDialog):
             cfg.auto_check_updates = self.chk_auto_update.isChecked()
             cfg.max_history_steps = self.spin_max_history.value()
             cfg.auto_import_srt_with_media = self.chk_auto_import_srt.isChecked()
-            cfg.auto_rechunk_after_generate = self.chk_auto_rechunk.isChecked()
-            cfg.snap_gap_ms = int(self.spin_snap_gap.value())
-            cfg.snap_mode = str(self.cmb_snap_mode.currentData() or "out")
             cfg.srt_drop_placement = str(self.cmb_srt_drop_placement.currentData() or "ask")
 
         if self.manager.save():

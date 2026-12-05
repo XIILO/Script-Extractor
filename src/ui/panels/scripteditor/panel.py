@@ -20,7 +20,7 @@ from src.ui.components.virtual_list import VirtualListManager
 from src.ui.components.empty_state import EmptyState
 from src.ui.components.panel_footer import PanelFooter
 from src.ui.panels.scripteditor.toolbar import ScriptEditorToolbar
-from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog, quick_config
+from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog
 
 
 class ScriptEditorPanel(QWidget):
@@ -219,8 +219,6 @@ class ScriptEditorPanel(QWidget):
             scope_map["all"] = (None, f"Toàn bộ kịch bản ({scopes['all_count']} câu)")
             default_scope = scope_info if scope_info in scope_map else next(iter(scope_map))
             self._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
-        elif action.startswith("rechunk_quick:"):
-            self._apply_rechunk_quick(action.split(":", 1)[1], target_indices, scope_info)
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             self._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)
@@ -390,21 +388,6 @@ class ScriptEditorPanel(QWidget):
             default_scope = "selected" if sel else ("in_out" if "in_out" in scope_map else "all")
         return scope_map, default_scope
 
-    def _apply_rechunk_quick(self, kind: str, targets, scope_label: str, *, use_mms_align: Optional[bool] = None) -> None:
-        """Menu chuột phải > 'Tái cấu trúc nhanh': áp dụng preset ngay, không mở hộp thoại."""
-        if not self.vm.blocks:
-            return
-        if self.vm.is_rechunking:
-            event_bus.notify.emit("info", "Đang tái cấu trúc, vui lòng chờ xong lượt trước.", 2000)
-            return
-        if self.editor_stack.currentIndex() == 0:
-            self.vm.update_blocks_cache(self.virtual_list.get_blocks())
-        self._apply_rechunk(
-            quick_config(kind, "selected" if targets else "all", use_mms_align=use_mms_align),
-            targets,
-            scope_label,
-        )
-
     def _open_rechunk_dialog(self, scope_map: dict[str, tuple[set[int] | None, str]] | None = None,
                              default_scope: str | None = None):
         if not self.vm.blocks: return
@@ -428,9 +411,14 @@ class ScriptEditorPanel(QWidget):
                                      scope_options=scope_options,
                                      default_scope=default_scope,
                                      parent=self)
+        dialog.save_defaults_requested.connect(
+            lambda: event_bus.notify.emit("success", "Đã lưu cấu hình Rechunk mặc định.", 2500)
+        )
 
         def _on_accept(d: RechunkEngineDialog):
+            from src.core.system_settings import SystemSettingsManager
             cfg = d.get_configuration()
+            SystemSettingsManager().save_rechunk_config(cfg)
             chosen = cfg.get("scope", default_scope)
             targets, label = scope_map.get(chosen, scope_map[default_scope])
             self._apply_rechunk(cfg, targets, label)
@@ -482,8 +470,8 @@ class ScriptEditorPanel(QWidget):
         sys_cfg = SystemSettingsManager().settings
         params.update(
             auto_snap=bool(cfg.get("auto_snap", True)),
-            snap_gap_ms=int(getattr(sys_cfg, "snap_gap_ms", 800)),
-            snap_mode="out",
+            snap_gap_ms=int(cfg.get("snap_gap_ms") or getattr(sys_cfg, "snap_gap_ms", 800)),
+            snap_mode=str(cfg.get("snap_mode") or getattr(sys_cfg, "snap_mode", "out") or "out"),
         )
         self._rechunk_label = f"{cfg['label']} ({scope_text.lower()})"
         if self.vm.start_rechunk(audio_source=active_audios, target_indices=targets, **params):
