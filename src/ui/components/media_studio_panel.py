@@ -17,6 +17,7 @@ class MediaStudioPanel(QFrame):
     - Tự động theo vết Playhead để highlight clip đang phát trên Media Pool.
     """
     playback_position_changed = Signal(int)
+    playback_state_changed = Signal(bool)
     seek_requested = Signal(int)
     active_clip_changed = Signal(str)
     block_hovered = Signal(int)
@@ -76,6 +77,7 @@ class MediaStudioPanel(QFrame):
     def _wire_internal_signals(self):
         self.audio_station.playback_position_changed.connect(self._on_playhead_advanced)
         self.audio_station.playback_position_changed.connect(self.playback_position_changed.emit)
+        self.audio_station.playback_state_changed.connect(self.playback_state_changed.emit)
         self.audio_station.seek_requested.connect(self._on_playhead_advanced)
         self.audio_station.seek_requested.connect(self.seek_requested.emit)
         self.audio_station.block_hovered.connect(self.block_hovered.emit)

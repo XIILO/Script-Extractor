@@ -58,6 +58,8 @@ class ScriptEditorPanel(QWidget):
 
     def _connect_media_studio(self, studio):
         studio.playback_position_changed.connect(self.vm.sync_audio_playback_position)
+        if hasattr(studio, "playback_state_changed"):
+            studio.playback_state_changed.connect(self.vm.set_media_playing)
         studio.seek_requested.connect(self.vm.sync_audio_playback_position)
         studio.block_hovered.connect(self._on_timeline_block_hovered)
         studio.block_unhovered.connect(self._on_timeline_block_unhovered)

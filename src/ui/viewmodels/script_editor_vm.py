@@ -57,6 +57,7 @@ class ScriptEditorViewModel(QObject):
         self._last_document_text: str = ""
         self._current_playback_block_idx: int = -1
         self._last_playback_pos_ms: int = -1
+        self._is_media_playing: bool = False
         self._last_cut_preview: Tuple[int, int, str, str] = (-1, -1, "", "")
         self._rechunk_job = None  # (signals, ảnh chụp khối lúc bấm) khi đang tái cấu trúc nền
         self._last_ui_edit_idx: int = -1
@@ -749,10 +750,18 @@ class ScriptEditorViewModel(QObject):
         QThreadPool.globalInstance().start(AtomicAutosaveTask(target_path, curr))
 
     # ---------------- Playback Synchronization ----------------
+    def set_media_playing(self, playing: bool) -> None:
+        """Tắt Smart Cut Preview khi media đang play; bật lại ngay khi dừng/scrub playhead."""
+        playing = bool(playing)
+        if self._is_media_playing == playing:
+            return
+        self._is_media_playing = playing
+        self._update_cut_preview()
+
     def _update_cut_preview(self, pos_ms: int | None = None) -> None:
-        """Tính trước điểm chia từ (Smart Cut Preview) tại vị trí playhead hiện tại."""
+        """Tính trước điểm chia từ (Smart Cut Preview) tại vị trí playhead khi không đang play."""
         target_ms = self._last_playback_pos_ms if pos_ms is None else int(pos_ms)
-        if target_ms < 0 or not self._blocks:
+        if self._is_media_playing or target_ms < 0 or not self._blocks:
             nxt = (-1, -1, "", "")
             emit_ms = -1
         else:

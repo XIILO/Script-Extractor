@@ -75,6 +75,7 @@ class AudioStationBar(QFrame):
     - Khóa cứng Single Master Preview: Trộn âm thanh nền không làm đứt quãng video surface.
     """
     playback_position_changed = Signal(int)
+    playback_state_changed = Signal(bool)
     seek_requested = Signal(int)
     block_hovered = Signal(int)
     block_unhovered = Signal()
@@ -100,6 +101,7 @@ class AudioStationBar(QFrame):
         self.current_media_path = ""
         self._last_mixdown_wav = ""
         self.is_playing = False
+        self._transport_active = False
         self._last_raw_pos = -1
         self._last_sync_perf_time = 0.0
         self._smooth_pos_ms = 0.0
@@ -820,8 +822,15 @@ class AudioStationBar(QFrame):
         self.btn_play.setObjectName("primaryButton")
         self._apply_refresh_interval()
         self.sync_timer.start()
+        self._emit_playback_state(True)
         self._update_time_label(start_pos)
         self._refresh_play_tooltip()
+
+    def _emit_playback_state(self, active: bool):
+        active = bool(active)
+        if self._transport_active != active:
+            self._transport_active = active
+            self.playback_state_changed.emit(active)
 
     def toggle_play(self):
         if not self.audio_engine.is_loaded:
@@ -894,6 +903,7 @@ class AudioStationBar(QFrame):
         self.btn_play.setIcon(get_icon("pause", "#ffffff", 14))
         self.btn_play.setObjectName("primaryButton")
         self._reverse_shuttle_timer.start()
+        self._emit_playback_state(True)
         self._update_time_label(cur_pos)
         self._refresh_play_tooltip()
 
@@ -975,8 +985,10 @@ class AudioStationBar(QFrame):
         self.audio_engine.set_playback_rate(1.0)
         if not self.audio_engine.is_loaded:
             self.is_playing = False
+            self._emit_playback_state(False)
             return
         if not self.is_playing and not was_rev:
+            self._emit_playback_state(False)
             self._update_time_label(int(round(getattr(self.timeline_canvas, "current_pos_ms", 0) or 0)))
             return
         if self.is_playing:
@@ -992,6 +1004,7 @@ class AudioStationBar(QFrame):
         self.btn_play.setObjectName("primaryButton")
         self.sync_timer.stop()
         self.is_playing = False
+        self._emit_playback_state(False)
         self._update_time_label(int(round(getattr(self.timeline_canvas, "current_pos_ms", 0) or 0)))
         self._refresh_play_tooltip()
 
@@ -1000,6 +1013,8 @@ class AudioStationBar(QFrame):
             return
         import time
         self._reverse_shuttle_timer.stop()
+        if not self.is_playing:
+            self._emit_playback_state(False)
         self._play_around_return_ms = None
         self._play_around_end_ms = None
         self._play_in_out_range = None
@@ -1197,6 +1212,7 @@ class AudioStationBar(QFrame):
             media_io.safe_remove(self._last_mixdown_wav)
             self._last_mixdown_wav = ""
         self.is_playing = False
+        self._emit_playback_state(False)
         self._last_emitted_pos = -1
         self.btn_play.setIcon(get_icon("play", "#ffffff", 14))
         self.btn_play.setObjectName("primaryButton")
