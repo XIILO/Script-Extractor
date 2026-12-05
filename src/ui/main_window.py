@@ -3416,7 +3416,7 @@ class AppWindow(QMainWindow):
         if self._is_ai_busy():
             event_bus.notify.emit("warning", "Đang xử lý AI — không thể cắt khối phụ đề lúc này.", 2500)
             return
-        if self._get_effective_tab_index() == 1 and hasattr(self, "script_editor_panel"):
+        if hasattr(self, "script_editor_panel") and self.script_editor_panel.vm.blocks:
             self.script_editor_panel._action_cut_at_playhead()
 
     def _check_updates_on_startup(self):

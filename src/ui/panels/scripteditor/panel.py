@@ -298,8 +298,9 @@ class ScriptEditorPanel(QWidget):
 
     def _action_cut_at_playhead(self):
         if is_typing_in_text_input(): return
-        if not self.media_studio or not self.media_studio.is_loaded: return
-        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
+        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None) if self.media_studio else None
+        if not self.media_studio or (not self.media_studio.is_loaded and (canvas is None or getattr(canvas, "duration_ms", 0) <= 0)):
+            return
         if canvas is not None:
             active_cap = canvas._active_caption_track()
             if getattr(active_cap, "hidden", False):
@@ -308,10 +309,17 @@ class ScriptEditorPanel(QWidget):
             if getattr(active_cap, "locked", False):
                 event_bus.notify.emit("warning", f"Track {active_cap.name} đang bị khoá — mở khoá trước khi cắt.", 2000)
                 return
-        pos = self.media_studio.audio_station.audio_engine.get_position_ms()
-        self.vm.update_blocks_cache(self.virtual_list.get_blocks())
+        pos = (
+            int(round(canvas.current_pos_ms))
+            if canvas is not None
+            else self.media_studio.audio_station.audio_engine.get_position_ms()
+        )
+        if self.editor_stack.currentIndex() == 0:
+            self.vm.update_blocks_cache(self.virtual_list.get_blocks())
         new_idx = self.vm.split_block_at_time(pos)
         if new_idx != -1:
+            if self.editor_stack.currentIndex() == 1:
+                self._set_doc_editor_text(self.vm._build_document_text())
             self.virtual_list.selected_indices = {new_idx}
             self.virtual_list._render_viewport()
             event_bus.notify.emit("success", f"Đã cắt khối tại {pos / 1000.0:.2f}s (Phím C)", 1500)
