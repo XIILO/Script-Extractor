@@ -40,6 +40,7 @@ class ScriptEditorViewModel(QObject):
     scroll_to_block_requested = Signal(int)             # index cần scroll tới
     current_subtitle_text_changed = Signal(str)         # Văn bản phụ đề tại Playhead hiện tại
     single_block_timing_updated = Signal(int, int, int) # (index, start_ms, end_ms) - Micro-Scrub 60fps
+    cut_preview_changed = Signal(int, int, str, str, int)  # (block_idx, char_pos, part1, part2, cut_ms)
     dirty_changed = Signal(bool)                        # Có thay đổi chưa xuất ra tệp
     rechunk_finished = Signal(int, int, str)            # số khối cũ, số khối mới (0 = không đổi), lỗi
 
@@ -55,6 +56,8 @@ class ScriptEditorViewModel(QObject):
         self._last_saved_state: Optional[List[dict]] = None
         self._last_document_text: str = ""
         self._current_playback_block_idx: int = -1
+        self._last_playback_pos_ms: int = -1
+        self._last_cut_preview: Tuple[int, int, str, str] = (-1, -1, "", "")
         self._rechunk_job = None  # (signals, ảnh chụp khối lúc bấm) khi đang tái cấu trúc nền
         self._last_ui_edit_idx: int = -1
         self._last_ui_edit_ts: float = 0.0
@@ -136,6 +139,7 @@ class ScriptEditorViewModel(QObject):
                     )
                     if clean_idx == self._current_playback_block_idx:
                         self.current_subtitle_text_changed.emit("" if getattr(blk, "disabled", False) else text)
+                self._update_cut_preview()
 
     def has_content(self) -> bool:
         return bool(self._blocks) or bool(self.history.get_original())
@@ -301,6 +305,7 @@ class ScriptEditorViewModel(QObject):
         self._rebuild_markers_cache()
         self.timeline_updated.emit(self._cached_markers)
         self.blocks_rendered.emit(self._blocks)
+        self._update_cut_preview()
         event_bus.script_modified.emit()
         return True
 
@@ -312,6 +317,7 @@ class ScriptEditorViewModel(QObject):
         self._rebuild_markers_cache()
         self.timeline_updated.emit(self._cached_markers)
         self.blocks_rendered.emit(self._blocks)
+        self._update_cut_preview()
 
         if self._current_playback_block_idx == index:
             self.current_subtitle_text_changed.emit(self._blocks[index].text)
@@ -327,6 +333,7 @@ class ScriptEditorViewModel(QObject):
         self.history.is_restoring = True
         self.blocks_rendered.emit(self._blocks)
         self.timeline_updated.emit(self._cached_markers)
+        self._update_cut_preview()
         self.history.is_restoring = False
         event_bus.script_modified.emit()
 
@@ -723,10 +730,13 @@ class ScriptEditorViewModel(QObject):
         self.history.reset_with_original(None)
         self._last_saved_state = None
         self._current_playback_block_idx = -1
+        self._last_playback_pos_ms = -1
+        self._last_cut_preview = (-1, -1, "", "")
         self.blocks_rendered.emit([])
         self.text_content_updated.emit("")
         self.timeline_updated.emit([])
         self.current_subtitle_text_changed.emit("")
+        self.cut_preview_changed.emit(-1, -1, "", "", -1)
         self.info_updated.emit("Chưa mở kịch bản", "muted")
         self._set_dirty(False)
 
@@ -739,9 +749,29 @@ class ScriptEditorViewModel(QObject):
         QThreadPool.globalInstance().start(AtomicAutosaveTask(target_path, curr))
 
     # ---------------- Playback Synchronization ----------------
+    def _update_cut_preview(self, pos_ms: int | None = None) -> None:
+        """Tính trước điểm chia từ (Smart Cut Preview) tại vị trí playhead hiện tại."""
+        target_ms = self._last_playback_pos_ms if pos_ms is None else int(pos_ms)
+        if target_ms < 0 or not self._blocks:
+            nxt = (-1, -1, "", "")
+            emit_ms = -1
+        else:
+            res = SubtitleDocumentService.preview_split_at_time(self._blocks, target_ms)
+            if res is None:
+                nxt = (-1, -1, "", "")
+                emit_ms = -1
+            else:
+                nxt = res
+                emit_ms = target_ms
+        if nxt != self._last_cut_preview:
+            self._last_cut_preview = nxt
+            self.cut_preview_changed.emit(nxt[0], nxt[1], nxt[2], nxt[3], emit_ms)
+
     def sync_audio_playback_position(self, pos_ms: int) -> None:
+        self._last_playback_pos_ms = int(pos_ms)
         if not self._blocks or not self._cached_markers:
             self.current_subtitle_text_changed.emit("")
+            self._update_cut_preview(-1)
             return
 
         idx = bisect.bisect_right(self._cached_starts, pos_ms) - 1
@@ -765,6 +795,8 @@ class ScriptEditorViewModel(QObject):
             cur_blk = clean_blocks[matched_idx] if (0 <= matched_idx < len(clean_blocks)) else None
             cur_text = cur_blk.text if (cur_blk is not None and not getattr(cur_blk, "disabled", False)) else ""
             self.current_subtitle_text_changed.emit(cur_text)
+
+        self._update_cut_preview(pos_ms)
 
     def find_next(self, fstr: str, case: bool, reg: bool, current_selected: Set[int]) -> int:
         start = (list(current_selected)[0] + 1) if current_selected else 0

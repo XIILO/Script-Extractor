@@ -102,17 +102,17 @@ class SubtitleDocumentService:
         return new_blocks
 
     @staticmethod
-    def split_block_at_time(
+    def _resolve_split_at_time(
         blocks: List[SubtitleBlock],
         cut_time_ms: int,
         min_slice_ms: int = 80
-    ) -> Tuple[List[SubtitleBlock], int]:
+    ) -> Optional[Tuple[int, int, str, str, Optional[List[Word]], Optional[List[Word]]]]:
         """
-        Tách đôi khối phụ đề tại mốc thời gian Playhead cut_time_ms (Chuẩn Razor Tool Premiere Pro).
-        Bảo toàn Word Timestamps nếu có, tự động phân chia văn bản và viết hoa đầu khối sau.
+        Tính toán trước (và dùng chung cho cắt thật) vị trí chia đôi khối tại mốc `cut_time_ms`.
+        Trả về `(target_idx, split_char_pos, part1, part2, w1, w2)` hoặc None nếu không hợp lệ.
         """
         if not blocks:
-            return blocks, -1
+            return None
 
         target_idx = -1
         for idx, b in enumerate(blocks):
@@ -123,7 +123,7 @@ class SubtitleDocumentService:
                 break
 
         if target_idx == -1:
-            return blocks, -1
+            return None
 
         target = blocks[target_idx]
         start_ms = target.start_ms
@@ -134,6 +134,7 @@ class SubtitleDocumentService:
         w2: Optional[List[Word]] = None
         part1 = ""
         part2 = ""
+        split_tok_count = 0
 
         words = target.words
         if words and (words[0].start < start_ms / 1000.0 - 1.0 or words[-1].end > end_ms / 1000.0 + 1.0):
@@ -153,6 +154,7 @@ class SubtitleDocumentService:
             if words_before and words_after:
                 w1 = words_before
                 w2 = words_after
+                split_tok_count = len(w1)
                 part1 = " ".join(w.word for w in w1).strip()
                 part2 = " ".join(w.word for w in w2).strip()
 
@@ -162,6 +164,7 @@ class SubtitleDocumentService:
                 total_dur = max(1, end_ms - start_ms)
                 ratio = max(0.1, min(0.9, (cut_time_ms - start_ms) / float(total_dur)))
                 split_tok_idx = max(1, min(len(tokens) - 1, int(round(len(tokens) * ratio))))
+                split_tok_count = split_tok_idx
                 part1 = " ".join(tokens[:split_tok_idx]).strip()
                 part2 = " ".join(tokens[split_tok_idx:]).strip()
             else:
@@ -172,6 +175,47 @@ class SubtitleDocumentService:
             if c.isalpha():
                 part2 = part2[:i] + c.upper() + part2[i + 1:]
                 break
+
+        matches = list(re.finditer(r"\S+", target.text))
+        if len(matches) >= 2 and split_tok_count > 0:
+            clamped_tok = max(1, min(len(matches) - 1, split_tok_count))
+            split_char_pos = matches[clamped_tok - 1].end()
+        else:
+            split_char_pos = -1
+
+        return target_idx, split_char_pos, part1, part2, w1, w2
+
+    @staticmethod
+    def preview_split_at_time(
+        blocks: List[SubtitleBlock],
+        cut_time_ms: int,
+        min_slice_ms: int = 80
+    ) -> Optional[Tuple[int, int, str, str]]:
+        """Xem trước điểm chia từ (target_idx, char_pos, part1, part2) nếu cắt tại playhead."""
+        resolved = SubtitleDocumentService._resolve_split_at_time(blocks, cut_time_ms, min_slice_ms)
+        if not resolved:
+            return None
+        target_idx, char_pos, part1, part2, _w1, _w2 = resolved
+        if char_pos < 0:
+            return None
+        return target_idx, char_pos, part1, part2
+
+    @staticmethod
+    def split_block_at_time(
+        blocks: List[SubtitleBlock],
+        cut_time_ms: int,
+        min_slice_ms: int = 80
+    ) -> Tuple[List[SubtitleBlock], int]:
+        """
+        Tách đôi khối phụ đề tại mốc thời gian Playhead cut_time_ms (Chuẩn Razor Tool Premiere Pro).
+        Bảo toàn Word Timestamps nếu có, tự động phân chia văn bản và viết hoa đầu khối sau.
+        """
+        resolved = SubtitleDocumentService._resolve_split_at_time(blocks, cut_time_ms, min_slice_ms)
+        if not resolved:
+            return blocks, -1
+
+        target_idx, _char_pos, part1, part2, w1, w2 = resolved
+        target = blocks[target_idx]
 
         block1 = SubtitleBlock(
             start=target.start,

@@ -1176,6 +1176,9 @@ class AudioStationBar(QFrame):
     def set_subtitle_blocks(self, blocks_data: list):
         self.timeline_canvas.set_subtitle_blocks(blocks_data)
 
+    def set_cut_preview(self, preview: tuple[str, str, int] | None):
+        self.timeline_canvas.set_cut_preview(preview)
+
     def set_highlight_range(self, start_ms: int, end_ms: int, auto_pan: bool = False):
         self.timeline_canvas.set_highlight_range(start_ms, end_ms, auto_pan=auto_pan)
 

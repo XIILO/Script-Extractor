@@ -353,6 +353,9 @@ class MediaStudioPanel(QFrame):
     def set_preview_subtitle_text(self, text: str):
         self.video_preview.set_subtitle_text(text)
 
+    def set_cut_preview(self, preview: tuple[str, str, int] | None):
+        self.audio_station.set_cut_preview(preview)
+
     def set_highlight_range(self, start_ms: int, end_ms: int, auto_pan: bool = False):
         self.audio_station.set_highlight_range(start_ms, end_ms, auto_pan=auto_pan)
 

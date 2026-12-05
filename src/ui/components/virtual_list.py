@@ -3,9 +3,10 @@ import time
 from typing import List, Set
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QMenu, QFrame, QScrollArea, QApplication
+    QPlainTextEdit, QTextEdit, QMenu, QFrame, QScrollArea, QApplication
 )
-from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QTimer
+from PySide6.QtGui import QPainter, QColor, QTextCursor, QPolygonF
+from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QPointF, QTimer
 from src.core.types import SubtitleBlock
 from src.core.event_bus import event_bus
 
@@ -80,6 +81,94 @@ class TimeScrubLineEdit(QLineEdit):
         super().mouseReleaseEvent(event)
 
 
+class CutPreviewTextEdit(QPlainTextEdit):
+    """QPlainTextEdit kèm Smart Cut Preview: tô 2 phần câu & vẽ vạch chia từ tại điểm cắt."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cut_char_pos: int = -1
+
+    def set_cut_char_pos(self, pos: int):
+        new_pos = int(pos) if pos is not None else -1
+        if self._cut_char_pos == new_pos and new_pos < 0:
+            return
+        self._cut_char_pos = new_pos
+        self._apply_cut_selections()
+        self.viewport().update()
+
+    def _apply_cut_selections(self):
+        txt = self.toPlainText()
+        if not (0 < self._cut_char_pos < len(txt)):
+            if self.extraSelections():
+                self.setExtraSelections([])
+            return
+        split_idx = self._cut_char_pos
+        right_idx = split_idx
+        while right_idx < len(txt) and txt[right_idx].isspace():
+            right_idx += 1
+
+        sels = []
+        if split_idx > 0:
+            s1 = QTextEdit.ExtraSelection()
+            s1.format.setBackground(QColor(59, 130, 246, 30))
+            c1 = self.textCursor()
+            c1.setPosition(0)
+            c1.setPosition(split_idx, QTextCursor.KeepAnchor)
+            s1.cursor = c1
+            sels.append(s1)
+        if right_idx < len(txt):
+            s2 = QTextEdit.ExtraSelection()
+            s2.format.setBackground(QColor(249, 115, 22, 34))
+            c2 = self.textCursor()
+            c2.setPosition(right_idx)
+            c2.setPosition(len(txt), QTextCursor.KeepAnchor)
+            s2.cursor = c2
+            sels.append(s2)
+        self.setExtraSelections(sels)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        txt = self.toPlainText()
+        if not (0 < self._cut_char_pos < len(txt)):
+            return
+        c1 = self.textCursor()
+        c1.setPosition(self._cut_char_pos)
+        r1 = self.cursorRect(c1)
+
+        right_idx = self._cut_char_pos
+        while right_idx < len(txt) and txt[right_idx].isspace():
+            right_idx += 1
+        divider_x = float(r1.left())
+        if right_idx < len(txt):
+            c2 = self.textCursor()
+            c2.setPosition(right_idx)
+            r2 = self.cursorRect(c2)
+            if abs(r2.top() - r1.top()) <= 4 and r2.left() > r1.left():
+                divider_x = (r1.left() + r2.left()) / 2.0
+
+        top_y = float(r1.top())
+        bot_y = float(r1.bottom())
+        if bot_y < 0 or top_y > self.viewport().height():
+            return
+
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.Antialiasing, True)
+        accent = QColor("#EA580C")
+        pen = p.pen()
+        pen.setColor(accent)
+        pen.setWidthF(2.0)
+        p.setPen(pen)
+        p.drawLine(int(round(divider_x)), int(round(top_y + 1)), int(round(divider_x)), int(round(bot_y - 1)))
+        p.setBrush(accent)
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([
+            QPointF(divider_x - 3.5, top_y),
+            QPointF(divider_x + 3.5, top_y),
+            QPointF(divider_x, top_y + 4.5),
+        ]))
+        p.end()
+
+
 class VirtualBlock(QFrame):
     """Widget đơn lẻ đại diện cho 1 khối Subtitle (Được tái sử dụng trong Pool)."""
     data_changed = Signal(int, str, str, str)
@@ -128,9 +217,17 @@ class VirtualBlock(QFrame):
         header.addWidget(QLabel("-->"))
         header.addWidget(self.entry_end)
         header.addStretch()
+        self.lbl_cut_badge = QLabel()
+        self.lbl_cut_badge.setStyleSheet(
+            "color: #C2410C; background: rgba(249, 115, 22, 0.14); "
+            "border: 1px solid rgba(249, 115, 22, 0.35); border-radius: 4px; "
+            "padding: 1px 6px; font-size: 11px; font-weight: 600;"
+        )
+        self.lbl_cut_badge.hide()
+        header.addWidget(self.lbl_cut_badge)
         layout.addLayout(header)
 
-        self.text_area = QPlainTextEdit()
+        self.text_area = CutPreviewTextEdit()
         self.text_area.setFixedHeight(55)
         # Loại bỏ StyleSheet cục bộ để tuân thủ 100% Theme.py (Single Source of Truth)
         # QPlainTextEdit sẽ tự động kế thừa font size 13px và kiểu chữ từ theme.py
@@ -204,6 +301,8 @@ class VirtualBlock(QFrame):
         if self._cached_text != block.text:
             self._cached_text = block.text
             self.text_area.setPlainText(block.text)
+            if self.text_area._cut_char_pos != -1:
+                self.text_area._apply_cut_selections()
 
         is_disabled = bool(getattr(block, "disabled", False))
         is_locked = bool(getattr(block, "locked", False))
@@ -225,6 +324,17 @@ class VirtualBlock(QFrame):
             # Sự khác biệt thị giác (selected/highlighted) chỉ diễn ra ở khung container bên ngoài.
 
         self._is_updating = False
+
+    def set_cut_preview(self, char_pos: int, part1: str = "", part2: str = "", cut_ms: int = -1):
+        self.text_area.set_cut_char_pos(char_pos)
+        if 0 < char_pos < len(self.text_area.toPlainText()):
+            w1_cnt = len(part1.split())
+            w2_cnt = len(part2.split())
+            self.lbl_cut_badge.setText(f"✂ {w1_cnt} | {w2_cnt} từ · C")
+            self.lbl_cut_badge.setToolTip(f"Cắt tại playhead sẽ chia khối:\n• Trước: {part1}\n• Sau: {part2}")
+            self.lbl_cut_badge.show()
+        else:
+            self.lbl_cut_badge.hide()
 
     def update_timing_display(self, start_str: str, end_str: str):
         self._is_updating = True
@@ -276,6 +386,7 @@ class VirtualListManager(QScrollArea):
         self.playback_idx: int = -1
         self.hover_idx: int = -1
         self.last_context_cursor_pos = -1
+        self._cut_preview: tuple[int, int, str, str, int] = (-1, -1, "", "", -1)
         self._user_scroll_until: float = 0.0
         self._programmatic_scroll: bool = False
 
@@ -396,6 +507,11 @@ class VirtualListManager(QScrollArea):
                     is_sel = data_idx in self.selected_indices
                     is_hl = (data_idx == self.playback_idx) or (data_idx == self.hover_idx) or (data_idx in self.temp_highlights)
                     block_widget.set_data(data_idx, self._blocks[data_idx], is_sel, is_hl)
+                    c_idx, c_pos, c_p1, c_p2, c_ms = self._cut_preview
+                    if data_idx == c_idx:
+                        block_widget.set_cut_preview(c_pos, c_p1, c_p2, c_ms)
+                    else:
+                        block_widget.set_cut_preview(-1)
                     if not block_widget.isVisible():
                         block_widget.show()
                 else:
@@ -498,3 +614,13 @@ class VirtualListManager(QScrollArea):
         else:
             self.temp_highlights.discard(index)
         self._render_viewport()
+
+    def set_cut_preview(self, index: int, char_pos: int, part1: str = "", part2: str = "", cut_ms: int = -1):
+        self._cut_preview = (index, char_pos, part1, part2, cut_ms)
+        for block_widget in self.block_pool:
+            if block_widget.isHidden():
+                continue
+            if block_widget.current_idx == index and char_pos > 0:
+                block_widget.set_cut_preview(char_pos, part1, part2, cut_ms)
+            else:
+                block_widget.set_cut_preview(-1)

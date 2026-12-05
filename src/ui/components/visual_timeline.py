@@ -160,6 +160,7 @@ class VisualTimelineCanvas(QWidget):
 
         self.highlighted_range: tuple[int, int] | None = None
         self.hovered_block_idx: int = -1
+        self._cut_preview: tuple[str, str, int] | None = None
 
         self._interaction_target: str = "none"  # "sub_in", "sub_out", "sub_body"
         self._active_idx: int = -1
@@ -820,7 +821,17 @@ class VisualTimelineCanvas(QWidget):
         self.sub_texts = [" ".join(t.split()) for t in texts]
         self.sub_locked = locked_flags
         self.sub_disabled = disabled_flags
+        if not normalized:
+            self._cut_preview = None
         self._rebuild_sub_index()
+        self.update()
+
+    def set_cut_preview(self, preview: tuple[str, str, int] | None):
+        """Lưu thông tin Smart Cut Preview `(part1, part2, cut_ms)` và vẽ lại khu vực kim trên C1."""
+        nxt = preview if (preview and len(preview) == 3 and preview[0] and preview[1]) else None
+        if self._cut_preview == nxt:
+            return
+        self._cut_preview = nxt
         self.update()
 
     def _rebuild_sub_index(self):
@@ -5202,6 +5213,7 @@ class VisualTimelineCanvas(QWidget):
                     QPointF(playhead_x - 5.0, 10.0),
                 ])
                 painter.drawPolygon(poly)
+                self._paint_cut_preview(painter, w, h, playhead_x)
 
             if self._edit_locked:
                 badge_text = self._edit_lock_reason or "Đang xử lý AI — tạm khoá chỉnh sửa"
@@ -5219,6 +5231,51 @@ class VisualTimelineCanvas(QWidget):
         finally:
             painter.end()
 
+
+    def _paint_cut_preview(self, painter: QPainter, w: float, h: int, playhead_x: float):
+        """Vẽ vạch cắt + nhãn '…trước │ sau…' dưới track phụ đề đang hoạt động khi kim đi qua vùng cắt hợp lệ."""
+        if not self._cut_preview or self.duration_ms <= 0:
+            return
+        active_cap = self._active_caption_track()
+        if getattr(active_cap, "hidden", False) or getattr(active_cap, "locked", False):
+            return
+        part1, part2, _cut_ms = self._cut_preview
+        t1 = part1.split()
+        t2 = part2.split()
+        if not t1 or not t2:
+            return
+        left_snip = ("…" if len(t1) > 3 else "") + " ".join(t1[-3:])
+        right_snip = " ".join(t2[:3]) + ("…" if len(t2) > 3 else "")
+
+        cap_top, cap_bottom = self._row(active_cap)
+        accent = QColor("#F97316")
+        painter.setPen(QPen(accent, 2.0))
+        painter.drawLine(QPointF(playhead_x, float(cap_top) + 1.0), QPointF(playhead_x, float(cap_bottom) - 1.0))
+
+        f = QFont(self._font_cap)
+        f.setPointSize(max(8, f.pointSize()))
+        painter.setFont(f)
+        fm = painter.fontMetrics()
+        sep = " │ "
+        pad_x = 8
+        lw = fm.horizontalAdvance(left_snip)
+        sw = fm.horizontalAdvance(sep)
+        rw = fm.horizontalAdvance(right_snip)
+        bw = lw + sw + rw + pad_x * 2
+        bh = 20
+        bx = max(6.0, min(float(w) - bw - 6.0, playhead_x - (lw + pad_x + sw / 2.0)))
+        by = min(float(h - bh - 4), float(cap_bottom + 3))
+
+        painter.setPen(QPen(QColor(249, 115, 22, 160), 1.0))
+        painter.setBrush(QColor(18, 20, 26, 228))
+        painter.drawRoundedRect(QRectF(bx, by, bw, bh), 5, 5)
+        tx = bx + pad_x
+        painter.setPen(QColor("#BAE6FD"))
+        painter.drawText(QRectF(tx, by, lw, bh), Qt.AlignVCenter | Qt.AlignLeft, left_snip)
+        painter.setPen(accent)
+        painter.drawText(QRectF(tx + lw, by, sw, bh), Qt.AlignCenter, sep)
+        painter.setPen(QColor("#FED7AA"))
+        painter.drawText(QRectF(tx + lw + sw, by, rw, bh), Qt.AlignVCenter | Qt.AlignLeft, right_snip)
 
     def _paint_in_out(self, painter: QPainter, w: float, v_start: float, v_dur: float, h: int):
         if v_dur <= 0 or (self.mark_in is None and self.mark_out is None):

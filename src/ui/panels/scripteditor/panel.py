@@ -344,6 +344,7 @@ class ScriptEditorPanel(QWidget):
         self.vm.playback_highlight_changed.connect(self._on_playback_highlight_changed)
         self.vm.block_highlight_requested.connect(self._flash_block_highlight)
         self.vm.current_subtitle_text_changed.connect(self._on_current_subtitle_text_changed)
+        self.vm.cut_preview_changed.connect(self._on_cut_preview_changed)
         self.vm.single_block_timing_updated.connect(self.virtual_list.update_single_block_timing)
         self.virtual_list.block_updated.connect(self.vm.update_block_content_from_ui)
         self.vm.rechunk_finished.connect(self._on_rechunk_finished)
@@ -597,6 +598,19 @@ class ScriptEditorPanel(QWidget):
                 self.media_studio.set_preview_subtitle_text("")
                 return
             self.media_studio.set_preview_subtitle_text(text)
+
+    def _on_cut_preview_changed(self, block_idx: int, char_pos: int, part1: str, part2: str, cut_ms: int):
+        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None) if self.media_studio else None
+        active_cap = canvas._active_caption_track() if canvas is not None else None
+        track_blocked = bool(active_cap is not None and (getattr(active_cap, "hidden", False) or getattr(active_cap, "locked", False)))
+        if block_idx < 0 or track_blocked:
+            self.virtual_list.set_cut_preview(-1, -1, "", "", -1)
+            if self.media_studio:
+                self.media_studio.set_cut_preview(None)
+            return
+        self.virtual_list.set_cut_preview(block_idx, char_pos, part1, part2, cut_ms)
+        if self.media_studio:
+            self.media_studio.set_cut_preview((part1, part2, cut_ms))
 
     def _on_timeline_subtitle_range_changed(self, idx: int, new_start_ms: int, new_end_ms: int):
         if self.vm.update_block_timing(idx, new_start_ms, new_end_ms):
