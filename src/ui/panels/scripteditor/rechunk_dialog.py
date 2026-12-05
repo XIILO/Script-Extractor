@@ -127,7 +127,7 @@ class RechunkEngineDialog(QDialog):
         line = QFrame(parent)
         line.setFrameShape(QFrame.HLine)
         line.setFixedHeight(1)
-        line.setStyleSheet("background-color: @{border}; border: none; margin: 2px 0px;")
+        line.setStyleSheet("background-color: @{outline_variant}; border: none; margin: 2px 0px;")
         return line
 
     def _build_ui(self):

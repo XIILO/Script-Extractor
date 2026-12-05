@@ -102,6 +102,11 @@ def test_rechunk_dialog_consolidated_aligned_and_settings_clean():
     try:
         # Không còn dropdown preset nền tảng trong Chuẩn hiển thị
         assert not hasattr(dlg, "cmb_preset")
+        # Đảm bảo toàn bộ placeholder màu QSS dịch hợp lệ qua ThemeManager (vd @{outline_variant})
+        from src.ui.theme_manager import theme
+        for w in dlg.findChildren(type(dlg._divider(dlg))):
+            if w.styleSheet():
+                assert "@{" not in theme.translate(w.styleSheet())
         # Các ô nhập bên phải cùng 1 bề rộng thẳng hàng
         ctrls = [dlg.spin_smart_dwell, dlg.spin_smart_drop, dlg.spin_smart_cap, dlg.cmb_snap_mode, dlg.spin_snap_gap]
         xs = {c.mapTo(dlg, c.rect().topLeft()).x() for c in ctrls}
