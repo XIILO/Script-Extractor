@@ -4122,7 +4122,7 @@ class VisualTimelineCanvas(QWidget):
                 event.accept()
                 return
 
-            # 2. Dải Marker của sequence: bấm trúng marker thì chọn/kéo (Ctrl+Click: chọn nhiều); bấm chỗ trống thì scrub playhead
+            # 2. Dải Marker của sequence: chỉ chọn/kéo marker hoặc bỏ chọn; tuyệt đối không scrub playhead ở vùng này
             if y <= self.HEADER_HEIGHT:
                 hit_marker = self._marker_at(x, y, allow_clip=False)
                 if hit_marker is not None:
@@ -4149,7 +4149,8 @@ class VisualTimelineCanvas(QWidget):
                     self._set_selected_markers([])
                 if self.selected_edge is not None and self.selected_edge[0] == "marker":
                     self.selected_edge = None
-                self._begin_playhead_scrub(x)
+                self._interaction_target = "none"
+                self.update()
                 event.accept()
                 return
 
@@ -4346,9 +4347,6 @@ class VisualTimelineCanvas(QWidget):
                 self._restore_cursor()
                 if drag and drag["moved"]:
                     self.markers_changed.emit()
-                elif drag:
-                    # Click nhanh vào marker: đưa playhead tới đúng mốc của marker để đồng bộ video/biên tập
-                    self._handle_seek(0.0, force_emit=True, exact_ms=int(round(drag["g1"])))
                 self.update()
                 event.accept()
                 return
