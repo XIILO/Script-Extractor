@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from src.ui.refresh_rate import (
     MIN_TARGET_HZ,
@@ -73,6 +73,18 @@ def test_timeline_and_virtual_list_high_refresh_pacing():
     assert veil._tick.timerType() == Qt.PreciseTimer
     assert veil._tick.interval() <= 7
 
+    host = QWidget()
+    host.resize(320, 200)
+    host.show()
+    _app.processEvents()
+    veil_live = SnapshotTransition(host)
+    ran = []
+    veil_live.run(lambda: ran.append(True), duration_ms=120)
+    veil_live.flush()
+    assert ran == [True]
+
+    veil_live.close()
+    host.close()
     canvas.close()
     vlm.close()
     sw.close()

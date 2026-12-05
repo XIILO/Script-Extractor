@@ -82,6 +82,10 @@ class SnapshotTransition(QWidget):
         self._apply_timer.setTimerType(Qt.PreciseTimer)
         self._apply_timer.setSingleShot(True)
         self._apply_timer.timeout.connect(self.flush)
+        self._reveal_timer = QTimer(self)
+        self._reveal_timer.setTimerType(Qt.PreciseTimer)
+        self._reveal_timer.setSingleShot(True)
+        self._reveal_timer.timeout.connect(self._raise_opacity)
         self._tick = QTimer(self)
         configure_precise_timer(self._tick, frame_interval_ms(self._host))
         self._tick.timeout.connect(self._on_tick)
@@ -106,6 +110,7 @@ class SnapshotTransition(QWidget):
     def flush(self) -> None:
         """Áp ngay thay đổi đang chờ (người dùng bấm tiếp trước khi lớp phủ kịp lên) để giữ đúng thứ tự và trạng thái."""
         self._apply_timer.stop()
+        self._reveal_timer.stop()
         fn, self._pending = self._pending, None
         if fn is None:
             return
@@ -161,7 +166,7 @@ class SnapshotTransition(QWidget):
                 self._disable_dwm_transitions()
             self.raise_()
             self.repaint()
-            QTimer.singleShot(REVEAL_DELAY_MS, Qt.PreciseTimer, self._raise_opacity)
+            self._reveal_timer.start(REVEAL_DELAY_MS)
         else:
             self.raise_()
             self.repaint()
@@ -277,6 +282,8 @@ class SnapshotTransition(QWidget):
 
     def _teardown(self):
         self._ready_fn = None
+        self._apply_timer.stop()
+        self._reveal_timer.stop()
         self._tick.stop()
         self._state = _IDLE
         self.hide()
