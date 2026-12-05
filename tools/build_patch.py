@@ -20,7 +20,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from src.core.version import APP_VERSION, RUNTIME_ABI, parse_version
-from src.services.updater_service import MAX_MANIFEST_RELEASES, scan_required_modules
+from src.core.update_compat import MAX_MANIFEST_RELEASES, scan_required_modules
 
 
 SKIP_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", "tests"}

@@ -125,3 +125,15 @@ def test_build_patch_writes_history_and_modules(tmp_path):
     with zipfile.ZipFile(_zip) as zf:
         meta = json.loads(zf.read("patch_meta.json"))
     assert meta["required_modules"] == data["required_modules"]
+
+
+def test_build_patch_runs_without_third_party_packages(tmp_path):
+    """GitHub Actions chỉ có Python trần: build_patch không được kéo numpy/Qt qua src.services (lỗi v2.1.22)."""
+    import subprocess
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    r = subprocess.run(
+        [sys.executable, "-S", os.path.join(ROOT, "tools", "build_patch.py"), "--version", "0.0.1", "--out-dir", str(tmp_path)],
+        capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT,
+    )
+    assert r.returncode == 0, r.stderr[-800:]
+    assert (tmp_path / "latest.json").is_file()

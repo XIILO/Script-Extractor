@@ -66,3 +66,5 @@ dist_patches/
 _update_staging/
 app_bak/
 app_failed/
+
+dist_release/
