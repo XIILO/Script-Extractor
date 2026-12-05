@@ -132,30 +132,68 @@ def test_welcome_dashboard_rename_and_delete_signals(tmp_path):
     p = tmp_path / "Demo" / "Demo.sesproj"
     p.parent.mkdir(parents=True)
     p.write_text("{}", encoding="utf-8")
+    p2 = tmp_path / "Second" / "Second.sesproj"
+    p2.parent.mkdir(parents=True)
+    p2.write_text("{}", encoding="utf-8")
 
-    dash.set_recent_projects([{"path": str(p), "name": "Demo", "modified": "05/12/2026 22:20"}])
-    assert len(dash._row_cards) == 1
-    card = dash._row_cards[0]
+    dash.set_view_mode("block", persist=False)
+    dash.set_recent_projects([
+        {"path": str(p), "name": "Demo", "modified": "05/12/2026 22:20"},
+        {"path": str(p2), "name": "Second", "modified": "05/12/2026 22:25"},
+    ])
+    assert len(dash._row_cards) == 2
+    card, card2 = dash._row_cards
 
-    renamed = []
+    renamed_req = []
+    committed = []
     deleted = []
-    dash.rename_project_requested.connect(renamed.append)
+    dash.rename_project_requested.connect(renamed_req.append)
+    dash.rename_committed.connect(lambda path, name: committed.append((path, name)))
     dash.delete_project_requested.connect(deleted.append)
 
+    # Nhấn nút sửa tên -> edit trực tiếp ngay trên thẻ đó, không bật inline_card ở trên
     card.btn_rename.click()
-    card.btn_delete.click()
-    assert renamed == [str(p)]
+    assert renamed_req == [str(p)]
+    assert card._editing is True
+    assert not dash.inline_card.isVisible()
+
+    # Sửa thẻ khác tự huỷ thẻ đang sửa trước đó
+    card2.btn_rename.click()
+    assert card._editing is False
+    assert card2._editing is True
+    card2.btn_rename_cancel.click()
+    assert card2._editing is False
+
+    # Sửa tên và bấm nút Lưu trên thẻ đầu
+    card.btn_rename.click()
+    card.edit_name.setText("Demo Moi")
+    card.btn_rename_save.click()
+    assert committed == [(str(p), "Demo Moi")]
+    assert card._editing is False
+
+    # Kiểm tra chế độ danh sách (List): edit trực tiếp + ẩn/hiện badge Đang mở đúng lúc
+    dash.set_view_mode("list", persist=False)
+    dash.set_active_project(str(p), has_content=True)
+    row_card = dash._row_cards[0]
+    row_card.btn_rename.click()
+    assert row_card._editing is True
+    assert row_card._active_badge is not None
+    assert not row_card._active_badge.isVisibleTo(row_card)
+    row_card.btn_rename_cancel.click()
+    assert not row_card._editing
+    assert row_card._active_badge.isVisibleTo(row_card)
+
+    row_card.btn_delete.click()
     assert deleted == [str(p)]
 
-    # Kiểm tra inline card hỗ trợ chế độ đổi tên dự án
+    # Kiểm tra thanh tạo dự án mới
     accepted = []
-    form = NameForm("Đổi tên dự án", "Đổi tên", "Demo", ok_text="Lưu tên")
-    dash.inline_card.present(form, on_accept=lambda f: accepted.append(f.value()),
-                             title="Đổi tên dự án", icon_name="edit", hint="Đổi tên từ 'Demo'", ok_text="Lưu tên")
-    assert dash.inline_card.btn_confirm.text() == "Lưu tên"
-    dash.inline_card.edit.setText("Demo Moi")
+    form = NameForm("Dự án mới", "Thư mục", "Du An 1", ok_text="Tạo dự án")
+    dash.inline_card.present(form, on_accept=lambda f: accepted.append(f.value()), ok_text="Tạo dự án")
+    assert dash.inline_card.btn_confirm.text() == "Tạo dự án"
+    dash.inline_card.edit.setText("Demo Moi 2")
     dash.inline_card._handle_confirm()
-    assert accepted == ["Demo Moi"]
+    assert accepted == ["Demo Moi 2"]
 
     dash.close()
 

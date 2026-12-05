@@ -122,7 +122,7 @@ class AppWindow(QMainWindow):
         self.welcome_dashboard.new_project_requested.connect(self._new_project)
         self.welcome_dashboard.open_project_requested.connect(self._open_project_dialog)
         self.welcome_dashboard.open_recent_requested.connect(self._open_project)
-        self.welcome_dashboard.rename_project_requested.connect(self._rename_project)
+        self.welcome_dashboard.rename_committed.connect(self._rename_project)
         self.welcome_dashboard.delete_project_requested.connect(self._delete_project)
         self.welcome_dashboard.forget_recent_requested.connect(self._forget_recent_project)
         self.welcome_dashboard.resume_workspace_requested.connect(self.show_workspace)
@@ -903,9 +903,8 @@ class AppWindow(QMainWindow):
         self.welcome_dashboard.set_recent_projects(project_service.recent_projects())
         self.welcome_dashboard.set_active_project(self.project_path, self._project_has_content())
 
-    def _rename_project(self, path: str):
+    def _rename_project(self, path: str, new_name: str = ""):
         from src.services import project_service
-        from src.ui.components.inline_card import NameForm
 
         if not os.path.isfile(path):
             event_bus.notify.emit("warning", f"Không còn tệp dự án: {path}", 3500)
@@ -913,41 +912,33 @@ class AppWindow(QMainWindow):
             self._refresh_dashboard_projects()
             return
 
+        new_name = str(new_name or "").strip()
         old_name = project_service.project_name(path)
-        form = NameForm("Đổi tên dự án", f"Đổi tên từ '{old_name}':", old_name, ok_text="Lưu tên")
-
-        def apply_rename(dlg):
-            new_name = dlg.value()
-            if not new_name:
-                return
-            was_active = self._is_active_project_path(path)
-            if was_active and self._autosave_timer.isActive():
-                self._autosave_timer.stop()
-                self._write_project()
-            try:
-                new_path = project_service.rename_project(path, new_name)
-            except FileExistsError as ex:
-                event_bus.notify.emit("warning", str(ex), 3500)
-                return
-            except OSError as ex:
-                event_bus.notify.emit("error", f"Không đổi được tên dự án: {ex}", 4000)
-                return
-            if was_active:
-                self.project_path = new_path
-                self._update_window_title()
+        if not new_name or new_name == old_name:
             self._refresh_dashboard_projects()
-            final_name = project_service.project_name(new_path)
-            if final_name != old_name:
-                event_bus.notify.emit("success", f"Đã đổi tên dự án thành '{final_name}'.", 2500)
+            return
 
-        self.welcome_dashboard.inline_card.present(
-            form,
-            on_accept=apply_rename,
-            title="Đổi tên dự án",
-            icon_name="edit",
-            hint=f"Đổi tên cho '{old_name}'",
-            ok_text="Lưu tên",
-        )
+        was_active = self._is_active_project_path(path)
+        if was_active and self._autosave_timer.isActive():
+            self._autosave_timer.stop()
+            self._write_project()
+        try:
+            new_path = project_service.rename_project(path, new_name)
+        except FileExistsError as ex:
+            event_bus.notify.emit("warning", str(ex), 3500)
+            self._refresh_dashboard_projects()
+            return
+        except OSError as ex:
+            event_bus.notify.emit("error", f"Không đổi được tên dự án: {ex}", 4000)
+            self._refresh_dashboard_projects()
+            return
+        if was_active:
+            self.project_path = new_path
+            self._update_window_title()
+        self._refresh_dashboard_projects()
+        final_name = project_service.project_name(new_path)
+        if final_name != old_name:
+            event_bus.notify.emit("success", f"Đã đổi tên dự án thành '{final_name}'.", 2500)
 
     def _delete_project(self, path: str):
         from src.services import project_service

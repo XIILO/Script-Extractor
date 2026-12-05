@@ -870,6 +870,11 @@ QFrame#dashboardProjectRow:hover, QFrame#dashboardProjectBlock:hover {
     border-color: @{primary};
 }
 
+QFrame#dashboardProjectRow[editing="true"], QFrame#dashboardProjectBlock[editing="true"] {
+    background-color: @{surface};
+    border: 1.5px solid @{primary};
+}
+
 QFrame#dashboardCreateTile {
     background-color: transparent;
     border: 1.5px dashed @{outline};
@@ -901,17 +906,17 @@ QLabel#dashboardFooterHint {
 }
 
 QFrame#dashboardNewProjectCard {
-    background-color: @{surface_low};
-    border: 1.5px solid @{primary};
-    border-radius: 10px;
+    background-color: @{surface};
+    border: 1px solid @{outline};
+    border-radius: 12px;
 }
 
 QLineEdit#dashboardNewProjectInput {
-    background-color: @{surface};
+    background-color: @{surface_low};
     border: 1px solid @{outline_variant};
-    border-radius: 6px;
-    padding: 3px 10px;
-    font-size: 12px;
+    border-radius: 8px;
+    padding: 4px 12px;
+    font-size: 13px;
     font-weight: 500;
     color: @{text};
 }
@@ -919,6 +924,40 @@ QLineEdit#dashboardNewProjectInput {
 QLineEdit#dashboardNewProjectInput:focus {
     background-color: @{surface};
     border: 1.5px solid @{primary};
+}
+
+QLineEdit#dashboardInlineRenameInput {
+    background-color: @{surface_low};
+    border: 1.5px solid @{primary};
+    border-radius: 6px;
+    padding: 1px 8px;
+    font-size: 13px;
+    font-weight: 600;
+    color: @{text};
+}
+
+QToolButton#dashboardInlineSaveBtn {
+    background-color: @{primary};
+    border: none;
+    border-radius: 6px;
+    padding: 0px;
+    min-height: 0px;
+}
+
+QToolButton#dashboardInlineSaveBtn:hover {
+    background-color: @{primary_hover};
+}
+
+QToolButton#dashboardInlineCancelBtn {
+    background-color: @{surface_low};
+    border: 1px solid @{outline_variant};
+    border-radius: 6px;
+    padding: 0px;
+    min-height: 0px;
+}
+
+QToolButton#dashboardInlineCancelBtn:hover {
+    border-color: @{outline};
 }
 
 QLabel#dashboardIconTile {
@@ -957,7 +996,7 @@ QToolButton#dashboardRowAction {
 }
 
 QToolButton#dashboardRowAction:hover {
-    background-color: @{surface};
+    background-color: @{surface_low};
 }
 
 QToolButton#dashboardRowDangerAction {

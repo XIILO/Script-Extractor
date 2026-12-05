@@ -179,9 +179,10 @@ class _ProjectThumbView(QWidget):
 
 
 class _ProjectCardBase(QFrame):
-    """Lớp cơ sở dùng chung tín hiệu, nút hành động và menu chuột phải cho cả thẻ List và Block."""
+    """Lớp cơ sở dùng chung tín hiệu, đổi tên trực tiếp trên thẻ, nút hành động và menu chuột phải."""
     open_requested = Signal(str)
     rename_requested = Signal(str)
+    rename_committed = Signal(str, str)
     open_folder_requested = Signal(str)
     delete_requested = Signal(str)
     forget_requested = Signal(str)
@@ -189,13 +190,127 @@ class _ProjectCardBase(QFrame):
     def __init__(self, item: dict, parent=None):
         super().__init__(parent)
         self.path = item["path"]
+        self._project_name = str(item.get("name") or "")
         self.preview_media = str(item.get("preview_media") or "")
+        self._editing = False
+        self._active_badge: QLabel | None = None
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.PointingHandCursor)
 
+    def _build_title_editor(self, parent: QWidget | None = None, *, compact_label: bool = False) -> QWidget:
+        host = QWidget(parent or self)
+        host.setAttribute(Qt.WA_TranslucentBackground, True)
+        host.setFixedHeight(28)
+
+        lay = QHBoxLayout(host)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.lbl_name = QLabel(self._project_name, host)
+        self.lbl_name.setObjectName("dashboardRowTitle")
+        self.lbl_name.setToolTip(self._project_name)
+        self.lbl_name.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
+        if compact_label:
+            self.lbl_name.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        else:
+            self.lbl_name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        lay.addWidget(self.lbl_name, 0 if compact_label else 1)
+
+        self._edit_wrap = QWidget(host)
+        self._edit_wrap.setAttribute(Qt.WA_TranslucentBackground, True)
+        ew_lay = QHBoxLayout(self._edit_wrap)
+        ew_lay.setContentsMargins(0, 0, 0, 0)
+        ew_lay.setSpacing(4)
+
+        self.edit_name = QLineEdit(self._project_name, self._edit_wrap)
+        self.edit_name.setObjectName("dashboardInlineRenameInput")
+        self.edit_name.setFixedHeight(26)
+        if compact_label:
+            self.edit_name.setMinimumWidth(220)
+            self.edit_name.setMaximumWidth(340)
+        self.edit_name.returnPressed.connect(self._commit_inline_rename)
+        self.edit_name.installEventFilter(self)
+        ew_lay.addWidget(self.edit_name, 1)
+
+        self.btn_rename_save = QToolButton(self._edit_wrap)
+        self.btn_rename_save.setObjectName("dashboardInlineSaveBtn")
+        self.btn_rename_save.setFixedSize(24, 24)
+        self.btn_rename_save.setCursor(Qt.PointingHandCursor)
+        self.btn_rename_save.setToolTip("Lưu tên (Enter)")
+        self.btn_rename_save.clicked.connect(self._commit_inline_rename)
+        ew_lay.addWidget(self.btn_rename_save)
+
+        self.btn_rename_cancel = QToolButton(self._edit_wrap)
+        self.btn_rename_cancel.setObjectName("dashboardInlineCancelBtn")
+        self.btn_rename_cancel.setFixedSize(24, 24)
+        self.btn_rename_cancel.setCursor(Qt.PointingHandCursor)
+        self.btn_rename_cancel.setToolTip("Huỷ (Esc)")
+        self.btn_rename_cancel.clicked.connect(self.cancel_inline_rename)
+        ew_lay.addWidget(self.btn_rename_cancel)
+
+        self._edit_wrap.hide()
+        lay.addWidget(self._edit_wrap, 1)
+        return host
+
+    def _trigger_rename_action(self):
+        self.rename_requested.emit(self.path)
+        self.start_inline_rename()
+
+    def start_inline_rename(self):
+        if self._editing:
+            self.edit_name.setFocus()
+            self.edit_name.selectAll()
+            return
+        self._editing = True
+        self.setProperty("editing", True)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.lbl_name.hide()
+        if self._active_badge is not None:
+            self._active_badge.hide()
+        self.edit_name.setText(self._project_name)
+        self._edit_wrap.show()
+        self.edit_name.setFocus()
+        self.edit_name.selectAll()
+
+    def cancel_inline_rename(self):
+        if not self._editing:
+            return
+        self._editing = False
+        self.setProperty("editing", False)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self._edit_wrap.hide()
+        self.lbl_name.show()
+        if self._active_badge is not None:
+            self._active_badge.show()
+
+    def _commit_inline_rename(self):
+        if not self._editing:
+            return
+        new_name = self.edit_name.text().strip()
+        if not new_name:
+            self.edit_name.setFocus()
+            return
+        if new_name == self._project_name:
+            self.cancel_inline_rename()
+            return
+        self._project_name = new_name
+        self.lbl_name.setText(new_name)
+        self.lbl_name.setToolTip(new_name)
+        self.cancel_inline_rename()
+        self.rename_committed.emit(self.path, new_name)
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "edit_name", None) and event.type() == QEvent.KeyPress:
+            if event.key() == Qt.Key_Escape:
+                self.cancel_inline_rename()
+                return True
+        return super().eventFilter(obj, event)
+
     def _create_action_buttons(self, btn_size: int = 28) -> list[QToolButton]:
         specs = [
-            ("btn_rename", "dashboardRowAction", "Đổi tên dự án", lambda: self.rename_requested.emit(self.path)),
+            ("btn_rename", "dashboardRowAction", "Đổi tên dự án", self._trigger_rename_action),
             ("btn_folder", "dashboardRowAction", "Mở thư mục chứa", lambda: self.open_folder_requested.emit(self.path)),
             ("btn_delete", "dashboardRowDangerAction", "Xóa dự án khỏi ổ đĩa", lambda: self.delete_requested.emit(self.path)),
             ("btn_forget", "dashboardRowAction", "Xoá khỏi danh sách gần đây", lambda: self.forget_requested.emit(self.path)),
@@ -222,11 +337,17 @@ class _ProjectCardBase(QFrame):
         self.btn_folder.setIcon(get_icon("folder_open", "text_secondary", ico_sz))
         self.btn_delete.setIcon(get_icon("trash", "danger", ico_sz))
         self.btn_forget.setIcon(get_icon("close", "text_muted", ico_sz))
+        if hasattr(self, "btn_rename_save"):
+            self.btn_rename_save.setIcon(get_icon("check", "on_primary", 13))
+            self.btn_rename_cancel.setIcon(get_icon("close", "text_secondary", 13))
         if hasattr(self, "thumb_view"):
             self.thumb_view.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            if self._editing:
+                event.accept()
+                return
             child = self.childAt(event.pos())
             if child in (self.btn_rename, self.btn_folder, self.btn_delete, self.btn_forget):
                 super().mouseReleaseEvent(event)
@@ -238,7 +359,7 @@ class _ProjectCardBase(QFrame):
     def contextMenuEvent(self, event):
         menu = QMenu(self)
         menu.addAction(get_icon("folder_open", "text_secondary"), "Mở dự án", lambda: self.open_requested.emit(self.path))
-        menu.addAction(get_icon("edit", "text_secondary"), "Đổi tên dự án…", lambda: self.rename_requested.emit(self.path))
+        menu.addAction(get_icon("edit", "text_secondary"), "Đổi tên dự án", self._trigger_rename_action)
         menu.addAction(get_icon("folder", "text_secondary"), "Mở thư mục chứa", lambda: self.open_folder_requested.emit(self.path))
         menu.addSeparator()
         menu.addAction(get_icon("close", "text_secondary"), "Xoá khỏi danh sách", lambda: self.forget_requested.emit(self.path))
@@ -247,7 +368,7 @@ class _ProjectCardBase(QFrame):
 
 
 class _ProjectRowCard(_ProjectCardBase):
-    """Thẻ dự án dạng danh sách ngang kèm thumbnail mini 16:9 và tóm tắt nội dung."""
+    """Thẻ dự án dạng danh sách ngang kèm thumbnail mini 16:9 và đổi tên trực tiếp tại chỗ."""
 
     def __init__(self, item: dict, is_active: bool = False, parent=None):
         super().__init__(item, parent)
@@ -263,17 +384,16 @@ class _ProjectRowCard(_ProjectCardBase):
 
         info_lay = QVBoxLayout()
         info_lay.setContentsMargins(0, 0, 0, 0)
-        info_lay.setSpacing(4)
+        info_lay.setSpacing(3)
 
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(8)
-        lbl_name = QLabel(item["name"], self)
-        lbl_name.setObjectName("dashboardRowTitle")
-        title_row.addWidget(lbl_name)
+        title_row.addWidget(self._build_title_editor(self, compact_label=True))
         if is_active:
             lbl_badge = QLabel("Đang mở", self)
             lbl_badge.setObjectName("dashboardActiveBadge")
+            self._active_badge = lbl_badge
             title_row.addWidget(lbl_badge)
         title_row.addStretch(1)
         info_lay.addLayout(title_row)
@@ -292,7 +412,7 @@ class _ProjectRowCard(_ProjectCardBase):
 
 
 class _ProjectBlockCard(_ProjectCardBase):
-    """Thẻ dự án dạng khối (Block) hiển thị thumbnail 16:9 lớn, thông tin nội dung và thao tác nhanh."""
+    """Thẻ dự án dạng khối (Block) hiển thị thumbnail 16:9 lớn, đổi tên trực tiếp trên thẻ và thao tác nhanh."""
     MIN_WIDTH = 280
 
     def __init__(self, item: dict, is_active: bool = False, parent=None):
@@ -313,11 +433,7 @@ class _ProjectBlockCard(_ProjectCardBase):
         body.setContentsMargins(14, 10, 12, 10)
         body.setSpacing(6)
 
-        lbl_name = QLabel(item["name"], self)
-        lbl_name.setObjectName("dashboardRowTitle")
-        lbl_name.setToolTip(item["name"])
-        lbl_name.setMaximumHeight(22)
-        body.addWidget(lbl_name)
+        body.addWidget(self._build_title_editor(self, compact_label=False))
 
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
@@ -391,10 +507,10 @@ class _CreateProjectTile(QFrame):
 
 class _NewProjectInlineCard(QFrame):
     """
-    Thẻ tạo dự án mới dạng hàng ngang gọn gàng (68px), căn lề trái/phải và lưới icon 38x38
-    khớp tuyệt đối 1:1 với các thẻ _ProjectRowCard bên dưới.
+    Thanh tạo dự án mới tinh giản (58px) căn thẳng với vùng nội dung, không chừa khoảng trống thừa.
     Tương thích giao diện .present(form, on_accept=...) / .close_card() của InlineCard.
     """
+    opened = Signal()
     closed = Signal()
 
     def __init__(self, parent=None):
@@ -406,82 +522,59 @@ class _NewProjectInlineCard(QFrame):
         self._icon_name = "folder_plus"
 
         outer = QVBoxLayout(self)
-        # Căn thẳng tuyệt đối với self.cards_layout (lề trái 0, lề phải 4px khớp vùng cuộn thẻ dự án)
-        outer.setContentsMargins(0, 0, 4, 4)
+        outer.setContentsMargins(0, 0, 4, 2)
         outer.setSpacing(0)
 
         self.surface = QFrame(self)
         self.surface.setObjectName("dashboardNewProjectCard")
-        self.surface.setFixedHeight(66)
+        self.surface.setFixedHeight(58)
         outer.addWidget(self.surface)
 
         row = QHBoxLayout(self.surface)
-        row.setContentsMargins(14, 10, 12, 10)
-        row.setSpacing(14)
+        row.setContentsMargins(14, 10, 14, 10)
+        row.setSpacing(12)
 
         self.icon_tile = QLabel(self.surface)
         self.icon_tile.setObjectName("dashboardIconTile")
-        self.icon_tile.setFixedSize(38, 38)
+        self.icon_tile.setFixedSize(34, 34)
         self.icon_tile.setAlignment(Qt.AlignCenter)
         row.addWidget(self.icon_tile)
 
-        info_col = QVBoxLayout()
-        info_col.setContentsMargins(0, 0, 0, 0)
-        info_col.setSpacing(2)
         self.lbl_title = QLabel("Dự án mới", self.surface)
         self.lbl_title.setObjectName("dashboardRowTitle")
-        self.lbl_hint = QLabel("Lưu tại Documents/ScriptExtractorStudio", self.surface)
-        self.lbl_hint.setObjectName("dashboardRowMeta")
-        info_col.addWidget(self.lbl_title)
-        info_col.addWidget(self.lbl_hint)
-        row.addLayout(info_col)
-
-        row.addSpacing(6)
+        row.addWidget(self.lbl_title)
 
         self.edit = QLineEdit(self.surface)
         self.edit.setObjectName("dashboardNewProjectInput")
-        self.edit.setFixedHeight(32)
-        self.edit.setMinimumWidth(220)
-        self.edit.setMaximumWidth(320)
-        self.edit.setPlaceholderText("Nhập tên dự án...")
+        self.edit.setFixedHeight(34)
+        self.edit.setMinimumWidth(200)
+        self.edit.setPlaceholderText("Nhập tên dự án mới…")
         self.edit.returnPressed.connect(self._handle_confirm)
         self.edit.installEventFilter(self)
         row.addWidget(self.edit, 1)
 
-        self.btn_confirm = QPushButton("Tạo dự án", self.surface)
-        self.btn_confirm.setObjectName("primaryButton")
-        self.btn_confirm.setCursor(Qt.PointingHandCursor)
-        self.btn_confirm.setFixedHeight(30)
-        self.btn_confirm.setMinimumWidth(92)
-        self.btn_confirm.clicked.connect(self._handle_confirm)
-        row.addWidget(self.btn_confirm)
-
         self.btn_cancel = QPushButton("Huỷ", self.surface)
         self.btn_cancel.setObjectName("dashboardSecondaryBtn")
         self.btn_cancel.setCursor(Qt.PointingHandCursor)
-        self.btn_cancel.setFixedHeight(30)
-        self.btn_cancel.setMinimumWidth(56)
+        self.btn_cancel.setFixedHeight(34)
+        self.btn_cancel.setMinimumWidth(68)
         self.btn_cancel.clicked.connect(self.close_card)
         row.addWidget(self.btn_cancel)
 
-        row.addStretch()
-
-        self.btn_close = QToolButton(self.surface)
-        self.btn_close.setObjectName("dashboardRowAction")
-        self.btn_close.setCursor(Qt.PointingHandCursor)
-        self.btn_close.setFixedSize(28, 28)
-        self.btn_close.setIconSize(QSize(14, 14))
-        self.btn_close.setToolTip("Đóng (Esc)")
-        self.btn_close.clicked.connect(self.close_card)
-        row.addWidget(self.btn_close)
+        self.btn_confirm = QPushButton("Tạo dự án", self.surface)
+        self.btn_confirm.setObjectName("primaryButton")
+        self.btn_confirm.setCursor(Qt.PointingHandCursor)
+        self.btn_confirm.setFixedHeight(34)
+        self.btn_confirm.setMinimumWidth(104)
+        self.btn_confirm.clicked.connect(self._handle_confirm)
+        row.addWidget(self.btn_confirm)
 
         self._refresh_icons()
         theme.theme_changed.connect(lambda _m: self._refresh_icons())
         self.hide()
 
     def _refresh_icons(self):
-        self.icon_tile.setPixmap(get_icon(getattr(self, "_icon_name", "folder_plus"), "primary", 18).pixmap(18, 18))
-        self.btn_close.setIcon(get_icon("close", "text_muted", 14))
+        self.icon_tile.setPixmap(get_icon(getattr(self, "_icon_name", "folder_plus"), "primary", 17).pixmap(17, 17))
 
     def eventFilter(self, obj, event):
         if obj is self.edit and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
@@ -496,7 +589,9 @@ class _NewProjectInlineCard(QFrame):
         win_title = (title or getattr(dialog, "windowTitle", lambda: "")() or "Dự án mới").strip()
         self.lbl_title.setText(win_title)
         self._icon_name = icon_name or "folder_plus"
-        self.lbl_hint.setText(hint or "Lưu tại Documents/ScriptExtractorStudio")
+        tip = hint or f"Tự tạo thư mục trong {projects_root()}"
+        self.lbl_title.setToolTip(tip)
+        self.edit.setToolTip(tip)
         btn_ok = getattr(dialog, "btn_ok", None)
         btn_label = ok_text or (btn_ok.text() if isinstance(btn_ok, QPushButton) and btn_ok.text() else "Tạo dự án")
         self.btn_confirm.setText(btn_label)
@@ -505,6 +600,7 @@ class _NewProjectInlineCard(QFrame):
         if hasattr(dialog, "edit") and isinstance(dialog.edit, QLineEdit):
             default_text = dialog.edit.text()
         self.edit.setText(default_text)
+        self.opened.emit()
         self.show()
         self.edit.setFocus()
         self.edit.selectAll()
@@ -545,14 +641,15 @@ class _NewProjectInlineCard(QFrame):
 
 class WelcomeDashboard(QWidget):
     """
-    Trang chủ bố cục Studio 2 cột full-bleed:
-    - Trái: thanh điều hướng thương hiệu, trạng thái phần cứng, hành động dự án và tiện ích hệ thống.
-    - Phải: danh sách dự án gần đây dạng thẻ kèm thanh tìm kiếm và trạng thái rỗng.
+    Trang chủ bố cục Studio tinh giản:
+    - Trên: thanh điều hướng thương hiệu, trạng thái phần cứng, hành động dự án và tiện ích hệ thống.
+    - Dưới: danh sách/khối dự án gần đây kèm tìm kiếm, đổi tên trực tiếp trên thẻ và trạng thái rỗng.
     """
     new_project_requested = Signal()
     open_project_requested = Signal()
     open_recent_requested = Signal(str)
     rename_project_requested = Signal(str)
+    rename_committed = Signal(str, str)
     delete_project_requested = Signal(str)
     forget_recent_requested = Signal(str)
     resume_workspace_requested = Signal()
@@ -576,6 +673,8 @@ class WelcomeDashboard(QWidget):
         self._thumb_loader = ProjectThumbnailLoader(self)
         self._thumb_loader.thumbnail_ready.connect(self._on_thumbnail_ready)
         self._build_ui()
+        self.new_project_requested.connect(self._cancel_all_card_edits)
+        self.inline_card.opened.connect(self._cancel_all_card_edits)
         theme.theme_changed.connect(self._on_theme_changed)
 
     @staticmethod
@@ -897,13 +996,28 @@ class WelcomeDashboard(QWidget):
         last_row = (len(items) + cols - 1) // cols if items else 0
         self.cards_layout.setRowStretch(last_row, 1)
 
+    def _cancel_all_card_edits(self, except_card=None):
+        for c in self._row_cards:
+            if c is not except_card and getattr(c, "_editing", False):
+                c.cancel_inline_rename()
+
+    def _on_card_rename_started(self, sender_card: _ProjectCardBase, path: str):
+        if self.inline_card.isVisible():
+            self.inline_card.close_card()
+        self._cancel_all_card_edits(except_card=sender_card)
+        self.rename_project_requested.emit(path)
+
     def _rebuild_cards(self):
         for card in self._row_cards:
+            card.hide()
             self.cards_layout.removeWidget(card)
+            card.setParent(None)
             card.deleteLater()
         self._row_cards.clear()
         for tile in self._extra_tiles:
+            tile.hide()
             self.cards_layout.removeWidget(tile)
+            tile.setParent(None)
             tile.deleteLater()
         self._extra_tiles.clear()
 
@@ -923,7 +1037,8 @@ class WelcomeDashboard(QWidget):
             is_active = bool(active_key and os.path.normcase(os.path.abspath(it["path"])) == active_key)
             card = card_cls(it, is_active=is_active, parent=self.cards_host)
             card.open_requested.connect(self.open_recent_requested.emit)
-            card.rename_requested.connect(self.rename_project_requested.emit)
+            card.rename_requested.connect(lambda p, c=card: self._on_card_rename_started(c, p))
+            card.rename_committed.connect(self.rename_committed.emit)
             card.open_folder_requested.connect(lambda p: open_directory(p))
             card.delete_requested.connect(self.delete_project_requested.emit)
             card.forget_requested.connect(self.forget_recent_requested.emit)
