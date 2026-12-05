@@ -904,6 +904,18 @@ QToolButton#dashboardRowAction:hover {
     background-color: @{surface};
 }
 
+QToolButton#dashboardRowDangerAction {
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0px;
+    min-height: 0px;
+}
+
+QToolButton#dashboardRowDangerAction:hover {
+    background-color: @{danger_container};
+}
+
 QFrame#dashboardEmpty {
     background-color: @{surface_low};
     border: 1px dashed @{outline_variant};

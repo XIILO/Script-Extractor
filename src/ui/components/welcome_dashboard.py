@@ -14,9 +14,11 @@ from src.services.project_service import projects_root
 
 
 class _ProjectRowCard(QFrame):
-    """Thẻ 1 dự án gần đây: bấm để mở, chuột phải mở menu ngữ cảnh."""
+    """Thẻ 1 dự án gần đây: bấm để mở, chuột phải hoặc nút hành động để đổi tên / mở thư mục / xóa."""
     open_requested = Signal(str)
+    rename_requested = Signal(str)
     open_folder_requested = Signal(str)
+    delete_requested = Signal(str)
     forget_requested = Signal(str)
 
     def __init__(self, item: dict, is_active: bool = False, parent=None):
@@ -61,6 +63,14 @@ class _ProjectRowCard(QFrame):
         info_lay.addWidget(lbl_meta)
         lay.addLayout(info_lay, 1)
 
+        self.btn_rename = QToolButton(self)
+        self.btn_rename.setObjectName("dashboardRowAction")
+        self.btn_rename.setFixedSize(28, 28)
+        self.btn_rename.setCursor(Qt.PointingHandCursor)
+        self.btn_rename.setToolTip("Đổi tên dự án")
+        self.btn_rename.clicked.connect(lambda: self.rename_requested.emit(self.path))
+        lay.addWidget(self.btn_rename)
+
         self.btn_folder = QToolButton(self)
         self.btn_folder.setObjectName("dashboardRowAction")
         self.btn_folder.setFixedSize(28, 28)
@@ -69,11 +79,19 @@ class _ProjectRowCard(QFrame):
         self.btn_folder.clicked.connect(lambda: self.open_folder_requested.emit(self.path))
         lay.addWidget(self.btn_folder)
 
+        self.btn_delete = QToolButton(self)
+        self.btn_delete.setObjectName("dashboardRowDangerAction")
+        self.btn_delete.setFixedSize(28, 28)
+        self.btn_delete.setCursor(Qt.PointingHandCursor)
+        self.btn_delete.setToolTip("Xóa dự án khỏi ổ đĩa")
+        self.btn_delete.clicked.connect(lambda: self.delete_requested.emit(self.path))
+        lay.addWidget(self.btn_delete)
+
         self.btn_forget = QToolButton(self)
         self.btn_forget.setObjectName("dashboardRowAction")
         self.btn_forget.setFixedSize(28, 28)
         self.btn_forget.setCursor(Qt.PointingHandCursor)
-        self.btn_forget.setToolTip("Xoá khỏi danh sách")
+        self.btn_forget.setToolTip("Xoá khỏi danh sách gần đây")
         self.btn_forget.clicked.connect(lambda: self.forget_requested.emit(self.path))
         lay.addWidget(self.btn_forget)
 
@@ -81,11 +99,17 @@ class _ProjectRowCard(QFrame):
 
     def refresh_icons(self):
         self.icon_tile.setPixmap(get_icon("layout", "primary", 18).pixmap(18, 18))
+        self.btn_rename.setIcon(get_icon("edit", "text_secondary", 14))
         self.btn_folder.setIcon(get_icon("folder_open", "text_secondary", 14))
+        self.btn_delete.setIcon(get_icon("trash", "danger", 14))
         self.btn_forget.setIcon(get_icon("close", "text_muted", 14))
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
+            child = self.childAt(event.pos())
+            if child in (self.btn_rename, self.btn_folder, self.btn_delete, self.btn_forget):
+                super().mouseReleaseEvent(event)
+                return
             self.open_requested.emit(self.path)
             return
         super().mouseReleaseEvent(event)
@@ -93,9 +117,11 @@ class _ProjectRowCard(QFrame):
     def contextMenuEvent(self, event):
         menu = QMenu(self)
         menu.addAction(get_icon("folder_open", "text_secondary"), "Mở dự án", lambda: self.open_requested.emit(self.path))
+        menu.addAction(get_icon("edit", "text_secondary"), "Đổi tên dự án…", lambda: self.rename_requested.emit(self.path))
         menu.addAction(get_icon("folder", "text_secondary"), "Mở thư mục chứa", lambda: self.open_folder_requested.emit(self.path))
         menu.addSeparator()
         menu.addAction(get_icon("close", "text_secondary"), "Xoá khỏi danh sách", lambda: self.forget_requested.emit(self.path))
+        menu.addAction(get_icon("trash", "danger"), "Xóa dự án…", lambda: self.delete_requested.emit(self.path))
         menu.exec(event.globalPos())
 
 
@@ -113,6 +139,7 @@ class _NewProjectInlineCard(QFrame):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self._current_dialog = None
         self._on_accept = None
+        self._icon_name = "folder_plus"
 
         outer = QVBoxLayout(self)
         # Căn thẳng tuyệt đối với self.cards_layout (lề trái 0, lề phải 4px khớp vùng cuộn thẻ dự án)
@@ -189,7 +216,7 @@ class _NewProjectInlineCard(QFrame):
         self.hide()
 
     def _refresh_icons(self):
-        self.icon_tile.setPixmap(get_icon("folder_plus", "primary", 18).pixmap(18, 18))
+        self.icon_tile.setPixmap(get_icon(getattr(self, "_icon_name", "folder_plus"), "primary", 18).pixmap(18, 18))
         self.btn_close.setIcon(get_icon("close", "text_muted", 14))
 
     def eventFilter(self, obj, event):
@@ -198,11 +225,18 @@ class _NewProjectInlineCard(QFrame):
             return True
         return super().eventFilter(obj, event)
 
-    def present(self, dialog: QWidget, on_accept=None, title: str | None = None, icon_name: str | None = None):
+    def present(self, dialog: QWidget, on_accept=None, title: str | None = None,
+                icon_name: str | None = None, hint: str | None = None, ok_text: str | None = None):
         self._current_dialog = dialog
         self._on_accept = on_accept
         win_title = (title or getattr(dialog, "windowTitle", lambda: "")() or "Dự án mới").strip()
         self.lbl_title.setText(win_title)
+        self._icon_name = icon_name or "folder_plus"
+        self.lbl_hint.setText(hint or "Lưu tại Documents/ScriptExtractorStudio")
+        btn_ok = getattr(dialog, "btn_ok", None)
+        btn_label = ok_text or (btn_ok.text() if isinstance(btn_ok, QPushButton) and btn_ok.text() else "Tạo dự án")
+        self.btn_confirm.setText(btn_label)
+        self._refresh_icons()
         default_text = ""
         if hasattr(dialog, "edit") and isinstance(dialog.edit, QLineEdit):
             default_text = dialog.edit.text()
@@ -254,6 +288,8 @@ class WelcomeDashboard(QWidget):
     new_project_requested = Signal()
     open_project_requested = Signal()
     open_recent_requested = Signal(str)
+    rename_project_requested = Signal(str)
+    delete_project_requested = Signal(str)
     forget_recent_requested = Signal(str)
     resume_workspace_requested = Signal()
     settings_requested = Signal()
@@ -488,7 +524,9 @@ class WelcomeDashboard(QWidget):
             is_active = bool(active_key and os.path.normcase(os.path.abspath(it["path"])) == active_key)
             card = _ProjectRowCard(it, is_active=is_active, parent=self.cards_host)
             card.open_requested.connect(self.open_recent_requested.emit)
+            card.rename_requested.connect(self.rename_project_requested.emit)
             card.open_folder_requested.connect(lambda p: open_directory(p))
+            card.delete_requested.connect(self.delete_project_requested.emit)
             card.forget_requested.connect(self.forget_recent_requested.emit)
             self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
             self._row_cards.append(card)

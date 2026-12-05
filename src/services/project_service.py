@@ -7,6 +7,7 @@ nên mở dự án ở máy khác hay sửa SRT bằng công cụ khác vẫn kh
 import json
 import os
 import re
+import shutil
 import time
 
 from src.core.logger import logger
@@ -202,3 +203,139 @@ def forget_recent(path: str):
     manager.settings.recent_projects = [p for p in manager.settings.recent_projects
                                         if os.path.normcase(os.path.abspath(p)) != key]
     manager.save()
+
+
+def _replace_recent(old_path: str, new_path: str):
+    from src.core.system_settings import SystemSettingsManager
+    manager = SystemSettingsManager()
+    old_key = os.path.normcase(os.path.abspath(old_path))
+    new_abs = os.path.abspath(new_path)
+    new_key = os.path.normcase(new_abs)
+    updated = []
+    replaced = False
+    for p in manager.settings.recent_projects:
+        k = os.path.normcase(os.path.abspath(p))
+        if k == old_key:
+            if not replaced:
+                updated.append(new_abs)
+                replaced = True
+        elif k != new_key:
+            updated.append(p)
+    if not replaced:
+        updated.insert(0, new_abs)
+    manager.settings.recent_projects = updated[:MAX_RECENT]
+    manager.save()
+
+
+def is_managed_project_folder(path: str) -> bool:
+    """True nếu file .sesproj nằm trực tiếp trong một thư mục dự án con của projects_root()."""
+    if not path:
+        return False
+    abs_file = os.path.abspath(path)
+    parent = os.path.dirname(abs_file)
+    grandparent = os.path.dirname(parent)
+    root = os.path.abspath(projects_root())
+    return (
+        os.path.normcase(grandparent) == os.path.normcase(root)
+        and os.path.normcase(parent) != os.path.normcase(root)
+    )
+
+
+def rename_project(old_path: str, new_name: str) -> str:
+    """
+    Đổi tên dự án (.sesproj) và đồng bộ thư mục cha nếu nằm trong projects_root() và trùng tên cũ.
+    Trả về đường dẫn tệp .sesproj mới; ném FileExistsError nếu tên mới trùng dự án khác.
+    """
+    abs_old = os.path.abspath(old_path)
+    if not os.path.isfile(abs_old):
+        raise FileNotFoundError(f"Không tìm thấy tệp dự án: {abs_old}")
+
+    safe = _safe_folder_name(new_name)
+    cur_stem = project_name(abs_old)
+    if safe == cur_stem:
+        return abs_old
+
+    parent = os.path.dirname(abs_old)
+    ext = os.path.splitext(abs_old)[1] or PROJECT_EXT
+    rename_parent = is_managed_project_folder(abs_old) and os.path.basename(parent) == cur_stem
+
+    if rename_parent:
+        grandparent = os.path.dirname(parent)
+        target_folder = os.path.join(grandparent, safe)
+        same_ci = os.path.normcase(target_folder) == os.path.normcase(parent)
+        if not same_ci and os.path.exists(target_folder):
+            raise FileExistsError(f"Đã tồn tại dự án '{safe}'.")
+
+        tmp_file = os.path.join(parent, safe + ext)
+        same_file_ci = os.path.normcase(tmp_file) == os.path.normcase(abs_old)
+        if not same_file_ci and os.path.exists(tmp_file):
+            raise FileExistsError(f"Đã tồn tại tệp dự án '{safe}'.")
+
+        if same_file_ci:
+            pivot = os.path.join(parent, f"__rename_tmp_{int(time.time() * 1000)}{ext}")
+            os.replace(abs_old, pivot)
+            os.replace(pivot, tmp_file)
+        else:
+            os.replace(abs_old, tmp_file)
+
+        try:
+            if same_ci:
+                pivot_dir = os.path.join(grandparent, f"__rename_dir_{int(time.time() * 1000)}")
+                os.replace(parent, pivot_dir)
+                os.replace(pivot_dir, target_folder)
+            else:
+                os.replace(parent, target_folder)
+        except OSError:
+            try:
+                os.replace(tmp_file, abs_old)
+            except OSError:
+                pass
+            raise
+        new_path = os.path.join(target_folder, safe + ext)
+    else:
+        target_file = os.path.join(parent, safe + ext)
+        same_ci = os.path.normcase(target_file) == os.path.normcase(abs_old)
+        if not same_ci and os.path.exists(target_file):
+            raise FileExistsError(f"Đã tồn tại dự án '{safe}'.")
+        if same_ci:
+            pivot = os.path.join(parent, f"__rename_tmp_{int(time.time() * 1000)}{ext}")
+            os.replace(abs_old, pivot)
+            os.replace(pivot, target_file)
+        else:
+            os.replace(abs_old, target_file)
+        new_path = target_file
+
+    try:
+        if os.path.isfile(abs_old + ".tmp"):
+            os.remove(abs_old + ".tmp")
+    except OSError:
+        pass
+
+    _replace_recent(abs_old, new_path)
+    return new_path
+
+
+def delete_project(path: str) -> bool:
+    """
+    Xóa dự án khỏi ổ đĩa và danh sách gần đây.
+    Chỉ xóa thư mục cha nếu dự án nằm trong thư mục quản lý của Script Extractor Studio;
+    tệp .sesproj độc lập ở thư mục ngoài chỉ xóa đúng tệp đó.
+    """
+    abs_path = os.path.abspath(path)
+    forget_recent(abs_path)
+
+    for cand in (abs_path + ".tmp",):
+        try:
+            if os.path.isfile(cand):
+                os.remove(cand)
+        except OSError:
+            pass
+
+    if is_managed_project_folder(abs_path):
+        folder = os.path.dirname(abs_path)
+        if os.path.isdir(folder):
+            shutil.rmtree(folder)
+    elif os.path.isfile(abs_path):
+        os.remove(abs_path)
+
+    return True
