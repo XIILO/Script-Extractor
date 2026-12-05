@@ -21,7 +21,7 @@ QUICK_RECHUNK_LABELS: list[tuple[str, str]] = [
 ]
 
 
-def quick_config(kind: str, scope: str = "all") -> Dict[str, Any]:
+def quick_config(kind: str, scope: str = "all", *, use_mms_align: Optional[bool] = None) -> Dict[str, Any]:
     """Cấu hình sẵn cho một preset nhanh, đúng cấu trúc mà script editor panel nhận."""
     if kind == "smart":
         try:
@@ -29,12 +29,15 @@ def quick_config(kind: str, scope: str = "all") -> Dict[str, Any]:
             vad_ok = FireRedVadEngine.is_downloaded()
         except Exception:
             vad_ok = False
-        try:
-            from src.core.types import RuntimePaths
-            from src.engines.ctc_aligner import CTCForcedAligner
-            mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
-        except Exception:
-            mms_ok = False
+        if use_mms_align is None:
+            try:
+                from src.core.types import RuntimePaths
+                from src.engines.ctc_aligner import CTCForcedAligner
+                mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
+            except Exception:
+                mms_ok = False
+        else:
+            mms_ok = bool(use_mms_align)
         return {
             "mode": "smart",
             "dwell_ms": 50,
@@ -43,6 +46,8 @@ def quick_config(kind: str, scope: str = "all") -> Dict[str, Any]:
             "merge_runs": True,
             "use_vad_pacing": vad_ok,
             "use_mms_align": mms_ok,
+            # Khi chạy nhanh ("Nhịp thở"), chỉ căn MMS cho khối thiếu/sai lệch mốc từ (SRT ngoài, khối vừa sửa)
+            "mms_only_missing_words": True,
             "hybrid_max_words": 8,
             "scene_cut_aware": True,
             "auto_snap": True,

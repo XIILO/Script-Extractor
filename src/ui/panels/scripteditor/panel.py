@@ -390,7 +390,7 @@ class ScriptEditorPanel(QWidget):
             default_scope = "selected" if sel else ("in_out" if "in_out" in scope_map else "all")
         return scope_map, default_scope
 
-    def _apply_rechunk_quick(self, kind: str, targets, scope_label: str) -> None:
+    def _apply_rechunk_quick(self, kind: str, targets, scope_label: str, *, use_mms_align: Optional[bool] = None) -> None:
         """Menu chuột phải > 'Tái cấu trúc nhanh': áp dụng preset ngay, không mở hộp thoại."""
         if not self.vm.blocks:
             return
@@ -399,7 +399,11 @@ class ScriptEditorPanel(QWidget):
             return
         if self.editor_stack.currentIndex() == 0:
             self.vm.update_blocks_cache(self.virtual_list.get_blocks())
-        self._apply_rechunk(quick_config(kind, "selected" if targets else "all"), targets, scope_label)
+        self._apply_rechunk(
+            quick_config(kind, "selected" if targets else "all", use_mms_align=use_mms_align),
+            targets,
+            scope_label,
+        )
 
     def _open_rechunk_dialog(self, scope_map: dict[str, tuple[set[int] | None, str]] | None = None,
                              default_scope: str | None = None):
@@ -447,6 +451,7 @@ class ScriptEditorPanel(QWidget):
                 merge_runs=cfg["merge_runs"],
                 use_vad_pacing=bool(cfg.get("use_vad_pacing", False)),
                 use_mms_align=bool(cfg.get("use_mms_align", False)),
+                mms_only_missing_words=bool(cfg.get("mms_only_missing_words", False)),
                 hybrid_max_words=int(cfg.get("hybrid_max_words", 0)),
                 scene_cut_aware=scene_cut,
             )

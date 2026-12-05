@@ -2558,7 +2558,9 @@ class AppWindow(QMainWindow):
         if target_indices is not None and not target_indices:
             return
         logger.info(f"[AutoRechunk] Tự động tái cấu trúc khối sau khi tạo phụ đề (preset Nhịp thở, {scope_label})")
-        panel._apply_rechunk_quick("smart", target_indices, scope_label)
+        # ASR vừa trích xuất xong đã có mốc từng từ (từ Whisper hoặc MMS-FA nếu bật forced_alignment):
+        # không chạy lại MMS-300M 300M-param lần nữa để rechunk hoàn tất dưới ~1s thay vì 40-50s.
+        panel._apply_rechunk_quick("smart", target_indices, scope_label, use_mms_align=False)
 
     def _place_extracted_captions(self, run_paths: list[str]):
         """

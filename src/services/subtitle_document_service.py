@@ -649,6 +649,7 @@ class SubtitleDocumentService:
         min_gap_sec: float = 0.005,
         scene_cut_aware: bool = False,
         use_mms_align: bool = False,
+        mms_only_missing_words: bool = False,
         auto_snap: bool = False,
         snap_gap_ms: int = 800,
         snap_mode: str = "out",
@@ -694,7 +695,8 @@ class SubtitleDocumentService:
                     run_blocks, audio_list, envelopes, max(0.040, pause_ms / 1000.0), energy_drop_ratio,
                     protect_connectors, merge_runs, use_vad_pacing=use_vad_pacing,
                     hybrid_max_words=hybrid_max_words, partial_window=partial_win,
-                    use_mms_align=use_mms_align)
+                    use_mms_align=use_mms_align,
+                    mms_only_missing_words=mms_only_missing_words)
         elif active_method == "llm":
             from src.processors.semantic_rechunker import rechunk_by_llm
             cpl = int(max_chars_per_line) if max_chars_per_line else 42
@@ -795,7 +797,8 @@ class SubtitleDocumentService:
                            merge_runs: bool, use_vad_pacing: bool = False,
                            hybrid_max_words: int = 0,
                            partial_window: Optional[Tuple[float, float]] = None,
-                           use_mms_align: bool = False) -> List[SubtitleBlock]:
+                           use_mms_align: bool = False,
+                           mms_only_missing_words: bool = False) -> List[SubtitleBlock]:
         """Nhịp thở trên từng clip (sàn nhiễu đo riêng mỗi tệp), rồi quy giờ cục bộ của clip về giờ timeline."""
         from src.audio import media_io
         windows = AssetService.clip_windows([AssetService.clean_unicode_path(p) for p in audio_list])
@@ -863,22 +866,33 @@ class SubtitleDocumentService:
                         for b in work_clip_blocks
                     ]
                 if use_mms_align and samples_f32 is not None:
-                    try:
-                        from src.core.types import RuntimePaths
-                        from src.engines.ctc_aligner import CTCForcedAligner
-                        models_root = RuntimePaths.detect().model_dir
-                        if CTCForcedAligner.is_available(models_root):
-                            t_mms = time.perf_counter()
-                            aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root))
-                            work_clip_blocks = aligner.align_blocks(samples_f32, work_clip_blocks)
-                            logger.info(
-                                f"[Rechunk] MMS Forced Align '{os.path.basename(a_path)}' "
-                                f"({len(work_clip_blocks)} khối) trong {(time.perf_counter() - t_mms):.2f}s"
-                            )
-                        else:
-                            logger.warning("[Rechunk] Chưa có model MMS-FA tại models/aligner/mms_fa, dùng mốc hiện có.")
-                    except Exception as ex:
-                        logger.warning(f"[Rechunk] MMS Forced Align lỗi ({ex}), giữ mốc hiện có.")
+                    missing_idxs = (
+                        [idx for idx, b in enumerate(work_clip_blocks) if AcousticAligner.words_matching_tokens(b) is None]
+                        if mms_only_missing_words
+                        else list(range(len(work_clip_blocks)))
+                    )
+                    if missing_idxs:
+                        try:
+                            from src.core.types import RuntimePaths
+                            from src.engines.ctc_aligner import CTCForcedAligner
+                            models_root = RuntimePaths.detect().model_dir
+                            if CTCForcedAligner.is_available(models_root):
+                                t_mms = time.perf_counter()
+                                aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root))
+                                if len(missing_idxs) == len(work_clip_blocks):
+                                    work_clip_blocks = aligner.align_blocks(samples_f32, work_clip_blocks)
+                                else:
+                                    sub = aligner.align_blocks(samples_f32, [work_clip_blocks[i] for i in missing_idxs])
+                                    for idx_pos, aligned_b in zip(missing_idxs, sub):
+                                        work_clip_blocks[idx_pos] = aligned_b
+                                logger.info(
+                                    f"[Rechunk] MMS Forced Align '{os.path.basename(a_path)}' "
+                                    f"({len(missing_idxs)}/{len(work_clip_blocks)} khối) trong {(time.perf_counter() - t_mms):.2f}s"
+                                )
+                            else:
+                                logger.warning("[Rechunk] Chưa có model MMS-FA tại models/aligner/mms_fa, dùng mốc hiện có.")
+                        except Exception as ex:
+                            logger.warning(f"[Rechunk] MMS Forced Align lỗi ({ex}), giữ mốc hiện có.")
                 clip_blocks = AcousticAligner.rechunk_by_smart_pacing(
                     work_clip_blocks, env, min_dwell_sec=min_dwell,
                     drop_ratio_thresh=drop_ratio, protect_connectors=protect_connectors,
