@@ -930,7 +930,9 @@ QLineEdit#dashboardInlineRenameInput {
     background-color: @{surface_low};
     border: 1.5px solid @{primary};
     border-radius: 6px;
-    padding: 1px 8px;
+    padding: 0px 8px;
+    min-height: 23px;
+    max-height: 23px;
     font-size: 13px;
     font-weight: 600;
     color: @{text};
@@ -941,7 +943,10 @@ QToolButton#dashboardInlineSaveBtn {
     border: none;
     border-radius: 6px;
     padding: 0px;
-    min-height: 0px;
+    min-height: 26px;
+    max-height: 26px;
+    min-width: 26px;
+    max-width: 26px;
 }
 
 QToolButton#dashboardInlineSaveBtn:hover {
@@ -953,7 +958,10 @@ QToolButton#dashboardInlineCancelBtn {
     border: 1px solid @{outline_variant};
     border-radius: 6px;
     padding: 0px;
-    min-height: 0px;
+    min-height: 24px;
+    max-height: 24px;
+    min-width: 24px;
+    max-width: 24px;
 }
 
 QToolButton#dashboardInlineCancelBtn:hover {

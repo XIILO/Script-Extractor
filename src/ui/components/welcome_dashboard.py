@@ -221,32 +221,34 @@ class _ProjectCardBase(QFrame):
         ew_lay = QHBoxLayout(self._edit_wrap)
         ew_lay.setContentsMargins(0, 0, 0, 0)
         ew_lay.setSpacing(4)
+        ew_lay.setAlignment(Qt.AlignVCenter)
 
         self.edit_name = QLineEdit(self._project_name, self._edit_wrap)
         self.edit_name.setObjectName("dashboardInlineRenameInput")
         self.edit_name.setFixedHeight(26)
+        self.edit_name.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         if compact_label:
             self.edit_name.setMinimumWidth(220)
             self.edit_name.setMaximumWidth(340)
         self.edit_name.returnPressed.connect(self._commit_inline_rename)
         self.edit_name.installEventFilter(self)
-        ew_lay.addWidget(self.edit_name, 1)
+        ew_lay.addWidget(self.edit_name, 1, Qt.AlignVCenter)
 
         self.btn_rename_save = QToolButton(self._edit_wrap)
         self.btn_rename_save.setObjectName("dashboardInlineSaveBtn")
-        self.btn_rename_save.setFixedSize(24, 24)
+        self.btn_rename_save.setFixedSize(26, 26)
         self.btn_rename_save.setCursor(Qt.PointingHandCursor)
         self.btn_rename_save.setToolTip("Lưu tên (Enter)")
         self.btn_rename_save.clicked.connect(self._commit_inline_rename)
-        ew_lay.addWidget(self.btn_rename_save)
+        ew_lay.addWidget(self.btn_rename_save, 0, Qt.AlignVCenter)
 
         self.btn_rename_cancel = QToolButton(self._edit_wrap)
         self.btn_rename_cancel.setObjectName("dashboardInlineCancelBtn")
-        self.btn_rename_cancel.setFixedSize(24, 24)
+        self.btn_rename_cancel.setFixedSize(26, 26)
         self.btn_rename_cancel.setCursor(Qt.PointingHandCursor)
         self.btn_rename_cancel.setToolTip("Huỷ (Esc)")
         self.btn_rename_cancel.clicked.connect(self.cancel_inline_rename)
-        ew_lay.addWidget(self.btn_rename_cancel)
+        ew_lay.addWidget(self.btn_rename_cancel, 0, Qt.AlignVCenter)
 
         self._edit_wrap.hide()
         lay.addWidget(self._edit_wrap, 1)
@@ -312,8 +314,7 @@ class _ProjectCardBase(QFrame):
         specs = [
             ("btn_rename", "dashboardRowAction", "Đổi tên dự án", self._trigger_rename_action),
             ("btn_folder", "dashboardRowAction", "Mở thư mục chứa", lambda: self.open_folder_requested.emit(self.path)),
-            ("btn_delete", "dashboardRowDangerAction", "Xóa dự án khỏi ổ đĩa", lambda: self.delete_requested.emit(self.path)),
-            ("btn_forget", "dashboardRowAction", "Xoá khỏi danh sách gần đây", lambda: self.forget_requested.emit(self.path)),
+            ("btn_delete", "dashboardRowDangerAction", "Xóa dự án", lambda: self.delete_requested.emit(self.path)),
         ]
         buttons: list[QToolButton] = []
         for attr, obj_name, tip, slot in specs:
@@ -336,7 +337,6 @@ class _ProjectCardBase(QFrame):
         self.btn_rename.setIcon(get_icon("edit", "text_secondary", ico_sz))
         self.btn_folder.setIcon(get_icon("folder_open", "text_secondary", ico_sz))
         self.btn_delete.setIcon(get_icon("trash", "danger", ico_sz))
-        self.btn_forget.setIcon(get_icon("close", "text_muted", ico_sz))
         if hasattr(self, "btn_rename_save"):
             self.btn_rename_save.setIcon(get_icon("check", "on_primary", 13))
             self.btn_rename_cancel.setIcon(get_icon("close", "text_secondary", 13))
@@ -349,7 +349,7 @@ class _ProjectCardBase(QFrame):
                 event.accept()
                 return
             child = self.childAt(event.pos())
-            if child in (self.btn_rename, self.btn_folder, self.btn_delete, self.btn_forget):
+            if child in (self.btn_rename, self.btn_folder, self.btn_delete):
                 super().mouseReleaseEvent(event)
                 return
             self.open_requested.emit(self.path)
@@ -362,7 +362,6 @@ class _ProjectCardBase(QFrame):
         menu.addAction(get_icon("edit", "text_secondary"), "Đổi tên dự án", self._trigger_rename_action)
         menu.addAction(get_icon("folder", "text_secondary"), "Mở thư mục chứa", lambda: self.open_folder_requested.emit(self.path))
         menu.addSeparator()
-        menu.addAction(get_icon("close", "text_secondary"), "Xoá khỏi danh sách", lambda: self.forget_requested.emit(self.path))
         menu.addAction(get_icon("trash", "danger"), "Xóa dự án…", lambda: self.delete_requested.emit(self.path))
         menu.exec(event.globalPos())
 
@@ -522,7 +521,7 @@ class _NewProjectInlineCard(QFrame):
         self._icon_name = "folder_plus"
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 4, 2)
+        outer.setContentsMargins(0, 0, 0, 2)
         outer.setSpacing(0)
 
         self.surface = QFrame(self)
@@ -851,7 +850,7 @@ class WelcomeDashboard(QWidget):
         self.cards_host = QWidget(self.scroll)
         self.cards_host.setObjectName("dashboardCardsHost")
         self.cards_layout = QGridLayout(self.cards_host)
-        self.cards_layout.setContentsMargins(0, 0, 4, 0)
+        self.cards_layout.setContentsMargins(0, 0, 0, 0)
         self.cards_layout.setHorizontalSpacing(14)
         self.cards_layout.setVerticalSpacing(14)
         self.scroll.setWidget(self.cards_host)

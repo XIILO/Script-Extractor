@@ -143,8 +143,15 @@ class SystemSettingsDialog(QDialog):
         self.manager = SystemSettingsManager()
         self._shortcut_edits: dict[str, QKeySequenceEdit] = {}
         self._shortcut_group_widgets: list[tuple[QLabel | None, QFrame, list[tuple[QWidget, str, str, QKeySequenceEdit]]]] = []
+        self._page_builders = (
+            self._page_appearance,
+            self._page_ai,
+            self._page_premiere,
+            self._page_system,
+            self._page_shortcuts,
+        )
+        self._page_built = [False] * len(SETTINGS_PAGES)
         self._build_ui()
-        self._load_values_to_ui()
         theme.theme_changed.connect(self._on_theme_changed)
         self.destroyed.connect(self._disconnect_theme_signal)
 
@@ -187,17 +194,24 @@ class SystemSettingsDialog(QDialog):
 
         self.pages = QStackedWidget(right)
         right_lay.addWidget(self.pages, 1)
-        for builder in (self._page_appearance, self._page_ai, self._page_premiere,
-                        self._page_system, self._page_shortcuts):
-            self.pages.addWidget(builder())
-        self.nav.currentRowChanged.connect(self.pages.setCurrentIndex)
-        self.nav.setCurrentRow(self._start_page if 0 <= self._start_page < len(SETTINGS_PAGES) else 0)
+        for _ in SETTINGS_PAGES:
+            ph = QWidget(self.pages)
+            ph.setObjectName("settingsPageBody")
+            self.pages.addWidget(ph)
+
+        init_idx = self._start_page if 0 <= self._start_page < len(SETTINGS_PAGES) else 0
+        self._ensure_page_built(init_idx)
+        self.pages.setCurrentIndex(init_idx)
+        self.nav.currentRowChanged.connect(self._on_nav_changed)
+        self.nav.blockSignals(True)
+        self.nav.setCurrentRow(init_idx)
+        self.nav.blockSignals(False)
 
         footer_frame = QFrame(right)
         footer_frame.setObjectName("settingsFooter")
         footer_frame.setAttribute(Qt.WA_StyledBackground, True)
         footer = QHBoxLayout(footer_frame)
-        footer.setContentsMargins(T.SPACING_LG, T.SPACING_SM + 4, T.SPACING_LG, T.SPACING_MD)
+        footer.setContentsMargins(28, T.SPACING_SM + 4, 28, T.SPACING_MD)
         footer.setSpacing(T.SPACING_SM)
         btn_reset = QPushButton("Khôi phục mặc định", footer_frame)
         btn_reset.setObjectName("settingsGhostButton")
@@ -220,16 +234,35 @@ class SystemSettingsDialog(QDialog):
         btn_save.setMinimumWidth(112)
         right_lay.addWidget(footer_frame)
 
+    def _ensure_page_built(self, idx: int) -> None:
+        if not (0 <= idx < len(SETTINGS_PAGES)) or self._page_built[idx]:
+            return
+        widget = self._page_builders[idx]()
+        old = self.pages.widget(idx)
+        self.pages.insertWidget(idx, widget)
+        if old is not None:
+            self.pages.removeWidget(old)
+            old.deleteLater()
+        self._page_built[idx] = True
+        self._load_page_values(idx)
+
+    def _on_nav_changed(self, idx: int) -> None:
+        if not (0 <= idx < len(SETTINGS_PAGES)):
+            return
+        self._ensure_page_built(idx)
+        self.pages.setCurrentIndex(idx)
+
     def prepare_open(self, start_page: int = 0):
-        """Chuẩn bị mở lại dialog đã tạo sẵn (tránh dựng lại hàng trăm widget và reparent panel)."""
+        """Chuẩn bị mở lại dialog đã tạo sẵn (tránh dựng lại toàn bộ trang không dùng)."""
         self._ai_snapshot = self._ai_panel.get_config() if self._ai_panel is not None else None
+        idx = start_page if 0 <= start_page < len(SETTINGS_PAGES) else 0
+        self._ensure_page_built(idx)
         self._load_values_to_ui()
-        if 0 <= start_page < len(SETTINGS_PAGES):
-            self.nav.setCurrentRow(start_page)
+        self.nav.setCurrentRow(idx)
         self.show()
 
     def _make_page(self, title: str, subtitle: str = "") -> tuple[QWidget, QVBoxLayout]:
-        """Trang cuộn được: tiêu đề + mô tả, rồi các khối nhóm xếp dọc."""
+        """Trang cuộn được: tiêu đề + mô tả, mở rộng đều toàn khung thay vì bó hẹp 780px lệch trái."""
         scroll = QScrollArea()
         scroll.setObjectName("settingsScroll")
         scroll.setWidgetResizable(True)
@@ -239,11 +272,10 @@ class SystemSettingsDialog(QDialog):
         body.setObjectName("settingsPageBody")
         body.setAttribute(Qt.WA_StyledBackground, True)
         body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(T.SPACING_LG, T.SPACING_LG, T.SPACING_LG, T.SPACING_SM)
+        body_lay.setContentsMargins(28, 22, 28, 12)
         body_lay.setSpacing(0)
 
         inner = QWidget(body)
-        inner.setMaximumWidth(780)
         lay = QVBoxLayout(inner)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(T.SPACING_SM)
@@ -338,9 +370,8 @@ class SystemSettingsDialog(QDialog):
         outer.setSpacing(0)
 
         top = QWidget(page)
-        top.setMaximumWidth(780)
         top_lay = QVBoxLayout(top)
-        top_lay.setContentsMargins(T.SPACING_LG, T.SPACING_LG, T.SPACING_LG, 0)
+        top_lay.setContentsMargins(28, 22, 28, 0)
         top_lay.setSpacing(T.SPACING_SM)
         lbl_title = QLabel("Cấu hình AI", top)
         lbl_title.setObjectName("settingsPageTitle")
@@ -369,11 +400,10 @@ class SystemSettingsDialog(QDialog):
         outer.addWidget(top)
 
         if self._ai_panel is not None:
-            # Section của panel đã có lề ngang 10px (QSS #datagridSection): bù để thẳng mép với khối phía trên
+            # Section của panel đã có lề ngang 10px (QSS #datagridSection): bù để thẳng mép 28px với khối phía trên
             holder = QWidget(page)
-            holder.setMaximumWidth(780)
             holder_lay = QVBoxLayout(holder)
-            holder_lay.setContentsMargins(T.SPACING_LG - 10, 0, T.SPACING_LG - 10, 0)
+            holder_lay.setContentsMargins(18, 0, 18, 0)
             holder_lay.setSpacing(0)
             self._ai_panel.setParent(holder)
             holder_lay.addWidget(self._ai_panel)
@@ -515,34 +545,44 @@ class SystemSettingsDialog(QDialog):
             card.setVisible(any_visible)
 
     # ------------------------------------------------------------------ Dữ liệu
-    def _load_values_to_ui(self):
+    def _load_page_values(self, idx: int):
+        if not self._page_built[idx]:
+            return
         cfg = self.manager.settings
-        self.theme_group.button(THEME_MODES.index(cfg.theme_mode) if cfg.theme_mode in THEME_MODES else 0).setChecked(True)
-        self.chk_api_server.setChecked(cfg.enable_api_server)
-        self.spin_api_port.setValue(cfg.api_server_port)
+        if idx == 0:
+            self.theme_group.button(THEME_MODES.index(cfg.theme_mode) if cfg.theme_mode in THEME_MODES else 0).setChecked(True)
+            self.chk_show_clip_names.setChecked(getattr(cfg, "show_clip_names_on_waveform", True))
+            self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
+        elif idx == 1:
+            self.txt_model_dir.setText(cfg.custom_models_dir)
+        elif idx == 2:
+            self.chk_api_server.setChecked(cfg.enable_api_server)
+            self.spin_api_port.setValue(cfg.api_server_port)
+        elif idx == 3:
+            self.chk_auto_cleanup.setChecked(cfg.auto_cleanup_temp_files)
+            self.chk_auto_update.setChecked(getattr(cfg, "auto_check_updates", True))
+            self.spin_max_history.setValue(cfg.max_history_steps)
+            self.chk_auto_import_srt.setChecked(getattr(cfg, "auto_import_srt_with_media", True))
+            self.chk_auto_rechunk.setChecked(getattr(cfg, "auto_rechunk_after_generate", True))
+            self.spin_snap_gap.setValue(int(getattr(cfg, "snap_gap_ms", 800)))
+            snap_mode = getattr(cfg, "snap_mode", "out")
+            idx_snap = self.cmb_snap_mode.findData(snap_mode)
+            self.cmb_snap_mode.setCurrentIndex(idx_snap if idx_snap >= 0 else 0)
+            placement = getattr(cfg, "srt_drop_placement", "ask")
+            idx_p = self.cmb_srt_drop_placement.findData(placement)
+            self.cmb_srt_drop_placement.setCurrentIndex(idx_p if idx_p >= 0 else 0)
+        elif idx == 4:
+            sc_data = cfg.shortcuts or DEFAULT_SHORTCUTS
+            for key_name, edit in self._shortcut_edits.items():
+                raw_seq = sc_data.get(key_name, DEFAULT_SHORTCUTS.get(key_name, ""))
+                edit.setKeySequence(QKeySequence(raw_seq))
+            if hasattr(self, "txt_shortcut_filter"):
+                self._filter_shortcuts(self.txt_shortcut_filter.text())
 
-        self.txt_model_dir.setText(cfg.custom_models_dir)
-        self.chk_auto_cleanup.setChecked(cfg.auto_cleanup_temp_files)
-        self.chk_auto_update.setChecked(getattr(cfg, "auto_check_updates", True))
-        self.spin_max_history.setValue(cfg.max_history_steps)
-        self.chk_show_clip_names.setChecked(getattr(cfg, "show_clip_names_on_waveform", True))
-        self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
-        self.chk_auto_import_srt.setChecked(getattr(cfg, "auto_import_srt_with_media", True))
-        self.chk_auto_rechunk.setChecked(getattr(cfg, "auto_rechunk_after_generate", True))
-        self.spin_snap_gap.setValue(int(getattr(cfg, "snap_gap_ms", 800)))
-        snap_mode = getattr(cfg, "snap_mode", "out")
-        idx_snap = self.cmb_snap_mode.findData(snap_mode)
-        self.cmb_snap_mode.setCurrentIndex(idx_snap if idx_snap >= 0 else 0)
-        placement = getattr(cfg, "srt_drop_placement", "ask")
-        idx_p = self.cmb_srt_drop_placement.findData(placement)
-        self.cmb_srt_drop_placement.setCurrentIndex(idx_p if idx_p >= 0 else 0)
-
-        sc_data = cfg.shortcuts or DEFAULT_SHORTCUTS
-        for key_name, edit in self._shortcut_edits.items():
-            raw_seq = sc_data.get(key_name, DEFAULT_SHORTCUTS.get(key_name, ""))
-            edit.setKeySequence(QKeySequence(raw_seq))
-        if hasattr(self, "txt_shortcut_filter"):
-            self._filter_shortcuts(self.txt_shortcut_filter.text())
+    def _load_values_to_ui(self):
+        for idx in range(len(SETTINGS_PAGES)):
+            if self._page_built[idx]:
+                self._load_page_values(idx)
 
     def _refresh_nav_icons(self):
         for idx, (icon_name, _label) in enumerate(SETTINGS_PAGES):
@@ -552,6 +592,8 @@ class SystemSettingsDialog(QDialog):
 
     def _refresh_theme_icons(self):
         # Icon SVG được tô màu lúc tạo: đổi theme phải tô lại theo palette mới
+        if not self._page_built[0]:
+            return
         for idx, (_label, icon_name) in enumerate(THEME_OPTIONS):
             self.theme_group.button(idx).setIcon(get_icon(icon_name, "text_secondary", 14))
 
@@ -607,45 +649,49 @@ class SystemSettingsDialog(QDialog):
             self._load_values_to_ui()
 
     def _action_save(self):
-        updated_sc = {}
-        seen: dict[str, str] = {}
-        for key_name, edit in self._shortcut_edits.items():
-            raw = edit.keySequence().toString().strip()
-            seq_str = QKeySequence(raw).toString() if raw else QKeySequence(DEFAULT_SHORTCUTS.get(key_name, "")).toString()
-            if not seq_str:
-                seq_str = DEFAULT_SHORTCUTS.get(key_name, "")
-            label = SHORTCUT_LABELS.get(key_name, key_name)
-            if seq_str and seq_str in seen:
-                from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
-                prev_label = seen[seq_str]
-                ThemedConfirmDialog.ask_warning(
-                    self,
-                    title="Trùng phím tắt",
-                    message=f"Tổ hợp phím '{seq_str}' đang bị gán trùng. Vui lòng đổi một trong hai trước khi lưu.",
-                    detail=f"• {prev_label}\n• {label}",
-                )
-                return
-            if seq_str:
-                seen[seq_str] = label
-            updated_sc[key_name] = seq_str
-
         cfg = self.manager.settings
-        cfg.theme_mode = THEME_MODES[self.theme_group.checkedId()]
-        cfg.enable_api_server = self.chk_api_server.isChecked()
-        cfg.api_server_port = self.spin_api_port.value()
+        if self._page_built[4]:
+            updated_sc = {}
+            seen: dict[str, str] = {}
+            for key_name, edit in self._shortcut_edits.items():
+                raw = edit.keySequence().toString().strip()
+                seq_str = QKeySequence(raw).toString() if raw else QKeySequence(DEFAULT_SHORTCUTS.get(key_name, "")).toString()
+                if not seq_str:
+                    seq_str = DEFAULT_SHORTCUTS.get(key_name, "")
+                label = SHORTCUT_LABELS.get(key_name, key_name)
+                if seq_str and seq_str in seen:
+                    from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+                    prev_label = seen[seq_str]
+                    ThemedConfirmDialog.ask_warning(
+                        self,
+                        title="Trùng phím tắt",
+                        message=f"Tổ hợp phím '{seq_str}' đang bị gán trùng. Vui lòng đổi một trong hai trước khi lưu.",
+                        detail=f"• {prev_label}\n• {label}",
+                    )
+                    return
+                if seq_str:
+                    seen[seq_str] = label
+                updated_sc[key_name] = seq_str
+            cfg.shortcuts = updated_sc
 
-        cfg.custom_models_dir = self.txt_model_dir.text().strip()
-        cfg.auto_cleanup_temp_files = self.chk_auto_cleanup.isChecked()
-        cfg.auto_check_updates = self.chk_auto_update.isChecked()
-        cfg.max_history_steps = self.spin_max_history.value()
-        cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
-        cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
-        cfg.auto_import_srt_with_media = self.chk_auto_import_srt.isChecked()
-        cfg.auto_rechunk_after_generate = self.chk_auto_rechunk.isChecked()
-        cfg.snap_gap_ms = int(self.spin_snap_gap.value())
-        cfg.snap_mode = str(self.cmb_snap_mode.currentData() or "out")
-        cfg.srt_drop_placement = str(self.cmb_srt_drop_placement.currentData() or "ask")
-        cfg.shortcuts = updated_sc
+        if self._page_built[0]:
+            cfg.theme_mode = THEME_MODES[self.theme_group.checkedId()]
+            cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
+            cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
+        if self._page_built[1]:
+            cfg.custom_models_dir = self.txt_model_dir.text().strip()
+        if self._page_built[2]:
+            cfg.enable_api_server = self.chk_api_server.isChecked()
+            cfg.api_server_port = self.spin_api_port.value()
+        if self._page_built[3]:
+            cfg.auto_cleanup_temp_files = self.chk_auto_cleanup.isChecked()
+            cfg.auto_check_updates = self.chk_auto_update.isChecked()
+            cfg.max_history_steps = self.spin_max_history.value()
+            cfg.auto_import_srt_with_media = self.chk_auto_import_srt.isChecked()
+            cfg.auto_rechunk_after_generate = self.chk_auto_rechunk.isChecked()
+            cfg.snap_gap_ms = int(self.spin_snap_gap.value())
+            cfg.snap_mode = str(self.cmb_snap_mode.currentData() or "out")
+            cfg.srt_drop_placement = str(self.cmb_srt_drop_placement.currentData() or "ask")
 
         if self.manager.save():
             # Toast thay hộp thoại "Đã lưu" phải bấm OK: lưu là thao tác thường, không cần chặn người dùng

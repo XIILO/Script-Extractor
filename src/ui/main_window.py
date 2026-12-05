@@ -186,6 +186,7 @@ class AppWindow(QMainWindow):
 
         # --- PRE-INIT MEDIA STUDIO (PREVIEW TRUNG TÂM) ---
         self.media_studio = MediaStudioPanel(self.main_h_splitter)
+        self._fx.add_overlay_sync(self.media_studio.video_preview.sync_transition_opacity)
         sp_center = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         sp_center.setHorizontalStretch(6)
         self.media_studio.setSizePolicy(sp_center)
@@ -2223,7 +2224,7 @@ class AppWindow(QMainWindow):
 
     def _toggle_system_settings(self):
         if self._fx_wrap():
-            return self._fx.run(self._toggle_system_settings, PAGE_MS, scope=self._settings_scope())
+            return self._fx.run(self._toggle_system_settings, 280, scope=self._settings_scope())
         if self._settings_open:
             self._cancel_settings()
         else:
@@ -2259,7 +2260,7 @@ class AppWindow(QMainWindow):
         if not self._settings_open:
             return
         if self._fx_wrap():
-            return self._fx.run(lambda: self._finish_settings(accepted), PAGE_MS, scope=self._settings_scope())
+            return self._fx.run(lambda: self._finish_settings(accepted), 280, scope=self._settings_scope())
         self._settings_open = False
         self.content_stack.setUpdatesEnabled(False)
         try:
@@ -2284,7 +2285,7 @@ class AppWindow(QMainWindow):
                 self._settings_dialog.nav.setCurrentRow(page)
             return
         if self._fx_wrap():
-            return self._fx.run(lambda: self._open_system_settings_dialog(page), PAGE_MS, scope=self._settings_scope())
+            return self._fx.run(lambda: self._open_system_settings_dialog(page), 280, scope=self._settings_scope())
 
         before = SystemSettingsManager().settings
         restart_keys = ("enable_api_server", "api_server_port", "custom_models_dir")

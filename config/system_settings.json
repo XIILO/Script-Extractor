@@ -98,7 +98,7 @@
     "C:\\Users\\Admin\\Documents\\Script Extractor Studio\\Dự án Anh Lĩnh\\Dự án Anh Lĩnh.sesproj",
     "C:\\Users\\Admin\\Documents\\Script Extractor Studio\\video anh lĩnh\\video anh lĩnh.sesproj"
   ],
-  "dashboard_layout": "block",
+  "dashboard_layout": "list",
   "update_manifest_url": "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json",
   "auto_check_updates": true,
   "skipped_update_version": ""

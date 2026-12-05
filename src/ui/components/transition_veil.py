@@ -73,10 +73,13 @@ class SnapshotTransition(QWidget):
         self._last_tick = 0.0
         self._applied_at = 0.0
         self._extra_painters: list[Callable[[QPainter], None]] = []
+        self._overlay_syncs: list[Callable[[float | None], None]] = []
         self._skip_fn: Callable[[], bool] | None = None
         self._dwm_tweaked = False
         self._region = QRect()   # vùng đang phủ, toạ độ trong host: chỉ phần thật sự thay đổi
         self._ready_fn: Callable[[], bool] | None = None
+        self._cover_limit_ms = float(COVER_MS)
+        self._min_reveal_ms = float(MIN_REVEAL_MS)
 
         self._apply_timer = QTimer(self)
         self._apply_timer.setTimerType(Qt.PreciseTimer)
@@ -97,6 +100,17 @@ class SnapshotTransition(QWidget):
     def add_snapshot_painter(self, fn: Callable[[QPainter], None]) -> None:
         """fn(painter) vẽ thêm lên ảnh dựng bằng render() những gì nó không chụp được (vd frame video)."""
         self._extra_painters.append(fn)
+
+    def add_overlay_sync(self, fn: Callable[[float | None], None]) -> None:
+        """Đồng bộ độ đục các cửa sổ Tool nổi (vd phụ đề trên video) theo tiến trình lộ dần của lớp phủ."""
+        self._overlay_syncs.append(fn)
+
+    def _notify_overlay_sync(self, alpha: float | None) -> None:
+        for fn in self._overlay_syncs:
+            try:
+                fn(alpha)
+            except Exception:
+                pass
 
     def set_skip_condition(self, fn: Callable[[], bool]) -> None:
         """fn() đúng thì bỏ hiệu ứng, đổi thẳng (vd đang có lớp phủ mở dự án)."""
@@ -125,6 +139,9 @@ class SnapshotTransition(QWidget):
                 self._stable_since = 0.0
                 self._last_tick = time.perf_counter()
                 self._skeleton = None
+                self._notify_overlay_sync(0.0)
+                if self.isVisible():
+                    self.raise_()
 
     def run(self, apply_fn: Callable[[], object], duration_ms: int = TRANSITION_MS, easing=None, scope=None,
             ready: Callable[[], bool] | None = None):
@@ -150,13 +167,17 @@ class SnapshotTransition(QWidget):
         self._snap = snap
         self._skeleton = None
         self._mix = 0.0
-        self._total_ms = max(MIN_REVEAL_MS + COVER_MS, int(duration_ms))
+        dur = max(120, int(duration_ms))
+        self._total_ms = dur
+        self._cover_limit_ms = min(float(COVER_MS), dur * 0.35)
+        self._min_reveal_ms = min(float(MIN_REVEAL_MS), dur * 0.65)
         configure_precise_timer(self._tick, frame_interval_ms(self._host))
         self.setGeometry(QRect(self._host.mapToGlobal(region.topLeft()), region.size()))
         self._t0 = time.perf_counter()
         self._state = _PENDING
         self._pending = apply_fn
         self._ready_fn = ready
+        self._notify_overlay_sync(0.0)
         if not self.isVisible() or self.windowOpacity() < 0.5:
             # Windows giữ nội dung cũ của cửa sổ đã ẩn và áp độ đục sớm hơn nội dung mới: bật ngay sẽ lộ ảnh của
             # LẦN TRƯỚC 1 khung hình. Hiện ở độ mờ 0, vẽ ảnh mới, đợi 1 khung rồi mới bật độ đục, rồi mới đổi UI.
@@ -236,7 +257,9 @@ class SnapshotTransition(QWidget):
         if self._state == _REVEAL:
             elapsed_ms = (now - self._reveal_t0) * 1000.0
             p = min(1.0, max(0.0, elapsed_ms / max(1.0, self._reveal_dur_ms)))
-            self.setWindowOpacity(START_OPACITY * (1.0 - _ease(p)))
+            eased = _ease(p)
+            self.setWindowOpacity(START_OPACITY * (1.0 - eased))
+            self._notify_overlay_sync(eased)
             if p >= 1.0:
                 self._teardown()
             return
@@ -255,7 +278,7 @@ class SnapshotTransition(QWidget):
                 # Tiến theo nhịp đã chạy, không theo đồng hồ tường: UI khựng (dựng workspace, khởi tạo khung video)
                 # thì hình đứng lại một nhịp chứ không nhảy cóc nửa đoạn hoà tan.
                 self._cover_ms += min(gap_ms, 20.0)
-            self._mix = _ease(self._cover_ms / COVER_MS)
+            self._mix = _ease(self._cover_ms / max(1.0, self._cover_limit_ms))
             self.update()
             if self._mix >= 1.0 and (now - self._stable_since >= 0.05 or not settling) and self._is_ready(now):
                 self._start_reveal(now)
@@ -273,9 +296,11 @@ class SnapshotTransition(QWidget):
         self._state = _REVEAL
         self._snap = None
         remaining = self._total_ms - (now - self._t0) * 1000.0
-        self._reveal_dur_ms = float(max(MIN_REVEAL_MS, remaining))
+        self._reveal_dur_ms = float(max(self._min_reveal_ms, remaining))
         self._reveal_t0 = now
         self.setWindowOpacity(START_OPACITY)
+        self._notify_overlay_sync(0.01)
+        self.raise_()
         configure_precise_timer(self._tick, frame_interval_ms(self._host))
         if not self._tick.isActive():
             self._tick.start()
@@ -289,6 +314,7 @@ class SnapshotTransition(QWidget):
         self.hide()
         self._snap = None
         self._skeleton = None
+        self._notify_overlay_sync(None)
 
     # ------------------------------------------------------------------ chụp
     def _can_animate(self) -> bool:

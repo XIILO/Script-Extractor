@@ -186,6 +186,8 @@ class VideoPreviewWidget(QWidget):
         )
         self._subtitle_label.hide()
         self._sub_overlay = _SubtitleOverlay(self)
+        self._sub_overlay.hide()
+        self._transition_opacity: float | None = None
         self._watched_window = None
         if self.video_sink is not None:
             self.video_sink.videoSizeChanged.connect(self._place_sub_overlay)
@@ -322,6 +324,11 @@ class VideoPreviewWidget(QWidget):
         if ov.isVisible():
             painter.drawPixmap(host.mapFromGlobal(ov.pos()), ov.grab())
 
+    def sync_transition_opacity(self, alpha: float | None) -> None:
+        """Đồng bộ độ đục khối phụ đề nổi theo chuyển cảnh mở dự án / chuyển màn hình."""
+        self._transition_opacity = alpha
+        self._place_sub_overlay()
+
     def _place_sub_overlay(self):
         overlay = getattr(self, "_sub_overlay", None)
         if overlay is None:
@@ -330,6 +337,13 @@ class VideoPreviewWidget(QWidget):
         if not (self._current_text and on_video and self.isVisible() and not self.window().isMinimized()):
             overlay.hide()
             return
+        alpha = getattr(self, "_transition_opacity", None)
+        if alpha is not None and alpha <= 0.01:
+            overlay.hide()
+            return
+        target_op = 1.0 if alpha is None else max(0.01, min(1.0, float(alpha)))
+        if abs(overlay.windowOpacity() - target_op) > 1e-3:
+            overlay.setWindowOpacity(target_op)
         r = self._video_rect()
         overlay.set_text(self._current_text)
         overlay.place(QRect(self.mapToGlobal(r.topLeft()), r.size()))

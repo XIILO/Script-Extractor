@@ -392,3 +392,75 @@ def test_audio_engine_avoids_mid_load_audio_detach(tmp_path):
     finally:
         eng.close()
         _app.processEvents()
+
+
+def test_dashboard_list_alignment_and_no_forget_action(tmp_path):
+    """Đảm bảo thẻ List khớp mép phải toolbox phía trên và chỉ giữ nút đổi tên/thư mục/xóa (bỏ Xoá khỏi danh sách)."""
+    _app = _get_app()
+    dash = WelcomeDashboard()
+    dash.resize(1366, 800)
+    p = tmp_path / "Demo" / "Demo.sesproj"
+    p.parent.mkdir(parents=True)
+    p.write_text("{}", encoding="utf-8")
+    dash.set_view_mode("list", persist=False)
+    dash.set_recent_projects([{"path": str(p), "name": "Demo", "modified": "06/12/2026 00:00"}])
+    dash.show()
+    _app.processEvents()
+
+    row = dash._row_cards[0]
+    assert not hasattr(row, "btn_forget")
+    assert hasattr(row, "btn_rename") and hasattr(row, "btn_folder") and hasattr(row, "btn_delete")
+
+    vt = dash.btn_view_list.parentWidget()
+    vt_right = vt.mapTo(dash, vt.rect().topRight()).x()
+    row_right = row.mapTo(dash, row.rect().topRight()).x()
+    assert abs(vt_right - row_right) <= 1
+    dash.close()
+
+
+def test_settings_lazy_pages_and_full_width():
+    """Đảm bảo Cài đặt chỉ dựng trang đang mở lúc khởi tạo (tốc độ nhanh) và không bó hẹp 780px thừa khoảng trắng."""
+    from src.ui.components.system_settings_dialog import SystemSettingsDialog
+
+    _app = _get_app()
+    dlg = SystemSettingsDialog(None, ai_panel=None, start_page=0)
+    try:
+        assert dlg._page_built == [True, False, False, False, False]
+        dlg.resize(1120, 700)
+        dlg.show()
+        _app.processEvents()
+        card = dlg.pages.widget(0).findChild(type(dlg.nav.parentWidget()), "settingsCard")
+        assert card is not None and card.width() > 780
+
+        dlg.nav.setCurrentRow(4)
+        assert dlg._page_built[4] is True
+    finally:
+        dlg.close()
+
+
+def test_subtitle_overlay_syncs_with_transition_opacity():
+    """Đảm bảo phụ đề nổi ẩn trong lúc phủ/skeleton và tăng độ đục đồng bộ khi chuyển cảnh lộ dần."""
+    from PySide6.QtWidgets import QWidget
+    from src.ui.components.video_preview import VideoPreviewWidget
+
+    _app = _get_app()
+    host = QWidget()
+    host.resize(800, 500)
+    vp = VideoPreviewWidget(host)
+    vp.resize(800, 500)
+    host.show()
+    vp.set_has_video(True, "clip.mp4")
+    vp.set_subtitle_text("Phụ đề đồng bộ")
+    _app.processEvents()
+
+    vp.sync_transition_opacity(0.0)
+    assert not vp._sub_overlay.isVisible()
+
+    vp.sync_transition_opacity(0.5)
+    assert vp._sub_overlay.isVisible()
+    assert abs(vp._sub_overlay.windowOpacity() - 0.5) < 0.05
+
+    vp.sync_transition_opacity(None)
+    assert vp._sub_overlay.isVisible()
+    assert abs(vp._sub_overlay.windowOpacity() - 1.0) < 0.05
+    host.close()
