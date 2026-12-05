@@ -5070,10 +5070,10 @@ class VisualTimelineCanvas(QWidget):
                                 div_x = float(x1) + 5.0 + float(fm.horizontalAdvance(prefix)) + float(fm.horizontalAdvance(" ")) * 0.5
                                 max_vis_x = float(x1) + 5.0 + float(fm.horizontalAdvance(elided.rstrip("…")))
                                 if float(x1) + 6.0 <= div_x <= min(float(x2) - 6.0, max_vis_x + 2.0):
-                                    div_col = QColor(self._sub_text_pen.color())
-                                    div_col.setAlpha(210)
-                                    painter.setPen(QPen(div_col, 1.5))
-                                    painter.drawLine(QPointF(div_x, float(cap_y) + 4.0), QPointF(div_x, float(cap_y + cap_h) - 4.0))
+                                    div_pen = QPen(QColor("#F97316"), 2.5)
+                                    div_pen.setCapStyle(Qt.RoundCap)
+                                    painter.setPen(div_pen)
+                                    painter.drawLine(QPointF(div_x, float(cap_y) + 2.5), QPointF(div_x, float(cap_y + cap_h) - 2.5))
 
                     if is_blk_disabled:
                         painter.setOpacity(1.0)

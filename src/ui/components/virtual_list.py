@@ -121,13 +121,13 @@ class CutPreviewTextEdit(QPlainTextEdit):
             return
 
         p = QPainter(self.viewport())
-        col = QColor(self.palette().text().color())
-        col.setAlpha(200)
+        p.setRenderHint(QPainter.Antialiasing, True)
         pen = p.pen()
-        pen.setColor(col)
-        pen.setWidthF(1.5)
+        pen.setColor(QColor("#F97316"))
+        pen.setWidthF(2.5)
+        pen.setCapStyle(Qt.RoundCap)
         p.setPen(pen)
-        p.drawLine(int(round(divider_x)), int(round(top_y + 2)), int(round(divider_x)), int(round(bot_y - 2)))
+        p.drawLine(int(round(divider_x)), int(round(top_y + 1)), int(round(divider_x)), int(round(bot_y - 1)))
         p.end()
 
 
