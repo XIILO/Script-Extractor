@@ -411,10 +411,14 @@ class VirtualListManager(QScrollArea):
 
     def _on_block_edited(self, index: int, start: str, end: str, text: str):
         if 0 <= index < len(self._blocks):
-            self._blocks[index].start = start
-            self._blocks[index].end = end
-            self._blocks[index].text = text
+            # Phát tín hiệu cho ViewModel TRƯỚC khi ghi đè lên object chia sẻ, nếu không
+            # update_block_content_from_ui sẽ tưởng dữ liệu chưa đổi và bỏ qua snapshot + timeline_updated
             self.block_updated.emit(index, start, end, text)
+            blk = self._blocks[index]
+            if blk.start != start or blk.end != end or blk.text != text:
+                blk.start = start
+                blk.end = end
+                blk.text = text
             event_bus.script_modified.emit()
 
     def _on_block_clicked(self, index: int, mode: str):

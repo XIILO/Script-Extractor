@@ -40,6 +40,11 @@ class ScriptEditorPanel(QWidget):
         self._rechunk_label = ""
         self._sync_timeline_enabled = True
         self._suppress_auto_scroll = False
+        self._syncing_doc_text = False
+        self._doc_sync_timer = QTimer(self)
+        self._doc_sync_timer.setSingleShot(True)
+        self._doc_sync_timer.setInterval(250)
+        self._doc_sync_timer.timeout.connect(self._sync_blocks_from_doc_editor)
 
         self._build_ui()
         self._bind_view_model()
@@ -141,7 +146,7 @@ class ScriptEditorPanel(QWidget):
                 padding: 8px 12px;
             }
         """)
-        self.doc_editor.textChanged.connect(lambda: event_bus.script_modified.emit())
+        self.doc_editor.textChanged.connect(self._on_doc_editor_text_changed)
         self.editor_stack.addWidget(self.doc_editor)
         layout.addWidget(self.editor_stack, 1)
 
@@ -311,11 +316,28 @@ class ScriptEditorPanel(QWidget):
         else:
             event_bus.notify.emit("info", "Không có khối phụ đề hoạt động nào tại Playhead để cắt", 1200)
 
+    def _set_doc_editor_text(self, text: str):
+        self._doc_sync_timer.stop()
+        self._syncing_doc_text = True
+        try:
+            self.doc_editor.setPlainText(text)
+        finally:
+            self._syncing_doc_text = False
+
+    def _on_doc_editor_text_changed(self):
+        event_bus.script_modified.emit()
+        if not self._syncing_doc_text and self.editor_stack.currentIndex() == 1:
+            self._doc_sync_timer.start()
+
+    def _sync_blocks_from_doc_editor(self):
+        if not self._syncing_doc_text and self.editor_stack.currentIndex() == 1:
+            self.vm.sync_blocks_from_document_text(self.doc_editor.toPlainText())
+
     def _bind_view_model(self):
         self.vm.blocks_rendered.connect(lambda blocks: (self.virtual_list.load_blocks(blocks),
                                                         self.empty_state.set_visible_for(bool(blocks)),
                                                         self._update_editor_control_states()))
-        self.vm.text_content_updated.connect(lambda text: (self.doc_editor.setPlainText(text), self._update_editor_control_states()))
+        self.vm.text_content_updated.connect(lambda text: (self._set_doc_editor_text(text), self._update_editor_control_states()))
         self.vm.view_mode_switched.connect(self._on_view_mode_switched)
         self.vm.info_updated.connect(self._update_title_label)
         self.vm.timeline_updated.connect(self._sync_timeline_markers)
@@ -461,7 +483,7 @@ class ScriptEditorPanel(QWidget):
             event_bus.notify.emit("info", "Không có khối nào cần thay đổi.", 2500)
             return
         if self.editor_stack.currentIndex() == 1:
-            self.doc_editor.setPlainText(self.vm._build_document_text())
+            self._set_doc_editor_text(self.vm._build_document_text())
         event_bus.notify.emit("success", f"{self._rechunk_label}: {old_count} khối → {new_count} khối", 3000)
 
     def _get_toolbar_scope_info(self) -> tuple[str, bool]:
@@ -486,7 +508,7 @@ class ScriptEditorPanel(QWidget):
             label = scope_label or (f"{len(valid)} khối" if valid is not None else "toàn bộ kịch bản")
             count = self.vm.transform_text_case(mode, valid)
             if self.editor_stack.currentIndex() == 1:
-                self.doc_editor.setPlainText(self.vm._build_document_text())
+                self._set_doc_editor_text(self.vm._build_document_text())
             if count:
                 event_bus.notify.emit("success", f"Đã biến đổi kiểu chữ cho {count} khối ({label}).", 2000)
             else:
@@ -503,8 +525,9 @@ class ScriptEditorPanel(QWidget):
             else:
                 full_text = self.doc_editor.toPlainText()
                 transformed = ScriptEditorViewModel.transform_string_case(full_text, mode)
-                self.doc_editor.setPlainText(transformed)
+                self._set_doc_editor_text(transformed)
                 event_bus.notify.emit("success", "Đã biến đổi toàn bộ văn bản kịch bản!", 2000)
+            self._doc_sync_timer.stop()
             self.vm.switch_to_blocks_mode(self.doc_editor.toPlainText())
             return
 
@@ -516,7 +539,7 @@ class ScriptEditorPanel(QWidget):
         self.vm.update_blocks_cache(self.virtual_list.get_blocks())
         count = self.vm.transform_text_case(mode, sel_targets)
         if self.editor_stack.currentIndex() == 1:
-            self.doc_editor.setPlainText(self.vm._build_document_text())
+            self._set_doc_editor_text(self.vm._build_document_text())
         if count:
             event_bus.notify.emit("success", f"Đã biến đổi kiểu chữ cho {count} khối ({label}).", 2000)
         else:
@@ -537,7 +560,7 @@ class ScriptEditorPanel(QWidget):
             self.vm.save_snapshot()
             self.vm._apply_blocks(new_blocks)
             if self.editor_stack.currentIndex() == 1:
-                self.doc_editor.setPlainText(self.vm._build_document_text())
+                self._set_doc_editor_text(self.vm._build_document_text())
             event_bus.notify.emit("success", f"Đã xóa {cleaned_words_count} từ đệm và loại bỏ {deleted_blocks_count} câu rác{scope_suffix}!", 3000)
         else:
             event_bus.notify.emit("info", f"Không phát hiện từ đệm rác nào{scope_suffix}.", 2000)
@@ -558,7 +581,7 @@ class ScriptEditorPanel(QWidget):
         gap_txt = f"{gap_ms / 1000:.1f}s"
         if snapped > 0:
             if self.editor_stack.currentIndex() == 1:
-                self.doc_editor.setPlainText(self.vm._build_document_text())
+                self._set_doc_editor_text(self.vm._build_document_text())
             event_bus.notify.emit("success", f"Đã {mode_lbl} khít {snapped} khối phụ đề{scope_suffix} (lấp khoảng hở < {gap_txt})!", 2500)
         else:
             event_bus.notify.emit("info", f"Các khối phụ đề{scope_suffix} đã khít nhau hoặc khoảng cách quá xa (> {gap_txt}).", 2000)
@@ -695,6 +718,7 @@ class ScriptEditorPanel(QWidget):
             self.vm.update_blocks_cache(self.virtual_list.get_blocks())
             self.vm.switch_to_document_mode()
         else:
+            self._doc_sync_timer.stop()
             self.vm.switch_to_blocks_mode(self.doc_editor.toPlainText())
 
     def _action_split_block(self):

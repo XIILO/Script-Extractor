@@ -129,6 +129,13 @@ class ScriptEditorViewModel(QObject):
                 self._blocks_version += 1
                 self._rebuild_markers_cache()
                 self.timeline_updated.emit(self._cached_markers)
+                if not getattr(blk, "is_metadata", False) and not getattr(blk, "is_header_metadata", False):
+                    clean_idx = sum(
+                        1 for b in self._blocks[:index]
+                        if not b.is_metadata and not getattr(b, "is_header_metadata", False)
+                    )
+                    if clean_idx == self._current_playback_block_idx:
+                        self.current_subtitle_text_changed.emit("" if getattr(blk, "disabled", False) else text)
 
     def has_content(self) -> bool:
         return bool(self._blocks) or bool(self.history.get_original())
@@ -460,66 +467,85 @@ class ScriptEditorViewModel(QObject):
         self.text_content_updated.emit(formatted_text)
         self.view_mode_switched.emit(1, "Đang ở chế độ: Soạn thảo Văn bản (Bấm để đổi)")
 
-    def switch_to_blocks_mode(self, raw_content: str) -> None:
+    def _sync_blocks_from_doc_impl(self, raw_content: str, coalesce_snapshot: bool = False) -> bool:
+        """Đồng bộ văn bản Doc Editor vào danh sách SubtitleBlock (dùng chung cho chuyển tab & live renew)."""
         content = raw_content.strip()
         last_doc = getattr(self, "_last_document_text", "").strip()
-
-        # [BẢO VỆ TỐI THƯỢNG]: Nếu văn bản không đổi so với lúc chuyển sang Doc Mode, giữ nguyên vẹn 100% blocks và timecodes gốc
         if self._blocks and (not content or content == last_doc):
-            self.view_mode_switched.emit(0, "Đang ở chế độ: Khối phụ đề (Bấm để đổi)")
+            return False
+
+        if not content:
+            return False
+
+        clean_lines = []
+        for line in content.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if re.match(r'^(Audio\s+|Path:\s*|Createdate:\s*|Size:\s*|Length:\s*)', stripped, re.IGNORECASE):
+                continue
+            if stripped == "[Chưa có phụ đề - Chỉ có Metadata]":
+                continue
+            clean_lines.append(stripped)
+        filtered_content = "\n".join(clean_lines).strip()
+
+        def _maybe_snapshot():
+            if not coalesce_snapshot:
+                self.save_snapshot()
+                return
+            now = time.monotonic()
+            if self._last_ui_edit_idx != -2 or (now - self._last_ui_edit_ts) >= 1.5:
+                self.save_snapshot()
+            self._last_ui_edit_idx = -2
+            self._last_ui_edit_ts = now
+
+        raw_dicts = SubtitleFormatter.parse_srt(filtered_content)
+        if raw_dicts:
+            _maybe_snapshot()
+            blocks = [SubtitleBlock.from_dict(d) for d in raw_dicts if not d.get("metadata_block", False)]
+            self._apply_blocks(blocks)
+        else:
+            existing_clean = [b for b in self._blocks if not b.is_metadata and not getattr(b, "is_header_metadata", False)]
+            if existing_clean and len(clean_lines) == len(existing_clean):
+                # Người dùng chỉnh sửa chính tả/chữ mà không đổi số khối: Bảo tồn 100% timecode và word boundaries
+                _maybe_snapshot()
+                for idx, line in enumerate(clean_lines):
+                    existing_clean[idx].text = line
+                self._apply_blocks(existing_clean)
+            elif existing_clean and len(clean_lines) > 0:
+                # Người dùng thêm/bớt câu: Phân bổ trong khung thời gian thực của audio thay vì bịa mốc từ 0.0s
+                _maybe_snapshot()
+                t_start_sec = existing_clean[0].start_ms / 1000.0
+                t_end_sec = existing_clean[-1].end_ms / 1000.0
+                total_dur = max(0.5, t_end_sec - t_start_sec)
+                total_chars = sum(len(l) for l in clean_lines) or 1
+                cur_s = t_start_sec
+                reconciled_blocks = []
+                for line in clean_lines:
+                    span = max(0.2, total_dur * (len(line) / total_chars))
+                    reconciled_blocks.append(SubtitleBlock.from_seconds(cur_s, cur_s + span, line))
+                    cur_s += span
+                self._apply_blocks(reconciled_blocks)
+            else:
+                lines = [l.strip() for l in filtered_content.split("\n") if l.strip()]
+                blocks = []
+                curr_sec = 0.0
+                for line in lines:
+                    dur = max(2.0, len(line) * 0.08)
+                    blocks.append(SubtitleBlock.from_seconds(curr_sec, curr_sec + dur, line))
+                    curr_sec += dur + 0.3
+                self._apply_blocks(blocks)
+        self._last_document_text = raw_content
+        return True
+
+    def sync_blocks_from_document_text(self, raw_content: str) -> bool:
+        """Cập nhật live các caption block + timeline ngay khi gõ ở chế độ Văn bản (không đổi view)."""
+        return self._sync_blocks_from_doc_impl(raw_content, coalesce_snapshot=True)
+
+    def switch_to_blocks_mode(self, raw_content: str) -> None:
+        if not self._sync_blocks_from_doc_impl(raw_content, coalesce_snapshot=False):
             self.blocks_rendered.emit(self._blocks)
             self.timeline_updated.emit(self._cached_markers)
-            return
-
-        if content:
-            clean_lines = []
-            for line in content.splitlines():
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                if re.match(r'^(Audio\s+|Path:\s*|Createdate:\s*|Size:\s*|Length:\s*)', stripped, re.IGNORECASE):
-                    continue
-                if stripped == "[Chưa có phụ đề - Chỉ có Metadata]":
-                    continue
-                clean_lines.append(stripped)
-            filtered_content = "\n".join(clean_lines).strip()
-
-            raw_dicts = SubtitleFormatter.parse_srt(filtered_content)
-            if raw_dicts:
-                blocks = [SubtitleBlock.from_dict(d) for d in raw_dicts if not d.get("metadata_block", False)]
-                self._apply_blocks(blocks)
-            else:
-                existing_clean = [b for b in self._blocks if not b.is_metadata and not getattr(b, "is_header_metadata", False)]
-                if existing_clean and len(clean_lines) == len(existing_clean):
-                    # Người dùng chỉnh sửa chính tả/chữ mà không đổi số khối: Bảo tồn 100% timecode và word boundaries
-                    self.save_snapshot()
-                    for idx, line in enumerate(clean_lines):
-                        existing_clean[idx].text = line
-                    self._apply_blocks(existing_clean)
-                elif existing_clean and len(clean_lines) > 0:
-                    # Người dùng thêm/bớt câu: Phân bổ trong khung thời gian thực của audio thay vì bịa mốc từ 0.0s
-                    self.save_snapshot()
-                    t_start_sec = existing_clean[0].start_ms / 1000.0
-                    t_end_sec = existing_clean[-1].end_ms / 1000.0
-                    total_dur = max(0.5, t_end_sec - t_start_sec)
-                    total_chars = sum(len(l) for l in clean_lines) or 1
-                    cur_s = t_start_sec
-                    reconciled_blocks = []
-                    for line in clean_lines:
-                        span = max(0.2, total_dur * (len(line) / total_chars))
-                        reconciled_blocks.append(SubtitleBlock.from_seconds(cur_s, cur_s + span, line))
-                        cur_s += span
-                    self._apply_blocks(reconciled_blocks)
-                else:
-                    lines = [l.strip() for l in filtered_content.split("\n") if l.strip()]
-                    blocks = []
-                    curr_sec = 0.0
-                    for line in lines:
-                        dur = max(2.0, len(line) * 0.08)
-                        blocks.append(SubtitleBlock.from_seconds(curr_sec, curr_sec + dur, line))
-                        curr_sec += dur + 0.3
-                    self._apply_blocks(blocks)
-
         self.view_mode_switched.emit(0, "Đang ở chế độ: Khối phụ đề (Bấm để đổi)")
 
     # ---------------- File Storage & I/O ----------------
