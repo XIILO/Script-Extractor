@@ -49,7 +49,9 @@ def test_audio_station_bar_high_refresh_timers():
     finally:
         bar.sync_timer.stop()
         bar._reverse_shuttle_timer.stop()
+        bar.audio_engine.close()
         bar.close()
+        _app.processEvents()
 
 
 def test_timeline_and_virtual_list_high_refresh_pacing():

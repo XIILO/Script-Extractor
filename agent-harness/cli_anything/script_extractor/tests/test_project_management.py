@@ -232,12 +232,8 @@ def test_project_preview_thumbnail_and_list_block_switch(tmp_path):
     loader = ProjectThumbnailLoader()
     pix = loader.request(vid)
     if pix is None:
+        loader._pool.waitForDone(3000)
         _app.processEvents()
-        # Đợi worker hoàn tất nhẹ
-        import time
-        t0 = time.perf_counter()
-        while time.perf_counter() - t0 < 2.0 and loader.get_cached(vid) is None:
-            _app.processEvents()
         pix = loader.get_cached(vid)
     assert pix is not None and not pix.isNull()
 

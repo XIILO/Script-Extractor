@@ -707,18 +707,22 @@ QToolTip {
 }
 
 /* --- 11.1 MÀN HÌNH BẮT ĐẦU --- */
-QFrame#dashboardRail {
+QWidget#dashboardMain {
     background-color: @{background};
-    border: none;
-    border-right: 1px solid @{outline_variant};
 }
 
-QWidget#dashboardMain, QWidget#dashboardCardsHost {
+QFrame#dashboardTopBar {
     background-color: @{surface};
+    border: none;
+    border-bottom: 1px solid @{outline_variant};
+}
+
+QWidget#dashboardCanvas, QWidget#dashboardCardsHost {
+    background-color: @{background};
 }
 
 QScrollArea#dashboardScroll {
-    background-color: @{surface};
+    background-color: @{background};
     border: none;
 }
 
@@ -728,19 +732,14 @@ QLabel#dashboardBrandIcon {
 }
 
 QLabel#dashboardTitle {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
     color: @{text};
 }
 
-QFrame#dashboardTopDivider, QFrame#dashboardTopRule {
+QFrame#dashboardTopDivider {
     background-color: @{outline_variant};
     border: none;
-}
-
-QLabel#dashboardSubtitle {
-    font-size: 12px;
-    color: @{text_muted};
 }
 
 QLabel#dashboardTelemetryOk, QLabel#dashboardTelemetryWarn {
@@ -763,7 +762,7 @@ QLabel#dashboardTelemetryWarn {
 QPushButton#dashboardSecondaryBtn {
     background-color: @{surface};
     border: 1px solid @{outline_variant};
-    border-radius: 6px;
+    border-radius: 7px;
     color: @{text};
     font-size: 12px;
     font-weight: 600;
@@ -771,14 +770,14 @@ QPushButton#dashboardSecondaryBtn {
 }
 
 QPushButton#dashboardSecondaryBtn:hover {
-    background-color: @{surface_high};
+    background-color: @{surface_low};
     border-color: @{outline};
 }
 
 QPushButton#dashboardResumeBtn {
     background-color: @{primary_container};
     border: 1px solid transparent;
-    border-radius: 6px;
+    border-radius: 7px;
     color: @{on_primary_container};
     font-size: 12px;
     font-weight: 600;
@@ -798,18 +797,18 @@ QToolButton#dashboardUtilityBtn {
 }
 
 QToolButton#dashboardUtilityBtn:hover {
-    background-color: @{surface_high};
+    background-color: @{surface_low};
     color: @{text};
 }
 
 QLabel#dashboardSectionTitle {
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 600;
     color: @{text};
 }
 
 QLabel#dashboardCountBadge {
-    background-color: @{surface_low};
+    background-color: @{surface};
     color: @{text_secondary};
     border: 1px solid @{outline_variant};
     border-radius: 9px;
@@ -819,9 +818,9 @@ QLabel#dashboardCountBadge {
 }
 
 QLineEdit#dashboardSearch {
-    background-color: @{surface_low};
+    background-color: @{surface};
     border: 1px solid @{outline_variant};
-    border-radius: 6px;
+    border-radius: 7px;
     padding: 4px 10px;
     min-height: 26px;
     font-size: 12px;
@@ -834,7 +833,7 @@ QLineEdit#dashboardSearch:focus {
 }
 
 QFrame#dashboardViewToggle {
-    background-color: @{surface_low};
+    background-color: @{surface};
     border: 1px solid @{outline_variant};
     border-radius: 8px;
 }
@@ -854,25 +853,51 @@ QToolButton#dashboardViewBtn:hover {
 }
 
 QToolButton#dashboardViewBtn[active="true"] {
-    background-color: @{surface};
-    border: 1px solid @{outline_variant};
-    color: @{text};
+    background-color: @{primary_container};
+    border: none;
+    color: @{on_primary_container};
     font-weight: 600;
 }
 
 QFrame#dashboardProjectRow, QFrame#dashboardProjectBlock {
-    background-color: @{surface_low};
-    border: 1px solid transparent;
-    border-radius: 10px;
-}
-
-QFrame#dashboardProjectBlock {
+    background-color: @{surface};
+    border: 1px solid @{outline_variant};
     border-radius: 12px;
 }
 
 QFrame#dashboardProjectRow:hover, QFrame#dashboardProjectBlock:hover {
-    background-color: @{surface_high};
-    border-color: @{outline_variant};
+    background-color: @{surface};
+    border-color: @{primary};
+}
+
+QFrame#dashboardCreateTile {
+    background-color: transparent;
+    border: 1.5px dashed @{outline};
+    border-radius: 12px;
+}
+
+QFrame#dashboardCreateTile:hover {
+    background-color: @{surface};
+    border-color: @{primary};
+}
+
+QLabel#dashboardCreateTitle {
+    font-size: 13px;
+    font-weight: 600;
+    color: @{text};
+    background: transparent;
+}
+
+QLabel#dashboardCreateHint {
+    font-size: 11px;
+    color: @{text_muted};
+    background: transparent;
+}
+
+QLabel#dashboardFooterHint {
+    font-size: 11px;
+    color: @{text_muted};
+    background: transparent;
 }
 
 QFrame#dashboardNewProjectCard {

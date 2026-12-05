@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import threading
 import av
 
 from PySide6.QtCore import QObject, QRunnable, QStandardPaths, QThreadPool, Qt, Signal
@@ -119,7 +120,7 @@ class _ThumbTask(QRunnable):
         if img is None or img.isNull():
             self.signals.ready.emit(self.media_path, mtime_str, "")
             return
-        tmp = f"{self.jpg_path}.{os.getpid()}.tmp.jpg"
+        tmp = f"{self.jpg_path}.{os.getpid()}.{threading.get_ident()}.tmp.jpg"
         try:
             if img.save(tmp, "JPG", 88):
                 os.replace(tmp, self.jpg_path)
