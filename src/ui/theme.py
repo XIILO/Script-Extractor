@@ -728,9 +728,14 @@ QLabel#dashboardBrandIcon {
 }
 
 QLabel#dashboardTitle {
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 700;
     color: @{text};
+}
+
+QFrame#dashboardTopDivider, QFrame#dashboardTopRule {
+    background-color: @{outline_variant};
+    border: none;
 }
 
 QLabel#dashboardSubtitle {
@@ -739,9 +744,9 @@ QLabel#dashboardSubtitle {
 }
 
 QLabel#dashboardTelemetryOk, QLabel#dashboardTelemetryWarn {
-    border-radius: 10px;
-    padding: 3px 10px;
-    font-size: 11px;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-size: 10px;
     font-weight: 600;
 }
 
@@ -787,14 +792,9 @@ QPushButton#dashboardResumeBtn:hover {
 QToolButton#dashboardUtilityBtn {
     background-color: transparent;
     border: none;
-    border-radius: 6px;
-    padding: 0px 10px;
+    border-radius: 7px;
+    padding: 0px;
     color: @{text_secondary};
-    font-size: 13px;
-    font-weight: 500;
-    text-align: left;
-    min-height: 34px;
-    max-height: 34px;
 }
 
 QToolButton#dashboardUtilityBtn:hover {
@@ -803,7 +803,7 @@ QToolButton#dashboardUtilityBtn:hover {
 }
 
 QLabel#dashboardSectionTitle {
-    font-size: 18px;
+    font-size: 15px;
     font-weight: 600;
     color: @{text};
 }

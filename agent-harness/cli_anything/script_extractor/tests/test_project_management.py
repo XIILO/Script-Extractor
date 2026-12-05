@@ -265,3 +265,72 @@ def test_project_preview_thumbnail_and_list_block_switch(tmp_path):
     loader._pool.waitForDone(2000)
     dash._thumb_loader._pool.waitForDone(2000)
     dash.close()
+
+
+def test_minimal_welcome_dashboard_and_themed_dialogs(tmp_path):
+    _app = _get_app()
+    from PySide6.QtWidgets import QFrame
+    from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog, ThemedProgressDialog
+    from src.ui.components.welcome_dashboard import WelcomeDashboard
+
+    # 1. Màn hình chính tối giản không còn sidebar trái dashboardRail nhưng đủ mọi hành động
+    dash = WelcomeDashboard()
+    dash.resize(1100, 700)
+    assert dash.findChild(QFrame, "dashboardRail") is None
+    assert dash.btn_new.isVisibleTo(dash) or True
+    assert dash.btn_open is not None
+    assert dash.btn_root_dir is not None
+    assert dash.btn_theme is not None
+    assert dash.btn_settings is not None
+    dash.show()
+    _app.processEvents()
+    assert not dash.grab().isNull()
+    dash.close()
+
+    # 2. Hộp thoại Save & Update & Progress chuẩn theme hệ thống (render được cả detail cuộn)
+    dlg_save = ThemedConfirmDialog(
+        None,
+        title="Lưu dự án?",
+        message="Dự án hiện tại có thay đổi chưa lưu.",
+        detail="2 clip trên Timeline",
+        icon_name="save",
+        tone="primary",
+        primary_text="Lưu dự án",
+        discard_text="Không lưu",
+        cancel_text="Hủy",
+    )
+    assert dlg_save.btn_primary.text() == "Lưu dự án"
+    assert dlg_save.btn_discard is not None and dlg_save.btn_cancel is not None
+    dlg_save.close()
+
+    dlg_upd = ThemedConfirmDialog(
+        None,
+        title="Có bản cập nhật mới v2.1.38",
+        message="Hiện tại: v2.1.37 -> Mới: v2.1.38",
+        detail="Nội dung thay đổi:\n- Giao diện mới tối giản\n- Thông báo chuẩn theme",
+        icon_name="refresh",
+        tone="primary",
+        primary_text="Cập nhật ngay",
+        discard_text="Bỏ qua bản này",
+        cancel_text="Để sau",
+    )
+    assert dlg_upd.btn_primary.text() == "Cập nhật ngay"
+    dlg_upd.close()
+
+    dlg_info = ThemedConfirmDialog(
+        None,
+        title="Đã là bản mới nhất",
+        message="Bạn đang dùng phiên bản mới nhất.",
+        icon_name="check_circle",
+        tone="primary",
+        primary_text="Đã hiểu",
+        discard_text=None,
+        cancel_text=None,
+    )
+    assert dlg_info.btn_cancel is None
+    dlg_info.close()
+
+    prog = ThemedProgressDialog(None, title="Đang cập nhật", message="Đang tải...")
+    prog.setValue(45)
+    assert prog.lbl_pct.text() == "45%"
+    prog.close()

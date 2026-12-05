@@ -12,11 +12,12 @@ import os
 import threading
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
-from PySide6.QtWidgets import QMessageBox, QProgressDialog, QPushButton, QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 
 from src.core.system_settings import SystemSettings, SystemSettingsManager
 from src.core.utils import AppEnvironment
 from src.core.version import APP_VERSION, RUNTIME_ABI
+from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog, ThemedProgressDialog
 from src.services.updater_service import (
     UpdateCancelledError,
     UpdateInfo,
@@ -127,10 +128,10 @@ class UpdateController(QObject):
         """Bắt đầu kiểm tra cập nhật. Trả về False nếu đang bận (single-flight)."""
         if self._busy:
             if not silent and parent_widget is not None:
-                QMessageBox.information(
+                ThemedConfirmDialog.ask_info(
                     parent_widget,
-                    "Đang xử lý",
-                    "Quá trình kiểm tra hoặc tải cập nhật đang chạy, vui lòng chờ.",
+                    title="Đang xử lý",
+                    message="Quá trình kiểm tra hoặc tải cập nhật đang chạy, vui lòng chờ.",
                 )
             return False
 
@@ -147,10 +148,10 @@ class UpdateController(QObject):
 
         app_win = self._find_app_window(parent_widget)
         if not silent and app_win is not None and getattr(app_win.task_manager, "is_running", False):
-            QMessageBox.warning(
+            ThemedConfirmDialog.ask_warning(
                 parent_widget,
-                "Đang xử lý AI",
-                "Tiến trình trích xuất AI đang chạy. Vui lòng đợi hoàn tất hoặc hủy trước khi cập nhật.",
+                title="Đang xử lý AI",
+                message="Tiến trình trích xuất AI đang chạy. Vui lòng đợi hoàn tất hoặc hủy trước khi cập nhật.",
             )
             return False
 
@@ -189,7 +190,12 @@ class UpdateController(QObject):
         self._busy = False
         self._restore_trigger_button(trigger_button)
         if not silent and parent_widget is not None:
-            QMessageBox.warning(parent_widget, "Không thể kiểm tra cập nhật", f"Chi tiết lỗi:\n{err_msg}")
+            ThemedConfirmDialog.ask_warning(
+                parent_widget,
+                title="Không thể kiểm tra cập nhật",
+                message="Không kết nối được với máy chủ phát hành bản cập nhật.",
+                detail=err_msg,
+            )
 
     def _on_check_ok(
         self,
@@ -204,20 +210,22 @@ class UpdateController(QObject):
         if not info.is_newer:
             self._busy = False
             if not silent and parent_widget is not None:
-                QMessageBox.information(
+                ThemedConfirmDialog.ask_info(
                     parent_widget,
-                    "Đã là bản mới nhất",
-                    f"Bạn đang sử dụng phiên bản mới nhất (v{APP_VERSION}).",
+                    title="Đã là bản mới nhất",
+                    message=f"Bạn đang sử dụng phiên bản mới nhất (v{APP_VERSION}).",
+                    icon_name="check_circle",
                 )
             return
 
         if info.requires_full_reinstall:
             self._busy = False
             if not silent and parent_widget is not None:
-                QMessageBox.warning(
+                ThemedConfirmDialog.ask_warning(
                     parent_widget,
-                    "Cần bản Portable đầy đủ",
-                    f"{full_reinstall_reason(info)}\n\nVui lòng tải gói Portable đầy đủ mới.",
+                    title="Cần bản Portable đầy đủ",
+                    message="Phiên bản mới yêu cầu gói cài đặt Portable hoàn chỉnh.",
+                    detail=f"{full_reinstall_reason(info)}\nVui lòng tải gói Portable đầy đủ mới.",
                 )
             return
 
@@ -251,44 +259,34 @@ class UpdateController(QObject):
             f"(v{skipped[0]} → v{skipped[-1]}). Chỉ tải 1 gói, không cần cài lần lượt.\n\n"
             if skipped else ""
         )
-        msg = (
-            f"Phiên bản hiện tại: v{APP_VERSION}\n"
-            f"Phiên bản mới: v{info.version} ({size_mb})\n\n"
-            f"{jump}"
-            f"Nội dung thay đổi:\n{notes}\n\n"
-            "Bạn có muốn tải về và cập nhật ngay không?"
+        summary = f"Hiện tại: v{APP_VERSION}  →  Mới: v{info.version} ({size_mb})\nBạn có muốn tải về và cập nhật ngay không?"
+        detail = f"{jump}Nội dung thay đổi:\n{notes}"
+
+        choice = ThemedConfirmDialog.ask_update(
+            parent_widget,
+            title=f"Có bản cập nhật mới v{info.version}",
+            message=summary,
+            detail=detail,
+            allow_skip=silent,
         )
-
-        if not silent:
-            return QMessageBox.question(parent_widget, f"Có bản cập nhật mới v{info.version}", msg) == QMessageBox.Yes
-
-        box = QMessageBox(parent_widget)
-        box.setIcon(QMessageBox.Question)
-        box.setWindowTitle(f"Có bản cập nhật mới v{info.version}")
-        box.setText(msg)
-        btn_yes = box.addButton("Cập nhật ngay", QMessageBox.AcceptRole)
-        btn_later = box.addButton("Để sau", QMessageBox.RejectRole)
-        btn_skip = box.addButton("Bỏ qua bản này", QMessageBox.DestructiveRole)
-        box.setDefaultButton(btn_yes)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked == btn_skip:
+        if choice == ThemedConfirmDialog.DISCARD:
             mgr = SystemSettingsManager()
             mgr.settings.skipped_update_version = info.version
             mgr.save()
             return False
-        return clicked == btn_yes and clicked != btn_later
+        return choice == ThemedConfirmDialog.SAVE
 
     def _start_download(self, info: UpdateInfo, parent_widget: QWidget | None):
         base_dir = AppEnvironment.get_base_dir()
         self._cancel_event = threading.Event()
 
-        dlg = QProgressDialog("Đang tải gói cập nhật...", "Hủy", 0, 100, parent_widget)
-        dlg.setWindowTitle("Cập nhật phần mềm")
-        dlg.setWindowModality(Qt.WindowModal)
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
+        dlg = ThemedProgressDialog(
+            parent_widget,
+            title=f"Đang cập nhật v{info.version}",
+            message="Đang tải gói cập nhật về máy...",
+        )
         dlg.canceled.connect(self._cancel_event.set)
+        dlg.show()
         self._dl_progress = dlg
 
         self._dl_thread = _UpdateDownloadThread(info, base_dir, self._cancel_event, self)
@@ -325,7 +323,12 @@ class UpdateController(QObject):
     def _on_download_err(self, err_msg: str, parent_widget: QWidget | None):
         self._close_progress_dialog()
         self._busy = False
-        QMessageBox.warning(parent_widget, "Tải cập nhật thất bại", f"Chi tiết lỗi:\n{err_msg}")
+        ThemedConfirmDialog.ask_warning(
+            parent_widget,
+            title="Tải cập nhật thất bại",
+            message="Không thể tải hoặc kiểm tra gói cập nhật.",
+            detail=err_msg,
+        )
 
     def _on_download_ok(self, staged_version: str, parent_widget: QWidget | None):
         if self._dl_progress is not None:
@@ -343,22 +346,22 @@ class UpdateController(QObject):
     def _apply_and_restart(self, staged_version: str, parent_widget: QWidget | None):
         base_dir = AppEnvironment.get_base_dir()
         if not is_portable_frozen():
-            QMessageBox.information(
+            ThemedConfirmDialog.ask_info(
                 parent_widget,
-                "Đã kiểm chứng gói cập nhật",
-                f"Gói cập nhật v{staged_version} hợp lệ và đã được giải nén vào '_update_staging/app_new'.\n\n"
-                "Lưu ý: Cơ chế tự hoán đổi và khởi động lại chỉ áp dụng khi chạy bản Portable (.exe), "
-                "nên mã nguồn dev hiện tại được giữ nguyên.",
+                title="Đã kiểm chứng gói cập nhật",
+                message=f"Gói cập nhật v{staged_version} hợp lệ và đã giải nén vào '_update_staging/app_new'.",
+                detail="Cơ chế tự hoán đổi và khởi động lại chỉ áp dụng khi chạy bản Portable (.exe); mã nguồn dev được giữ nguyên.",
+                icon_name="check_circle",
             )
             return
 
         app_win = self._find_app_window(parent_widget)
         if app_win is not None:
             if getattr(app_win.task_manager, "is_running", False):
-                QMessageBox.warning(
+                ThemedConfirmDialog.ask_warning(
                     parent_widget,
-                    "Đang xử lý AI",
-                    "Tiến trình AI đang chạy nên tạm hoãn khởi động lại. Hãy thử cập nhật lại sau khi AI xong.",
+                    title="Đang xử lý AI",
+                    message="Tiến trình AI đang chạy nên tạm hoãn khởi động lại. Hãy thử cập nhật lại sau khi AI xong.",
                 )
                 return
             if not app_win._confirm_leave_project(exiting=True):
@@ -382,7 +385,12 @@ class UpdateController(QObject):
         try:
             launch_swap_and_restart(base_dir)
         except Exception as ex:
-            QMessageBox.critical(parent_widget, "Lỗi áp dụng cập nhật", f"Không thể khởi chạy trình hoán đổi:\n{ex}")
+            ThemedConfirmDialog.ask_error(
+                parent_widget,
+                title="Lỗi áp dụng cập nhật",
+                message="Không thể khởi chạy trình hoán đổi phiên bản mới.",
+                detail=str(ex),
+            )
             return
 
         os._exit(0)

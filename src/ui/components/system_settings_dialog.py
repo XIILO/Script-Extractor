@@ -598,7 +598,11 @@ class SystemSettingsDialog(QDialog):
         )
 
     def _action_reset_defaults(self):
-        if QMessageBox.question(self, "Xác nhận", "Khôi phục toàn bộ thông số và phím tắt về mặc định ban đầu?") == QMessageBox.Yes:
+        from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+        if ThemedConfirmDialog.ask_confirm(
+            self, title="Khôi phục mặc định", message="Khôi phục toàn bộ thông số và phím tắt về mặc định ban đầu?",
+            icon_name="rotate_ccw", tone="warning", primary_text="Khôi phục", cancel_text="Hủy",
+        ):
             self.manager.reset_to_defaults()
             self._load_values_to_ui()
 
@@ -612,12 +616,13 @@ class SystemSettingsDialog(QDialog):
                 seq_str = DEFAULT_SHORTCUTS.get(key_name, "")
             label = SHORTCUT_LABELS.get(key_name, key_name)
             if seq_str and seq_str in seen:
+                from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
                 prev_label = seen[seq_str]
-                QMessageBox.warning(
+                ThemedConfirmDialog.ask_warning(
                     self,
-                    "Trùng phím tắt",
-                    f"Tổ hợp phím '{seq_str}' đang bị gán trùng cho:\n• {prev_label}\n• {label}\n\n"
-                    "Vui lòng đổi một trong hai trước khi lưu.",
+                    title="Trùng phím tắt",
+                    message=f"Tổ hợp phím '{seq_str}' đang bị gán trùng. Vui lòng đổi một trong hai trước khi lưu.",
+                    detail=f"• {prev_label}\n• {label}",
                 )
                 return
             if seq_str:
@@ -647,4 +652,5 @@ class SystemSettingsDialog(QDialog):
             event_bus.notify.emit("success", "Đã lưu cài đặt.", 2500)
             self.accept()
         else:
-            QMessageBox.critical(self, "Lỗi", "Không thể lưu file cấu hình hệ thống!")
+            from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+            ThemedConfirmDialog.ask_error(self, title="Lỗi lưu cấu hình", message="Không thể lưu file cấu hình hệ thống!")

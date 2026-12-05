@@ -750,7 +750,8 @@ class AppWindow(QMainWindow):
             return
         data = project_service.load_project(path)
         if data is None:
-            QMessageBox.warning(self, "Mở dự án", "Tệp dự án hỏng hoặc không đúng định dạng.")
+            from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+            ThemedConfirmDialog.ask_warning(self, title="Mở dự án", message="Tệp dự án hỏng hoặc không đúng định dạng.")
             return
         if getattr(self, "_project_open_pending", False):
             return
@@ -2597,7 +2598,11 @@ class AppWindow(QMainWindow):
 
     def _start_processing(self, paths: list[str] | None = None):
         if self.task_manager.is_running:
-            if QMessageBox.question(self, "Xác nhận", "Hủy tiến trình đang chạy?") == QMessageBox.Yes:
+            from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+            if ThemedConfirmDialog.ask_confirm(
+                self, title="Xác nhận hủy", message="Hủy tiến trình AI đang chạy?",
+                icon_name="stop", tone="warning", primary_text="Hủy tiến trình", cancel_text="Tiếp tục chạy",
+            ):
                 self.task_manager.request_cancel()
                 self.btn_run.setEnabled(False)
             return
@@ -2613,16 +2618,32 @@ class AppWindow(QMainWindow):
             return
         overrides = self.queue_manager.get_overrides()
         existing = sum(1 for p in paths if AssetService.has_valid_subtitles(p, overrides)[0])
-        if existing and QMessageBox.question(
-                self, "Tạo lại phụ đề",
-                f"{existing}/{len(paths)} clip đã có phụ đề. Tạo lại sẽ ghi đè tệp phụ đề cũ. Tiếp tục?") != QMessageBox.Yes:
-            return
+        if existing:
+            from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+            if not ThemedConfirmDialog.ask_confirm(
+                self,
+                title="Tạo lại phụ đề",
+                message=f"{existing}/{len(paths)} clip đã có phụ đề. Tạo lại sẽ ghi đè tệp phụ đề cũ.",
+                icon_name="alert_triangle",
+                tone="warning",
+                primary_text="Ghi đè",
+                cancel_text="Hủy",
+            ):
+                return
         # Kết thúc sẽ nạp kịch bản mới vào trình biên tập, thay cho kịch bản đang mở. Kịch bản của chính timeline
         # thì chỉ thay câu của các clip này (_load_timeline_captions), phần đã sửa của clip khác vẫn giữ: không cần hỏi
-        if self.script_editor_panel.vm.blocks and self.script_editor_panel.vm.is_dirty and not self._editor_follows_timeline() and QMessageBox.question(
-                self, "Tạo lại phụ đề",
-                "Kịch bản đang mở có chỉnh sửa chưa lưu và sẽ bị thay bằng phụ đề mới. Tiếp tục?") != QMessageBox.Yes:
-            return
+        if self.script_editor_panel.vm.blocks and self.script_editor_panel.vm.is_dirty and not self._editor_follows_timeline():
+            from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+            if not ThemedConfirmDialog.ask_confirm(
+                self,
+                title="Tạo lại phụ đề",
+                message="Kịch bản đang mở có chỉnh sửa chưa lưu và sẽ bị thay bằng phụ đề mới.",
+                icon_name="save",
+                tone="warning",
+                primary_text="Tiếp tục",
+                cancel_text="Hủy",
+            ):
+                return
         self._start_processing(paths)
 
     def _generate_marked_regions(self, paths: list[str], only_lang: str | None = None):

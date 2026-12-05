@@ -808,7 +808,11 @@ class ScriptEditorPanel(QWidget):
                 event_bus.notify.emit("info", "Không còn thao tác kịch bản để làm lại.", 1500)
 
     def _restore_original(self):
-        if QMessageBox.question(self, "Khôi phục", "Khôi phục về bản gốc ban đầu?") == QMessageBox.Yes:
+        from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+        if ThemedConfirmDialog.ask_confirm(
+            self, title="Khôi phục kịch bản", message="Khôi phục nội dung về bản gốc ban đầu?",
+            icon_name="rotate_ccw", tone="warning", primary_text="Khôi phục", cancel_text="Hủy",
+        ):
             if self.vm.restore_original():
                 event_bus.notify.emit("info", "Đã khôi phục về bản gốc ban đầu.", 2000)
 
@@ -931,7 +935,11 @@ class ScriptEditorPanel(QWidget):
                 event_bus.notify.emit("error", f"Lỗi xuất tệp: {info}", 3500)
 
     def _eject_script(self):
-        if self.vm.has_content() and QMessageBox.question(self, "Đóng", "Đóng kịch bản hiện tại?") == QMessageBox.Yes:
+        from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+        if self.vm.has_content() and ThemedConfirmDialog.ask_confirm(
+            self, title="Đóng kịch bản", message="Đóng kịch bản hiện tại?",
+            icon_name="file_text", tone="warning", primary_text="Đóng", cancel_text="Hủy",
+        ):
             self.vm.eject_script()
             self.active_audio_files.clear()
             if self.media_studio:
