@@ -27,8 +27,18 @@ def test_refresh_rate_floor_and_timer_intervals():
     assert emit_period_sec(None) <= (1.0 / 120.0)
 
 
+_QT_APP = None
+
+
+def _get_app():
+    global _QT_APP
+    if _QT_APP is None:
+        _QT_APP = QApplication.instance() or QApplication([])
+    return _QT_APP
+
+
 def test_audio_station_bar_high_refresh_timers():
-    _app = QApplication.instance() or QApplication([])
+    _app = _get_app()
     bar = AudioStationBar()
     try:
         assert bar.sync_timer.timerType() == Qt.PreciseTimer
@@ -43,7 +53,7 @@ def test_audio_station_bar_high_refresh_timers():
 
 
 def test_timeline_and_virtual_list_high_refresh_pacing():
-    _app = QApplication.instance() or QApplication([])
+    _app = _get_app()
     canvas = VisualTimelineCanvas()
     canvas.resize(1200, 260)
     canvas.set_duration(60000)

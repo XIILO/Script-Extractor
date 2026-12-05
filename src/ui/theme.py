@@ -833,13 +833,44 @@ QLineEdit#dashboardSearch:focus {
     border: 1.5px solid @{primary};
 }
 
-QFrame#dashboardProjectRow {
+QFrame#dashboardViewToggle {
+    background-color: @{surface_low};
+    border: 1px solid @{outline_variant};
+    border-radius: 8px;
+}
+
+QToolButton#dashboardViewBtn {
+    background-color: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0px 8px;
+    color: @{text_secondary};
+    font-size: 11px;
+    font-weight: 500;
+}
+
+QToolButton#dashboardViewBtn:hover {
+    color: @{text};
+}
+
+QToolButton#dashboardViewBtn[active="true"] {
+    background-color: @{surface};
+    border: 1px solid @{outline_variant};
+    color: @{text};
+    font-weight: 600;
+}
+
+QFrame#dashboardProjectRow, QFrame#dashboardProjectBlock {
     background-color: @{surface_low};
     border: 1px solid transparent;
     border-radius: 10px;
 }
 
-QFrame#dashboardProjectRow:hover {
+QFrame#dashboardProjectBlock {
+    border-radius: 12px;
+}
+
+QFrame#dashboardProjectRow:hover, QFrame#dashboardProjectBlock:hover {
     background-color: @{surface_high};
     border-color: @{outline_variant};
 }

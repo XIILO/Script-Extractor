@@ -1,108 +1,228 @@
 # -*- coding: utf-8 -*-
 import os
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QSizePolicy,
-    QScrollArea, QLineEdit, QMenu, QToolButton
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QFrame,
+    QSizePolicy, QScrollArea, QLineEdit, QMenu, QToolButton
 )
-from PySide6.QtCore import Qt, Signal, QSize, QEvent
+from PySide6.QtCore import Qt, Signal, QSize, QEvent, QRectF
+from PySide6.QtGui import QPainter, QPainterPath, QColor, QPixmap, QFontMetrics
 from src.ui import design_tokens as T
 from src.ui.icons import get_icon
 from src.ui.theme_manager import theme
 from src.core.utils import open_directory
 from src.engines.base_engine import BaseCTranslate2Engine
 from src.services.project_service import projects_root
+from src.services.project_thumbnail import ProjectThumbnailLoader
 
 
-class _ProjectRowCard(QFrame):
-    """Thẻ 1 dự án gần đây: bấm để mở, chuột phải hoặc nút hành động để đổi tên / mở thư mục / xóa."""
+def _format_duration_badge(duration_ms: int) -> str:
+    ms = max(0, int(duration_ms or 0))
+    if ms <= 0:
+        return ""
+    total_sec = ms // 1000
+    h = total_sec // 3600
+    m = (total_sec % 3600) // 60
+    s = total_sec % 60
+    return f"{h:d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
+
+
+def _build_content_summary(item: dict) -> str:
+    clip_name = str(item.get("clip_name") or "").strip()
+    clip_count = int(item.get("clip_count") or 0)
+    dur_str = _format_duration_badge(item.get("duration_ms") or 0)
+    has_video = bool(item.get("has_video"))
+    preview_media = str(item.get("preview_media") or "")
+    media_exists = bool(item.get("media_exists", True)) if preview_media else True
+
+    parts = []
+    if clip_name:
+        if preview_media and not media_exists:
+            parts.append(f"{clip_name} (Offline)")
+        else:
+            parts.append(clip_name)
+    elif clip_count > 0:
+        parts.append("Video" if has_video else "Audio")
+    else:
+        parts.append("Dự án trống")
+
+    if clip_count > 1:
+        parts.append(f"{clip_count} clips")
+    if dur_str:
+        parts.append(dur_str)
+    return " · ".join(parts)
+
+
+class _ProjectThumbView(QWidget):
+    """Bề mặt thumbnail 16:9 bo góc cho cả List (nhỏ) và Block (lớn, có badge nội dung/thời lượng)."""
+
+    def __init__(self, item: dict, *, is_active: bool = False, compact: bool = False, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._compact = bool(compact)
+        self._is_active = bool(is_active)
+        self._has_video = bool(item.get("has_video"))
+        self._preview_media = str(item.get("preview_media") or "")
+        self._media_exists = bool(item.get("media_exists", False)) if self._preview_media else False
+        self._clip_count = int(item.get("clip_count") or 0)
+        self._clip_name = str(item.get("clip_name") or "").strip()
+        self._duration_str = _format_duration_badge(item.get("duration_ms") or 0)
+        self._pixmap: QPixmap | None = None
+        if self._compact:
+            self.setFixedSize(78, 44)
+        else:
+            self.setFixedHeight(124)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_pixmap(self, pixmap: QPixmap | None):
+        self._pixmap = pixmap if (pixmap is not None and not pixmap.isNull()) else None
+        self.update()
+
+    def _placeholder_spec(self) -> tuple[str, str]:
+        if self._preview_media and not self._media_exists:
+            return "alert_triangle", "Media Offline"
+        if self._has_video:
+            return "video", "Video"
+        if self._clip_count > 0 or self._preview_media:
+            return "music", "Âm thanh"
+        return "layout", "Dự án trống"
+
+    def paintEvent(self, event):
+        w, h = self.width(), self.height()
+        if w <= 2 or h <= 2:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        r = QRectF(0, 0, w, h)
+        clip_path = QPainterPath()
+        if self._compact:
+            clip_path.addRoundedRect(r, 6.0, 6.0)
+        else:
+            rad = 9.0
+            clip_path.moveTo(0, rad)
+            clip_path.quadTo(0, 0, rad, 0)
+            clip_path.lineTo(w - rad, 0)
+            clip_path.quadTo(w, 0, w, rad)
+            clip_path.lineTo(w, h)
+            clip_path.lineTo(0, h)
+            clip_path.closeSubpath()
+        p.setClipPath(clip_path)
+
+        icon_name, fallback_label = self._placeholder_spec()
+        if self._pixmap is not None and not self._pixmap.isNull():
+            p.fillRect(r, QColor("#0F1014"))
+            scaled = self._pixmap.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            sx = max(0, (scaled.width() - w) // 2)
+            sy = max(0, (scaled.height() - h) // 2)
+            p.drawPixmap(0, 0, scaled, sx, sy, w, h)
+        else:
+            dark = theme.mode == "dark"
+            bg = QColor("#1C1D22") if dark else (QColor("#23252C") if (self._has_video or self._clip_count > 0) else theme.qcolor("primary_container"))
+            p.fillRect(r, bg)
+            icon_color = "#B4B6C2" if (dark or self._has_video or self._clip_count > 0) else theme.hex("primary")
+            ico_sz = 18 if self._compact else 26
+            ico_pm = get_icon(icon_name, icon_color, ico_sz).pixmap(ico_sz, ico_sz)
+            iy = (h - ico_sz) // 2 if self._compact else max(16, (h - ico_sz) // 2 - 8)
+            p.drawPixmap((w - ico_sz) // 2, iy, ico_pm)
+            if not self._compact:
+                f_sub = p.font()
+                f_sub.setPixelSize(11)
+                f_sub.setWeight(f_sub.Weight.Medium)
+                p.setFont(f_sub)
+                p.setPen(QColor(icon_color))
+                p.drawText(QRectF(10, iy + ico_sz + 4, w - 20, 18), Qt.AlignHCenter | Qt.AlignTop, fallback_label)
+
+        # Lớp badge nội dung ở dạng Block
+        if not self._compact:
+            f_badge = p.font()
+            f_badge.setPixelSize(10)
+            f_badge.setBold(True)
+            p.setFont(f_badge)
+            fm = QFontMetrics(f_badge)
+
+            if self._is_active:
+                txt = "Đang mở"
+                bw = fm.horizontalAdvance(txt) + 14
+                pill = QRectF(8, 8, bw, 19)
+                p.setPen(Qt.NoPen)
+                p.setBrush(theme.qcolor("primary"))
+                p.drawRoundedRect(pill, 9.5, 9.5)
+                p.setPen(theme.qcolor("on_primary"))
+                p.drawText(pill, Qt.AlignCenter, txt)
+
+            dur_w = 0.0
+            if self._duration_str:
+                dur_w = float(fm.horizontalAdvance(self._duration_str) + 12)
+                dpill = QRectF(w - dur_w - 8, h - 25, dur_w, 18)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(12, 13, 17, 200))
+                p.drawRoundedRect(dpill, 5.0, 5.0)
+                p.setPen(QColor("#F8FAFC"))
+                p.drawText(dpill, Qt.AlignCenter, self._duration_str)
+
+            left_txt = self._clip_name or (f"{self._clip_count} clips" if self._clip_count > 1 else "")
+            if left_txt:
+                max_lw = w - 24.0 - (dur_w + 6.0 if dur_w > 0 else 0.0)
+                if max_lw >= 44.0:
+                    elided = fm.elidedText(left_txt, Qt.ElideRight, int(max_lw - 12))
+                    lw = min(max_lw, float(fm.horizontalAdvance(elided) + 12))
+                    lpill = QRectF(8, h - 25, lw, 18)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(12, 13, 17, 190))
+                    p.drawRoundedRect(lpill, 5.0, 5.0)
+                    p.setPen(QColor("#E2E8F0"))
+                    p.drawText(lpill, Qt.AlignCenter, elided)
+
+        p.end()
+
+
+class _ProjectCardBase(QFrame):
+    """Lớp cơ sở dùng chung tín hiệu, nút hành động và menu chuột phải cho cả thẻ List và Block."""
     open_requested = Signal(str)
     rename_requested = Signal(str)
     open_folder_requested = Signal(str)
     delete_requested = Signal(str)
     forget_requested = Signal(str)
 
-    def __init__(self, item: dict, is_active: bool = False, parent=None):
+    def __init__(self, item: dict, parent=None):
         super().__init__(parent)
         self.path = item["path"]
-        self.setObjectName("dashboardProjectRow")
+        self.preview_media = str(item.get("preview_media") or "")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(64)
 
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 10, 12, 10)
-        lay.setSpacing(12)
+    def _create_action_buttons(self, btn_size: int = 28) -> list[QToolButton]:
+        specs = [
+            ("btn_rename", "dashboardRowAction", "Đổi tên dự án", lambda: self.rename_requested.emit(self.path)),
+            ("btn_folder", "dashboardRowAction", "Mở thư mục chứa", lambda: self.open_folder_requested.emit(self.path)),
+            ("btn_delete", "dashboardRowDangerAction", "Xóa dự án khỏi ổ đĩa", lambda: self.delete_requested.emit(self.path)),
+            ("btn_forget", "dashboardRowAction", "Xoá khỏi danh sách gần đây", lambda: self.forget_requested.emit(self.path)),
+        ]
+        buttons: list[QToolButton] = []
+        for attr, obj_name, tip, slot in specs:
+            btn = QToolButton(self)
+            btn.setObjectName(obj_name)
+            btn.setFixedSize(btn_size, btn_size)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(tip)
+            btn.clicked.connect(slot)
+            setattr(self, attr, btn)
+            buttons.append(btn)
+        return buttons
 
-        self.icon_tile = QLabel(self)
-        self.icon_tile.setObjectName("dashboardIconTile")
-        self.icon_tile.setFixedSize(38, 38)
-        self.icon_tile.setAlignment(Qt.AlignCenter)
-        lay.addWidget(self.icon_tile)
-
-        info_lay = QVBoxLayout()
-        info_lay.setContentsMargins(0, 0, 0, 0)
-        info_lay.setSpacing(3)
-
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(8)
-        lbl_name = QLabel(item["name"], self)
-        lbl_name.setObjectName("dashboardRowTitle")
-        title_row.addWidget(lbl_name)
-        if is_active:
-            lbl_badge = QLabel("Đang mở", self)
-            lbl_badge.setObjectName("dashboardActiveBadge")
-            title_row.addWidget(lbl_badge)
-        title_row.addStretch(1)
-        info_lay.addLayout(title_row)
-
-        parent_dir = os.path.dirname(self.path)
-        lbl_meta = QLabel(f"{parent_dir}  ·  {item['modified']}", self)
-        lbl_meta.setObjectName("dashboardRowMeta")
-        lbl_meta.setToolTip(self.path)
-        info_lay.addWidget(lbl_meta)
-        lay.addLayout(info_lay, 1)
-
-        self.btn_rename = QToolButton(self)
-        self.btn_rename.setObjectName("dashboardRowAction")
-        self.btn_rename.setFixedSize(28, 28)
-        self.btn_rename.setCursor(Qt.PointingHandCursor)
-        self.btn_rename.setToolTip("Đổi tên dự án")
-        self.btn_rename.clicked.connect(lambda: self.rename_requested.emit(self.path))
-        lay.addWidget(self.btn_rename)
-
-        self.btn_folder = QToolButton(self)
-        self.btn_folder.setObjectName("dashboardRowAction")
-        self.btn_folder.setFixedSize(28, 28)
-        self.btn_folder.setCursor(Qt.PointingHandCursor)
-        self.btn_folder.setToolTip("Mở thư mục chứa")
-        self.btn_folder.clicked.connect(lambda: self.open_folder_requested.emit(self.path))
-        lay.addWidget(self.btn_folder)
-
-        self.btn_delete = QToolButton(self)
-        self.btn_delete.setObjectName("dashboardRowDangerAction")
-        self.btn_delete.setFixedSize(28, 28)
-        self.btn_delete.setCursor(Qt.PointingHandCursor)
-        self.btn_delete.setToolTip("Xóa dự án khỏi ổ đĩa")
-        self.btn_delete.clicked.connect(lambda: self.delete_requested.emit(self.path))
-        lay.addWidget(self.btn_delete)
-
-        self.btn_forget = QToolButton(self)
-        self.btn_forget.setObjectName("dashboardRowAction")
-        self.btn_forget.setFixedSize(28, 28)
-        self.btn_forget.setCursor(Qt.PointingHandCursor)
-        self.btn_forget.setToolTip("Xoá khỏi danh sách gần đây")
-        self.btn_forget.clicked.connect(lambda: self.forget_requested.emit(self.path))
-        lay.addWidget(self.btn_forget)
-
-        self.refresh_icons()
+    def set_thumbnail(self, pixmap: QPixmap | None):
+        if hasattr(self, "thumb_view"):
+            self.thumb_view.set_pixmap(pixmap)
 
     def refresh_icons(self):
-        self.icon_tile.setPixmap(get_icon("layout", "primary", 18).pixmap(18, 18))
-        self.btn_rename.setIcon(get_icon("edit", "text_secondary", 14))
-        self.btn_folder.setIcon(get_icon("folder_open", "text_secondary", 14))
-        self.btn_delete.setIcon(get_icon("trash", "danger", 14))
-        self.btn_forget.setIcon(get_icon("close", "text_muted", 14))
+        ico_sz = 13 if self.btn_rename.width() <= 24 else 14
+        self.btn_rename.setIcon(get_icon("edit", "text_secondary", ico_sz))
+        self.btn_folder.setIcon(get_icon("folder_open", "text_secondary", ico_sz))
+        self.btn_delete.setIcon(get_icon("trash", "danger", ico_sz))
+        self.btn_forget.setIcon(get_icon("close", "text_muted", ico_sz))
+        if hasattr(self, "thumb_view"):
+            self.thumb_view.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
@@ -123,6 +243,96 @@ class _ProjectRowCard(QFrame):
         menu.addAction(get_icon("close", "text_secondary"), "Xoá khỏi danh sách", lambda: self.forget_requested.emit(self.path))
         menu.addAction(get_icon("trash", "danger"), "Xóa dự án…", lambda: self.delete_requested.emit(self.path))
         menu.exec(event.globalPos())
+
+
+class _ProjectRowCard(_ProjectCardBase):
+    """Thẻ dự án dạng danh sách ngang kèm thumbnail mini 16:9 và tóm tắt nội dung."""
+
+    def __init__(self, item: dict, is_active: bool = False, parent=None):
+        super().__init__(item, parent)
+        self.setObjectName("dashboardProjectRow")
+        self.setFixedHeight(68)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(12)
+
+        self.thumb_view = _ProjectThumbView(item, is_active=is_active, compact=True, parent=self)
+        lay.addWidget(self.thumb_view)
+
+        info_lay = QVBoxLayout()
+        info_lay.setContentsMargins(0, 0, 0, 0)
+        info_lay.setSpacing(3)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        lbl_name = QLabel(item["name"], self)
+        lbl_name.setObjectName("dashboardRowTitle")
+        title_row.addWidget(lbl_name)
+        if is_active:
+            lbl_badge = QLabel("Đang mở", self)
+            lbl_badge.setObjectName("dashboardActiveBadge")
+            title_row.addWidget(lbl_badge)
+        title_row.addStretch(1)
+        info_lay.addLayout(title_row)
+
+        summary = _build_content_summary(item)
+        lbl_meta = QLabel(f"{summary}  ·  {item['modified']}", self)
+        lbl_meta.setObjectName("dashboardRowMeta")
+        lbl_meta.setToolTip(self.path)
+        info_lay.addWidget(lbl_meta)
+        lay.addLayout(info_lay, 1)
+
+        for btn in self._create_action_buttons(28):
+            lay.addWidget(btn)
+
+        self.refresh_icons()
+
+
+class _ProjectBlockCard(_ProjectCardBase):
+    """Thẻ dự án dạng khối (Block) hiển thị thumbnail 16:9 lớn, thông tin nội dung và thao tác nhanh."""
+    MIN_WIDTH = 248
+
+    def __init__(self, item: dict, is_active: bool = False, parent=None):
+        super().__init__(item, parent)
+        self.setObjectName("dashboardProjectBlock")
+        self.setMinimumWidth(self.MIN_WIDTH)
+        self.setFixedHeight(216)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.thumb_view = _ProjectThumbView(item, is_active=is_active, compact=False, parent=self)
+        lay.addWidget(self.thumb_view)
+
+        body = QVBoxLayout()
+        body.setContentsMargins(12, 10, 10, 10)
+        body.setSpacing(6)
+
+        lbl_name = QLabel(item["name"], self)
+        lbl_name.setObjectName("dashboardRowTitle")
+        lbl_name.setToolTip(item["name"])
+        lbl_name.setMaximumHeight(22)
+        body.addWidget(lbl_name)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(4)
+
+        lbl_meta = QLabel(item["modified"], self)
+        lbl_meta.setObjectName("dashboardRowMeta")
+        lbl_meta.setToolTip(f"{_build_content_summary(item)}\n{self.path}")
+        footer.addWidget(lbl_meta, 1)
+
+        for btn in self._create_action_buttons(24):
+            footer.addWidget(btn)
+        body.addLayout(footer)
+
+        lay.addLayout(body, 1)
+        self.refresh_icons()
 
 
 class _NewProjectInlineCard(QFrame):
@@ -300,11 +510,24 @@ class WelcomeDashboard(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._recent_items: list[dict] = []
-        self._row_cards: list[_ProjectRowCard] = []
+        self._row_cards: list[_ProjectCardBase] = []
         self._active_project_path: str | None = None
         self._has_active_content = False
+        self._view_mode = self._load_saved_view_mode()
+        self._grid_cols = 0
+        self._thumb_loader = ProjectThumbnailLoader(self)
+        self._thumb_loader.thumbnail_ready.connect(self._on_thumbnail_ready)
         self._build_ui()
         theme.theme_changed.connect(self._on_theme_changed)
+
+    @staticmethod
+    def _load_saved_view_mode() -> str:
+        try:
+            from src.core.system_settings import SystemSettingsManager
+            mode = getattr(SystemSettingsManager().settings, "dashboard_layout", "block")
+            return mode if mode in ("list", "block") else "block"
+        except Exception:
+            return "block"
 
     def _build_ui(self):
         root = QHBoxLayout(self)
@@ -436,9 +659,36 @@ class WelcomeDashboard(QWidget):
         self.txt_search.setObjectName("dashboardSearch")
         self.txt_search.setPlaceholderText("Tìm dự án...")
         self.txt_search.setClearButtonEnabled(True)
-        self.txt_search.setFixedWidth(240)
+        self.txt_search.setFixedWidth(220)
         self.txt_search.textChanged.connect(lambda _t: self._rebuild_cards())
         header_row.addWidget(self.txt_search)
+
+        view_toggle = QFrame(main)
+        view_toggle.setObjectName("dashboardViewToggle")
+        view_toggle.setFixedHeight(32)
+        vt_lay = QHBoxLayout(view_toggle)
+        vt_lay.setContentsMargins(3, 3, 3, 3)
+        vt_lay.setSpacing(2)
+
+        self.btn_view_list = QToolButton(view_toggle)
+        self.btn_view_list.setObjectName("dashboardViewBtn")
+        self.btn_view_list.setFixedSize(28, 24)
+        self.btn_view_list.setIconSize(QSize(14, 14))
+        self.btn_view_list.setCursor(Qt.PointingHandCursor)
+        self.btn_view_list.setToolTip("Bố cục danh sách (List)")
+        self.btn_view_list.clicked.connect(lambda: self.set_view_mode("list"))
+        vt_lay.addWidget(self.btn_view_list)
+
+        self.btn_view_block = QToolButton(view_toggle)
+        self.btn_view_block.setObjectName("dashboardViewBtn")
+        self.btn_view_block.setFixedSize(28, 24)
+        self.btn_view_block.setIconSize(QSize(14, 14))
+        self.btn_view_block.setCursor(Qt.PointingHandCursor)
+        self.btn_view_block.setToolTip("Bố cục khối kèm ảnh xem trước (Block)")
+        self.btn_view_block.clicked.connect(lambda: self.set_view_mode("block"))
+        vt_lay.addWidget(self.btn_view_block)
+
+        header_row.addWidget(view_toggle)
         m_lay.addLayout(header_row)
 
         self.inline_card = _NewProjectInlineCard(main)  # Đặt tên dự án mới ngay tại đây (không popup)
@@ -449,12 +699,13 @@ class WelcomeDashboard(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.viewport().installEventFilter(self)
         self.cards_host = QWidget(self.scroll)
         self.cards_host.setObjectName("dashboardCardsHost")
-        self.cards_layout = QVBoxLayout(self.cards_host)
+        self.cards_layout = QGridLayout(self.cards_host)
         self.cards_layout.setContentsMargins(0, 0, 4, 0)
-        self.cards_layout.setSpacing(8)
-        self.cards_layout.addStretch(1)
+        self.cards_layout.setHorizontalSpacing(12)
+        self.cards_layout.setVerticalSpacing(12)
         self.scroll.setWidget(self.cards_host)
         m_lay.addWidget(self.scroll, 1)
 
@@ -493,7 +744,49 @@ class WelcomeDashboard(QWidget):
         m_lay.addWidget(self.empty_box, 1)
 
         root.addWidget(main, 1)
+        self._sync_view_toggle_state()
         self._refresh_icons()
+
+    def view_mode(self) -> str:
+        return self._view_mode
+
+    def set_view_mode(self, mode: str, persist: bool = True):
+        nxt = mode if mode in ("list", "block") else "block"
+        changed = nxt != self._view_mode
+        self._view_mode = nxt
+        self._sync_view_toggle_state()
+        self._refresh_icons()
+        if persist and changed:
+            try:
+                from src.core.system_settings import SystemSettingsManager
+                mgr = SystemSettingsManager()
+                mgr.settings.dashboard_layout = nxt
+                mgr.save()
+            except Exception:
+                pass
+        if changed:
+            self._rebuild_cards()
+
+    def _sync_view_toggle_state(self):
+        for btn, mode in ((self.btn_view_list, "list"), (self.btn_view_block, "block")):
+            active = (self._view_mode == mode)
+            if btn.property("active") != active:
+                btn.setProperty("active", active)
+                btn.style().unpolish(btn)
+                btn.style().polish(btn)
+
+    def eventFilter(self, watched, event):
+        if watched is getattr(getattr(self, "scroll", None), "viewport", lambda: None)() and event.type() == QEvent.Resize:
+            if self._view_mode == "block" and self._row_cards:
+                if self._block_columns() != self._grid_cols:
+                    self._relayout_grid()
+        return super().eventFilter(watched, event)
+
+    def _block_columns(self) -> int:
+        vp_w = self.scroll.viewport().width()
+        avail = (vp_w - 4) if vp_w > 120 else 820
+        spacing = 12
+        return max(1, (avail + spacing) // (_ProjectBlockCard.MIN_WIDTH + spacing))
 
     def set_active_project(self, path: str | None, has_content: bool = False):
         self._active_project_path = path
@@ -502,9 +795,40 @@ class WelcomeDashboard(QWidget):
         self._rebuild_cards()
 
     def set_recent_projects(self, items: list[dict]):
-        """items: [{'path', 'name', 'modified'}] mới nhất trước (project_service.recent_projects)."""
+        """items: [{'path', 'name', 'modified', ...}] mới nhất trước (project_service.recent_projects)."""
         self._recent_items = list(items)
         self._rebuild_cards()
+
+    def _on_thumbnail_ready(self, media_path: str, pixmap: QPixmap):
+        target = os.path.normcase(os.path.abspath(media_path))
+        for card in self._row_cards:
+            if card.preview_media and os.path.normcase(os.path.abspath(card.preview_media)) == target:
+                card.set_thumbnail(pixmap)
+
+    def _relayout_grid(self):
+        # Xóa vị trí cũ trong grid mà không hủy card
+        while self.cards_layout.count():
+            self.cards_layout.takeAt(0)
+        for c in range(max(1, self._grid_cols) + 2):
+            self.cards_layout.setColumnStretch(c, 0)
+        for r in range(len(self._row_cards) + 2):
+            self.cards_layout.setRowStretch(r, 0)
+
+        is_block = (self._view_mode == "block")
+        cols = self._block_columns() if is_block else 1
+        self._grid_cols = cols
+        self.cards_layout.setHorizontalSpacing(12 if is_block else 0)
+        self.cards_layout.setVerticalSpacing(12 if is_block else 8)
+
+        for idx, card in enumerate(self._row_cards):
+            row = idx // cols
+            col = idx % cols
+            self.cards_layout.addWidget(card, row, col)
+
+        for c in range(cols):
+            self.cards_layout.setColumnStretch(c, 1)
+        last_row = (len(self._row_cards) + cols - 1) // cols if self._row_cards else 0
+        self.cards_layout.setRowStretch(last_row, 1)
 
     def _rebuild_cards(self):
         for card in self._row_cards:
@@ -515,21 +839,30 @@ class WelcomeDashboard(QWidget):
         query = self.txt_search.text().strip().lower()
         filtered = [
             it for it in self._recent_items
-            if not query or query in it["name"].lower() or query in it["path"].lower()
+            if not query
+            or query in it["name"].lower()
+            or query in it["path"].lower()
+            or query in str(it.get("clip_name") or "").lower()
         ]
         self.lbl_count.setText(str(len(filtered)))
 
         active_key = os.path.normcase(os.path.abspath(self._active_project_path)) if self._active_project_path else None
+        card_cls = _ProjectBlockCard if self._view_mode == "block" else _ProjectRowCard
         for it in filtered:
             is_active = bool(active_key and os.path.normcase(os.path.abspath(it["path"])) == active_key)
-            card = _ProjectRowCard(it, is_active=is_active, parent=self.cards_host)
+            card = card_cls(it, is_active=is_active, parent=self.cards_host)
             card.open_requested.connect(self.open_recent_requested.emit)
             card.rename_requested.connect(self.rename_project_requested.emit)
             card.open_folder_requested.connect(lambda p: open_directory(p))
             card.delete_requested.connect(self.delete_project_requested.emit)
             card.forget_requested.connect(self.forget_recent_requested.emit)
-            self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
+            if it.get("has_video") and it.get("preview_media") and it.get("media_exists"):
+                pix = self._thumb_loader.request(it["preview_media"])
+                if pix is not None:
+                    card.set_thumbnail(pix)
             self._row_cards.append(card)
+
+        self._relayout_grid()
 
         has_cards = bool(filtered)
         self.scroll.setVisible(has_cards)
@@ -555,9 +888,12 @@ class WelcomeDashboard(QWidget):
         self.btn_theme.setText("  Giao diện sáng" if dark else "  Giao diện tối")
         self.btn_theme.setIcon(get_icon(self.btn_theme.icon_name, "text_secondary", 16))
         self.btn_settings.setIcon(get_icon("settings", "text_secondary", 16))
+        self.btn_view_list.setIcon(get_icon("list", "primary" if self._view_mode == "list" else "text_muted", 14))
+        self.btn_view_block.setIcon(get_icon("grid", "primary" if self._view_mode == "block" else "text_muted", 14))
         self.empty_icon.setPixmap(get_icon("folder_open", "text_muted", 22).pixmap(22, 22))
         for card in self._row_cards:
             card.refresh_icons()
 
     def _on_theme_changed(self, _mode: str):
+        self._sync_view_toggle_state()
         self._refresh_icons()

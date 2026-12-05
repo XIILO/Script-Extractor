@@ -116,8 +116,18 @@ def test_delete_managed_vs_standalone_project(tmp_path, monkeypatch):
     assert video.is_file()
 
 
+_QT_APP = None
+
+
+def _get_app():
+    global _QT_APP
+    if _QT_APP is None:
+        _QT_APP = QApplication.instance() or QApplication([])
+    return _QT_APP
+
+
 def test_welcome_dashboard_rename_and_delete_signals(tmp_path):
-    _app = QApplication.instance() or QApplication([])
+    _app = _get_app()
     dash = WelcomeDashboard()
     p = tmp_path / "Demo" / "Demo.sesproj"
     p.parent.mkdir(parents=True)
@@ -147,4 +157,95 @@ def test_welcome_dashboard_rename_and_delete_signals(tmp_path):
     dash.inline_card._handle_confirm()
     assert accepted == ["Demo Moi"]
 
+    dash.close()
+
+
+def _make_sample_video(path: str):
+    import av
+    import numpy as np
+
+    with av.open(path, mode="w") as container:
+        stream = container.add_stream("mpeg4", rate=24)
+        stream.width = 160
+        stream.height = 90
+        stream.pix_fmt = "yuv420p"
+        rgb = np.zeros((90, 160, 3), dtype=np.uint8)
+        rgb[:, :, 0] = 220  # đỏ rực để nhận diện khung hợp lệ
+        for i in range(6):
+            frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+            for pkt in stream.encode(frame):
+                container.mux(pkt)
+        for pkt in stream.encode():
+            container.mux(pkt)
+
+
+def test_project_preview_thumbnail_and_list_block_switch(tmp_path):
+    _app = _get_app()
+    from src.services.project_thumbnail import extract_video_thumbnail_image, ProjectThumbnailLoader
+    from src.ui.components.welcome_dashboard import _ProjectBlockCard, _ProjectRowCard
+
+    vid = str(tmp_path / "sample.mp4")
+    _make_sample_video(vid)
+
+    # 1. Trích xuất thumbnail 16:9 hợp lệ từ video
+    qimg = extract_video_thumbnail_image(vid)
+    assert qimg is not None and not qimg.isNull()
+    assert qimg.width() == 320 and qimg.height() == 180
+
+    # 2. Đọc siêu dữ liệu .sesproj
+    seq = Sequence("Seq")
+    clip = {
+        "path": vid,
+        "name": "sample.mp4",
+        "start_ms": 0,
+        "end_ms": 5000,
+        "has_video": True,
+        "media_dur_ms": 5000,
+    }
+    seq.video_main.clips.append(clip)
+    seq.audio_main.clips.append(clip)
+    proj = str(tmp_path / "VideoProj.sesproj")
+    assert project_service.save_project(proj, [], {}, seq)
+
+    info = project_service.inspect_project_preview(proj)
+    assert info["preview_media"] == vid
+    assert info["has_video"] is True
+    assert info["clip_count"] == 1
+    assert info["duration_ms"] == 5000
+    assert info["clip_name"] == "sample.mp4"
+    assert info["media_exists"] is True
+
+    # 3. Chuyển đổi qua lại giữa dạng Block (kèm thumbnail) và List trên WelcomeDashboard
+    dash = WelcomeDashboard()
+    dash.resize(1100, 680)
+    dash.set_view_mode("block", persist=False)
+    dash.set_recent_projects([{
+        "path": proj,
+        "name": "VideoProj",
+        "modified": "05/12/2026 22:25",
+        **info,
+    }])
+    assert dash.view_mode() == "block"
+    assert len(dash._row_cards) == 1
+    assert isinstance(dash._row_cards[0], _ProjectBlockCard)
+
+    loader = ProjectThumbnailLoader()
+    pix = loader.request(vid)
+    if pix is None:
+        _app.processEvents()
+        # Đợi worker hoàn tất nhẹ
+        import time
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 2.0 and loader.get_cached(vid) is None:
+            _app.processEvents()
+        pix = loader.get_cached(vid)
+    assert pix is not None and not pix.isNull()
+
+    # Đổi sang dạng List
+    dash.set_view_mode("list", persist=False)
+    assert dash.view_mode() == "list"
+    assert isinstance(dash._row_cards[0], _ProjectRowCard)
+
+    loader._pool.waitForDone(2000)
+    dash._thumb_loader._pool.waitForDone(2000)
     dash.close()

@@ -117,6 +117,7 @@ class SystemSettings:
     preprocess_denoise: bool = False
     shortcuts: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SHORTCUTS))
     recent_projects: List[str] = field(default_factory=list)  # Đường dẫn .sesproj, mới mở nhất trước (trang chủ)
+    dashboard_layout: str = "block"       # 'block' | 'list' trên giao diện chính dự án
     update_manifest_url: str = "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json"
     auto_check_updates: bool = True
     skipped_update_version: str = ""

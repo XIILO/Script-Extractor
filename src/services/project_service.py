@@ -18,6 +18,9 @@ PROJECT_FILTER = "Dự án Script Extractor (*.sesproj)"
 PROJECT_VERSION = 1
 MAX_RECENT = 12
 
+_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".ts", ".flv", ".wmv"}
+_PREVIEW_CACHE: dict[tuple[str, int], dict] = {}
+
 _CLIP_KEYS = ("path", "name", "start_ms", "end_ms", "in_ms", "media_dur_ms", "has_video", "speed", "src_dur_ms", "captions_linked", "locked", "disabled")
 
 
@@ -175,15 +178,115 @@ def project_name(path: str) -> str:
     return os.path.splitext(os.path.basename(path))[0]
 
 
+def _iter_pool_paths(nodes) -> list[str]:
+    paths: list[str] = []
+    stack = list(nodes or [])
+    while stack:
+        node = stack.pop(0)
+        if not isinstance(node, dict):
+            continue
+        p = node.get("path")
+        if isinstance(p, str) and p:
+            paths.append(p)
+        children = node.get("children")
+        if isinstance(children, list) and children:
+            stack = list(children) + stack
+    return paths
+
+
+def inspect_project_preview(path: str) -> dict:
+    """Đọc nhanh siêu dữ liệu nội dung .sesproj (video/clip đầu, số clip, tổng thời lượng) có cache theo mtime."""
+    empty = {
+        "preview_media": "",
+        "has_video": False,
+        "clip_count": 0,
+        "duration_ms": 0,
+        "clip_name": "",
+        "media_exists": False,
+    }
+    try:
+        abs_p = os.path.abspath(path)
+        st = os.stat(abs_p)
+        key = (os.path.normcase(abs_p), int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))))
+        cached = _PREVIEW_CACHE.get(key)
+        if cached is not None:
+            out = dict(cached)
+            out["media_exists"] = bool(out["preview_media"] and os.path.isfile(out["preview_media"]))
+            return out
+
+        with open(abs_p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return empty
+
+    tl = data.get("timeline")
+    if not isinstance(tl, dict):
+        seqs = data.get("sequences") or []
+        tl = seqs[0] if seqs and isinstance(seqs[0], dict) else {}
+
+    clips = tl.get("clips") if isinstance(tl.get("clips"), list) else []
+    pool_paths = _iter_pool_paths(data.get("media_pool"))
+
+    preview_media = ""
+    has_video = False
+    clip_name = ""
+    max_end = 0
+    for c in clips:
+        if not isinstance(c, dict):
+            continue
+        end_ms = int(c.get("end_ms") or c.get("media_dur_ms") or c.get("src_dur_ms") or 0)
+        if end_ms > max_end:
+            max_end = end_ms
+        c_path = str(c.get("path") or "")
+        c_has_v = bool(c.get("has_video")) or (os.path.splitext(c_path)[1].lower() in _VIDEO_EXTS)
+        if c_has_v and (not has_video or not preview_media):
+            preview_media = c_path
+            has_video = True
+            clip_name = str(c.get("name") or (os.path.basename(c_path) if c_path else ""))
+        elif not preview_media and c_path:
+            preview_media = c_path
+            clip_name = str(c.get("name") or os.path.basename(c_path))
+
+    if not preview_media and pool_paths:
+        for pp in pool_paths:
+            if os.path.splitext(pp)[1].lower() in _VIDEO_EXTS:
+                preview_media = pp
+                has_video = True
+                clip_name = os.path.basename(pp)
+                break
+        if not preview_media:
+            preview_media = pool_paths[0]
+            has_video = os.path.splitext(preview_media)[1].lower() in _VIDEO_EXTS
+            clip_name = os.path.basename(preview_media)
+
+    res = {
+        "preview_media": preview_media,
+        "has_video": bool(has_video),
+        "clip_count": len(clips) if clips else len(pool_paths),
+        "duration_ms": max_end,
+        "clip_name": clip_name,
+        "media_exists": bool(preview_media and os.path.isfile(preview_media)),
+    }
+    if len(_PREVIEW_CACHE) > 64:
+        _PREVIEW_CACHE.clear()
+    _PREVIEW_CACHE[key] = dict(res)
+    return res
+
+
 # ---------------- Dự án gần đây (lưu trong system_settings.json) ----------------
 def recent_projects() -> list[dict]:
-    """Dự án gần đây còn tồn tại: [{'path', 'name', 'modified'}], mới mở nhất trước."""
+    """Dự án gần đây còn tồn tại: [{'path', 'name', 'modified', ...}], mới mở nhất trước."""
     from src.core.system_settings import SystemSettingsManager
     result = []
     for p in SystemSettingsManager().settings.recent_projects:
         if os.path.isfile(p):
-            result.append({"path": p, "name": project_name(p),
-                           "modified": time.strftime("%d/%m/%Y %H:%M", time.localtime(os.path.getmtime(p)))})
+            entry = {
+                "path": p,
+                "name": project_name(p),
+                "modified": time.strftime("%d/%m/%Y %H:%M", time.localtime(os.path.getmtime(p))),
+            }
+            entry.update(inspect_project_preview(p))
+            result.append(entry)
     return result
 
 
