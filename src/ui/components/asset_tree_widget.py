@@ -109,7 +109,9 @@ class AssetTreeWidget(QTreeWidget):
 
         # [Sửa lỗi Bo góc]: Xóa khung; không đặt setStyleSheet trần trên viewport() để tránh kế thừa xuống QToolTip
         self.setFrameShape(QTreeWidget.NoFrame)
-        self.viewport().setAttribute(Qt.WA_TranslucentBackground)
+        # Viewport KHÔNG được trong suốt: không ai vẽ nền bên dưới nó nên vùng trống giữ nguyên điểm ảnh cũ của
+        # backing store (mở dự án từ trang chủ thì nút "Dự án mới", "Thư mục dự án"... của trang chủ còn dính lại
+        # trong Media Pool). Nền do stylesheet QTreeWidget#mediaPoolTree tô (@surface), panel đã bo góc 0px.
 
         self._selection_debounce_timer = QTimer(self)
         self._selection_debounce_timer.setSingleShot(True)

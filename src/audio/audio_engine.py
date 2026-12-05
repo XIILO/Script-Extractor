@@ -62,6 +62,7 @@ class _LowLatencyPcmPlayer:
         dev = audio_dev if (audio_dev is not None and not audio_dev.isNull()) else QMediaDevices.defaultAudioOutput()
         if dev.isNull():
             return False
+        self._dev = dev
         fmt = self._build_format()
         if not dev.isFormatSupported(fmt):
             return False
@@ -73,6 +74,25 @@ class _LowLatencyPcmPlayer:
         self.sink.setBufferSize(buf_bytes)
         self.sink.setVolume(0.0 if self._muted else self._volume)
         return True
+
+    def _restart_at(self, ms: int) -> None:
+        """Phát lại từ ms bằng một QAudioSink MỚI.
+
+        Đo trên Windows (WASAPI, Qt 6.11): reset()+start() trên sink cũ mất 430-600ms mới ra tiếng (kim và hình phải
+        đứng chờ), còn tạo sink mới rồi start() chỉ ~20ms. Thiết bị đã mở sẵn từ lúc nạp nên không tốn lần mở đầu (~1s).
+        """
+        old = self.sink
+        self.sink = None
+        if old is not None:
+            old.stop()
+            old.deleteLater()
+        if not self._create_sink(getattr(self, "_dev", None)) and not self._create_sink():
+            return
+        self._buffer.seek(self._byte_pos_for_ms(ms))
+        self.sink.start(self._buffer)
+        self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
+        self._last_proc_usec = self._sink_base_usec
+        self._seek_dirty = False
 
     def load_pcm(self, pcm_bytes: bytes, sample_rate: int = PCM_SAMPLE_RATE, start_ms: int = 0, auto_play: bool = False) -> bool:
         self.close()
@@ -144,12 +164,7 @@ class _LowLatencyPcmPlayer:
             self.sink.resume()
             return
 
-        self.sink.reset()
-        self._buffer.seek(self._byte_pos_for_ms(self._anchor_ms))
-        self.sink.start(self._buffer)
-        self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
-        self._last_proc_usec = self._sink_base_usec
-        self._seek_dirty = False
+        self._restart_at(self._anchor_ms)
 
     def pause(self):
         if self.sink is None:
@@ -175,12 +190,7 @@ class _LowLatencyPcmPlayer:
             # Đang dừng / đang scrub: chỉ đánh dấu vị trí, tuyệt đối không reset WASAPI liên tục
             self._seek_dirty = True
             return
-        self.sink.reset()
-        self._buffer.seek(self._byte_pos_for_ms(target))
-        self.sink.start(self._buffer)
-        self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
-        self._last_proc_usec = self._sink_base_usec
-        self._seek_dirty = False
+        self._restart_at(target)
 
     def position_ms_f(self) -> float:
         if self.sink is None:
@@ -225,12 +235,7 @@ class _LowLatencyPcmPlayer:
             self._last_proc_perf = now
             self._smooth_ms = float(pos)
             self._smooth_perf = now
-            self.sink.reset()
-            self._buffer.seek(self._byte_pos_for_ms(pos))
-            self.sink.start(self._buffer)
-            self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
-            self._last_proc_usec = self._sink_base_usec
-            self._seek_dirty = False
+            self._restart_at(pos)
         return pos_f
 
     def position_ms(self) -> int:
@@ -429,13 +434,28 @@ class AudioEngine:
         self._pcm_player.set_muted(self._user_muted)
         if abs(self._playback_rate - 1.0) >= 1e-3:
             self._use_pcm = False
+            self._attach_player_audio(True)
             self.audio_output.setMuted(self._user_muted)
             return
-        # Tắt tiếng QMediaPlayer để chỉ phát qua QAudioSink PCM (tránh phát đúp)
+        # Tắt tiếng QMediaPlayer để chỉ phát qua QAudioSink PCM (tránh phát đúp), tháo hẳn audio output của nó
         self.audio_output.setMuted(True)
+        self._attach_player_audio(False)
         if not (self.has_video and not self._multi_clip_video):
             self.player.pause()
         self._use_pcm = True
+
+    def _attach_player_audio(self, on: bool) -> None:
+        """Gắn/tháo QAudioOutput khỏi self.player.
+
+        Đo trên Qt 6.11 (FFmpeg): sau mỗi setPosition, QAudioOutput cần ~450ms mới ra tiếng và Qt cho hình chạy chậm
+        ~0.88x trong 4-5s để chờ tiếng (kim và hình trễ dần, giật khi bắt lại). Khi tiếng đã do PCM phát, tháo hẳn
+        audio output (tắt tiếng thôi là chưa đủ) thì self.player chỉ còn là bộ phát hình: lên hình ngay, đúng 1.0x.
+        """
+        has = self.player.audioOutput() is not None
+        if on and not has:
+            self.player.setAudioOutput(self.audio_output)
+        elif not on and has:
+            self.player.setAudioOutput(None)
 
     def _follow_default_audio_output(self):
         default_dev = QMediaDevices.defaultAudioOutput()
@@ -591,6 +611,7 @@ class AudioEngine:
         self._reached_end = False
         self._pcm_player.close()
         self.player.setPlaybackRate(1.0)
+        self._attach_player_audio(True)
         self.audio_output.setMuted(self._user_muted)
         self.audio_output.setVolume(self._user_volume)
 
@@ -600,9 +621,10 @@ class AudioEngine:
             self.real_duration_ms = max(1000, self.player.duration())
         self.is_loaded = True
         self._set_video_blank(False)
-        # 1 clip video chạy thẳng: giữ đồng bộ A/V phần cứng gốc của QMediaPlayer, không tách PCM gây giật/lệch tiếng
-        if not (is_single_direct and self.has_video):
-            QThreadPool.globalInstance().start(_PcmDecodeWorker(self._load_gen, file_path, self._pcm_signals))
+        # Tiếng luôn giải mã nền sang PCM (kể cả 1 clip video): xong thì PCM làm đồng hồ, self.player chỉ phát hình.
+        # Trước đây 1 clip video giữ A/V của QMediaPlayer, nhưng audio output của Qt khởi động chậm ~450ms sau mỗi lần
+        # tua và kéo hình chạy ~0.88x nhiều giây (xem _attach_player_audio).
+        QThreadPool.globalInstance().start(_PcmDecodeWorker(self._load_gen, file_path, self._pcm_signals))
         return True
 
     def _reset_audio_only(self):
@@ -803,6 +825,7 @@ class AudioEngine:
         if abs(rate - 1.0) >= 1e-3 and self._use_pcm:
             self._pcm_player.pause()
             self._use_pcm = False
+            self._attach_player_audio(True)
             self.audio_output.setMuted(self._user_muted)
             self.player.setPosition(cur_pos)
             if was_playing:
@@ -810,6 +833,7 @@ class AudioEngine:
         elif abs(rate - 1.0) < 1e-3 and self._pcm_loaded and not self._use_pcm:
             self.player.pause()
             self.audio_output.setMuted(True)
+            self._attach_player_audio(False)
             self._use_pcm = True
             self._pcm_player.seek(cur_pos)
             if was_playing:

@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtCore import Qt, Signal, QEvent, QRect, QRectF
+from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QRect, QRectF
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QTextOption
 from src.core.logger import logger
 from src.ui.theme_manager import theme
@@ -305,6 +305,22 @@ class VideoPreviewWidget(QWidget):
         scale = min(w / vs.width(), h / vs.height())
         vw, vh = int(vs.width() * scale), int(vs.height() * scale)
         return QRect((w - vw) // 2, (h - vh) // 2, vw, vh)
+
+    def paint_snapshot(self, painter, host) -> None:
+        """Ghép frame video + phụ đề đang hiện vào ảnh chụp của host (grab() không chụp được bề mặt GPU)."""
+        if not self.isVisible() or self._stack.currentIndex() != 1 or self.video_sink is None:
+            return
+        frame = self.video_sink.videoFrame()
+        if frame.isValid():
+            img = frame.toImage()
+            if not img.isNull():
+                vw = self._video_widget
+                painter.fillRect(QRect(vw.mapTo(host, QPoint(0, 0)), vw.size()), Qt.black)
+                r = self._video_rect()
+                painter.drawImage(QRect(self.mapTo(host, r.topLeft()), r.size()), img)
+        ov = self._sub_overlay
+        if ov.isVisible():
+            painter.drawPixmap(host.mapFromGlobal(ov.pos()), ov.grab())
 
     def _place_sub_overlay(self):
         overlay = getattr(self, "_sub_overlay", None)

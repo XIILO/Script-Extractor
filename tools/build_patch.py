@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 import zipfile
@@ -18,7 +19,8 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from src.core.version import APP_VERSION, RUNTIME_ABI
+from src.core.version import APP_VERSION, RUNTIME_ABI, parse_version
+from src.services.updater_service import MAX_MANIFEST_RELEASES, scan_required_modules
 
 
 SKIP_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", "tests"}
@@ -54,6 +56,34 @@ def _add_tree_to_zip(zf: zipfile.ZipFile, src_dir: str, arc_prefix: str, skip_te
     return count
 
 
+def collect_release_history(current_version: str, current_notes: str, published_at: str) -> list[dict]:
+    """
+    Lịch sử phát hành từ các tag git `v*` (ghi chú = nội dung tag), mới nhất trước, gồm cả bản đang build.
+    Client dùng để hiện gộp ghi chú khi người dùng nhảy cóc nhiều bản. Không có git thì chỉ có bản hiện tại.
+    """
+    history: dict[str, dict] = {}
+    try:
+        out = subprocess.run(
+            ["git", "for-each-ref", "refs/tags/v*", "--format=%(refname:strip=2)%00%(creatordate:iso-strict)%00%(contents:subject)"],
+            cwd=BASE_DIR, capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+        if out.returncode == 0:
+            for line in out.stdout.splitlines():
+                parts = line.split("\x00")
+                if len(parts) < 3:
+                    continue
+                ver = parts[0].strip().lstrip("vV")
+                if ver:
+                    history[ver] = {"version": ver, "published_at": parts[1].strip(), "changelog": parts[2].strip(),
+                                    "min_runtime_abi": 1}
+    except (OSError, subprocess.SubprocessError):
+        pass
+    cur = current_version.strip().lstrip("vV")
+    history[cur] = {"version": cur, "published_at": published_at, "changelog": current_notes, "min_runtime_abi": RUNTIME_ABI}
+    ordered = sorted(history.values(), key=lambda r: parse_version(r["version"]), reverse=True)
+    return ordered[:MAX_MANIFEST_RELEASES]
+
+
 def build_patch(
     version: str = APP_VERSION,
     notes: str = "Cập nhật tính năng và sửa lỗi",
@@ -69,11 +99,16 @@ def build_patch(
     manifest_path = os.path.join(target_out, "latest.json")
     published_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
+    required_modules = scan_required_modules([
+        os.path.join(BASE_DIR, "src"),
+        os.path.join(BASE_DIR, "agent-harness", "cli_anything"),
+    ])
     patch_meta = {
         "version": safe_ver,
         "min_runtime_abi": RUNTIME_ABI,
         "published_at": published_at,
         "changelog": notes,
+        "required_modules": required_modules,
     }
 
     total_files = 0
@@ -104,6 +139,8 @@ def build_patch(
         "patch_url": patch_url,
         "patch_sha256": sha256,
         "patch_size_bytes": size_bytes,
+        "required_modules": required_modules,
+        "releases": collect_release_history(safe_ver, notes, published_at),
     }
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)

@@ -139,12 +139,17 @@ class AudioStationBar(QFrame):
                 border-radius: 0px;
             }
         """)
-        # Tần số quét ~83Hz (12ms) với PreciseTimer để tránh lệch nhịp 15.6ms trên Windows (chống khựng khung hình)
+        # Nhịp kim bám tần số quét màn hình (nửa chu kỳ khung: 100Hz -> 5ms, 60Hz -> 8ms) với PreciseTimer:
+        # mỗi khung màn hình luôn có vị trí kim mới, không còn khung "đứng yên" xen kẽ gây cảm giác giật.
         self.sync_timer = QTimer(self)
         self.sync_timer.setTimerType(Qt.PreciseTimer)
-        self.sync_timer.setInterval(20)
+        self.sync_timer.setInterval(8)
         self.sync_timer.timeout.connect(self._sync_audio_loop)
         self._last_emitted_pos: int = -1
+        self._last_emit_perf = 0.0
+        # Đồng hồ kim kiểu PLL (khi QMediaPlayer là nguồn giờ): hệ số tốc độ tích phân + tỉ lệ theo sai số
+        self._clock_rate_i = 0.0
+        self._clock_have_sample = False
 
         # Tăng mỗi khi người dùng tự điều khiển phát/seek: mixdown nền xong sẽ không kéo playhead về chỗ cũ
         self._transport_epoch = 0
@@ -803,6 +808,8 @@ class AudioStationBar(QFrame):
         self._smooth_pos_ms = float(start_pos)
         self._last_frame_perf = now
         self._clock_locked = use_pcm
+        self._clock_rate_i = 0.0
+        self._clock_have_sample = False
         self._transport_epoch += 1
         self.timeline_canvas.set_position(start_pos)
         # Luôn truyền vị trí kim: trước đây chỉ truyền khi vị trí "đọc được" lệch >20ms, mà số đọc đó bị seek-guard
@@ -811,6 +818,7 @@ class AudioStationBar(QFrame):
         self.is_playing = True
         self.btn_play.setIcon(get_icon("pause", "#ffffff", 14))
         self.btn_play.setObjectName("primaryButton")
+        self._apply_refresh_interval()
         self.sync_timer.start()
         self._update_time_label(start_pos)
         self._refresh_play_tooltip()
@@ -1051,6 +1059,18 @@ class AudioStationBar(QFrame):
         self.seek_requested.emit(ms)
         self.playback_position_changed.emit(ms)
 
+    def _apply_refresh_interval(self):
+        """Nhịp kim = nửa chu kỳ khung của màn hình đang hiển thị (4-8ms), đọc lại mỗi lần Play vì cửa sổ có thể đã sang màn khác."""
+        hz = 60.0
+        try:
+            scr = self.screen() if self.isVisible() else None
+            hz = float(scr.refreshRate()) if scr is not None else 60.0
+        except Exception:
+            pass
+        if not 20.0 <= hz <= 500.0:
+            hz = 60.0
+        self.sync_timer.setInterval(int(min(8, max(4, round(500.0 / hz)))))
+
     def _sync_audio_loop(self):
         if not self.audio_engine.is_loaded:
             return
@@ -1074,23 +1094,32 @@ class AudioStationBar(QFrame):
                 pos_f = min(float(dur), max(0.0, raw_pos_f))
                 pos = int(round(pos_f))
             else:
-                # Đồng hồ thời gian thực: tiến theo perf_counter (nhân hệ số shuttle 1x/2x/4x)
-                # và bám chặt mốc QMediaPlayer ngay khi có tick mới để video không bao giờ chạy nhanh hơn kim.
+                # Đồng hồ kim kiểu PLL: kim tiến liên tục theo perf_counter nhân hệ số tốc độ, hệ số này tự hiệu chỉnh
+                # theo mốc QMediaPlayer. Đo thực tế: sau mỗi lần tua Qt phát chỉ ~0.85-0.9x trong 4-5s rồi mới về 1.0x;
+                # kiểu cũ (chạy cứng 1.0x rồi kéo về/đứng chờ) làm kim đứng-chạy giật cục. Giờ kim đổi tốc độ mượt
+                # theo trình phát, không nhảy, không lùi; chỉ bắt thẳng khi lệch quá lớn (tua, kẹt bộ giải mã).
                 self._clock_locked = True
-                pred = min(float(dur), self._smooth_pos_ms + dt_ms)
+                rate = min(1.3, max(0.7, 1.0 + self._clock_rate_i))
+                pred = self._smooth_pos_ms + dt_ms * rate
                 if raw_pos != self._last_raw_pos:
+                    first = not self._clock_have_sample
                     self._last_raw_pos = raw_pos
                     self._last_sync_perf_time = now
-                    err = raw_pos_f - pred
-                    tol = 80.0 * speed_scale
-                    if err > tol:
+                    self._clock_have_sample = True
+                    err = (raw_pos_f - pred) / speed_scale
+                    if abs(err) > 250.0:
                         pred = raw_pos_f
-                    elif err > 20.0 * speed_scale:
-                        pred = pred + err * 0.65
-                    elif err < -600.0 * speed_scale and raw_pos_f > 500.0:
+                        self._clock_rate_i = 0.0
+                    elif first and err > 0:
+                        # Mốc đầu sau Play mà trình phát đã đi trước: khớp pha luôn (bước nhỏ, ngay lúc khởi động)
                         pred = raw_pos_f
-                    elif -250.0 * speed_scale <= err < -20.0 * speed_scale:
-                        pred = max(self._smooth_pos_ms, pred + err * 0.35)
+                    else:
+                        self._clock_rate_i = min(0.25, max(-0.25, self._clock_rate_i + err / 6000.0))
+                        rate = min(1.3, max(0.7, 1.0 + self._clock_rate_i + err / 350.0))
+                        pred = self._smooth_pos_ms + dt_ms * rate
+                elif (now - self._last_sync_perf_time) > 0.12:
+                    # Trình phát không trả mốc mới >120ms (khởi động/kẹt giải mã): kim dừng dần, không vượt quá 180ms
+                    pred = max(self._smooth_pos_ms, min(pred, float(self._last_raw_pos) + 180.0 * speed_scale))
                 self._smooth_pos_ms = min(float(dur), max(0.0, pred))
                 pos_f = self._smooth_pos_ms
                 pos = int(round(pos_f))
@@ -1127,8 +1156,8 @@ class AudioStationBar(QFrame):
             pos = dur
             pos_f = float(dur)
 
-        self._update_time_label(pos)
-
+        # Kim vẽ ở mọi nhịp (mượt theo màn hình); nhãn giờ và tín hiệu vị trí (đồng bộ kịch bản/phụ đề) chỉ cần ~60Hz
+        light = self.is_playing and (now - self._last_emit_perf) < 0.016
         if self.is_playing:
             if (now - self._last_video_sync_perf) >= 0.20:
                 self._last_video_sync_perf = now
@@ -1136,6 +1165,10 @@ class AudioStationBar(QFrame):
         elif pos != self._last_emitted_pos:
             self.audio_engine.sync_video_frame(pos, False)
         self.timeline_canvas.set_position(pos_f)
+        if light:
+            return
+        self._last_emit_perf = now
+        self._update_time_label(pos)
         if pos != self._last_emitted_pos:
             self._last_emitted_pos = pos
             self.playback_position_changed.emit(pos)

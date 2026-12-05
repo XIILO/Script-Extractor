@@ -13,7 +13,9 @@ from PySide6.QtWidgets import (
     QMessageBox, QStackedWidget,
     QApplication, QLineEdit, QTextEdit, QPlainTextEdit, QSizePolicy
 )
-from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination
+from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QPoint, QRect, QSize, QEasingCurve
+from src.ui.components.transition_veil import SnapshotTransition, THEME_MS, PAGE_MS, PANEL_MS
+from src.ui.theme_manager import theme
 from PySide6.QtGui import QAction, QKeySequence
 
 from src.core.types import RuntimePaths, ProcessingOptions
@@ -40,6 +42,7 @@ APP_TITLE = "Script Extractor Studio"
 
 
 class AppWindow(QMainWindow):
+    SIDE_PANEL_MIN_W = 320   # Nấc hẹp nhất của panel bên (Media / Kịch bản): đủ đọc tên clip + cột thời lượng
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"Dự án chưa đặt tên — {APP_TITLE}")
@@ -56,7 +59,7 @@ class AppWindow(QMainWindow):
         self.last_output_dir = None
         self.is_script_committed = False
         self._current_selected_paths = []
-        self._last_side_width = 360
+        self._last_side_width = self.SIDE_PANEL_MIN_W   # Mở lên ở nấc nhỏ nhất, đủ nhìn; người dùng kéo rộng thì nhớ trong phiên
         self._active_page: int | None = None
 
         event_bus.notify.connect(self._on_notify)
@@ -133,6 +136,9 @@ class AppWindow(QMainWindow):
         shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
 
+        self._fx = SnapshotTransition(self)
+        self._fx.add_snapshot_painter(self._paint_video_into_snapshot)
+        theme.set_transition_hook(lambda apply: self._fx.run(apply, THEME_MS))
         self.sidebar_nav = SidebarNav(self.workspace_widget)
         self.sidebar_nav.page_toggle_requested.connect(self._handle_nav_toggle)
         self.sidebar_nav.home_requested.connect(self.show_dashboard)
@@ -162,7 +168,7 @@ class AppWindow(QMainWindow):
         # Thay cho 2 cánh trái/phải cũ: bấm nút bên trái mà panel bật ra bên phải làm mắt phải đi tìm.
         # =====================================================================
         self.side_panel = QWidget(self.main_h_splitter)
-        self.side_panel.setMinimumWidth(320)
+        self.side_panel.setMinimumWidth(self.SIDE_PANEL_MIN_W)
         self.side_panel.setObjectName("sidePanel")
         self.side_panel.setAttribute(Qt.WA_StyledBackground, True)
         side_layout = QVBoxLayout(self.side_panel)
@@ -300,9 +306,13 @@ class AppWindow(QMainWindow):
         # === LẮP RÁP: PANEL BÊN -> PREVIEW CENTER (MAX) ===
         self.main_h_splitter.addWidget(self.side_panel)
         self.main_h_splitter.addWidget(self.media_studio)
-        self.main_h_splitter.setStretchFactor(0, 1)
-        self.main_h_splitter.setStretchFactor(1, 6)
-        self.main_h_splitter.setSizes([360, 1080])
+        # Panel bên không ăn phần dư khi cửa sổ to ra (maximize): toàn bộ dành cho preview + timeline
+        self.main_h_splitter.setStretchFactor(0, 0)
+        self.main_h_splitter.setStretchFactor(1, 1)
+        self.main_h_splitter.setSizes([self.SIDE_PANEL_MIN_W, 1080])
+        # Kéo panel bên hẹp hết cỡ rồi thả chuột = thu gọn thật (một trạng thái thu gọn duy nhất cho mọi kịch bản)
+        self._side_handle = self.main_h_splitter.handle(1)
+        self._side_handle.installEventFilter(self)
 
         from src.engines.base_engine import BaseCTranslate2Engine
         cuda_ok = BaseCTranslate2Engine.is_cuda_available()
@@ -557,7 +567,48 @@ class AppWindow(QMainWindow):
         elif ctx == "script":
             self.script_editor_panel._action_delete_blocks()
 
+    def _fx_wrap(self) -> bool:
+        """Đúng khi lời gọi này là lời gọi ngoài cùng: hàm gọi sẽ tự chạy lại chính nó bên dưới lớp chuyển cảnh."""
+        fx = getattr(self, "_fx", None)
+        if fx is None or fx.active:
+            return False
+        fx.flush()   # Thay đổi trước còn chờ lớp phủ lên hình: áp nó trước để giữ đúng thứ tự
+        return True
+
+    # ---- Vùng thật sự thay đổi của từng kịch bản: chỉ phủ + dựng lại đúng vùng đó ----
+    #  Đổi tab panel bên (panel đang mở)    -> chỉ panel bên; preview, media track, sidebar giữ nguyên, video vẫn chạy
+    #  Mở lại panel đang thu gọn            -> chỉ dải panel sắp hiện; preview/timeline chỉ co lại, không dựng lại
+    #  Thu gọn panel                        -> không phủ gì: không có nội dung mới nào cần nạp
+    #  Đang ở Cài đặt -> bấm tab / đóng      -> vùng nội dung (preview bị Cài đặt che nên thật sự hiện lại); sidebar giữ
+    #  Cài đặt mở từ / về Dashboard          -> cả cửa sổ (đổi cả khung)
+    #  Dashboard <-> Workspace, đổi theme   -> cả cửa sổ
+    def _page_switch_scope(self, page_index):
+        """Trả về vùng phủ cho việc đổi trang panel bên, hoặc False nếu không cần hiệu ứng."""
+        if self._settings_open:
+            return self.content_stack
+        if self.stack.currentIndex() != 1:
+            return None
+        if page_index is None:
+            return False
+        if not self._side_collapsed():
+            return self.side_panel
+        split = self.main_h_splitter
+        return lambda: QRect(split.mapTo(self, QPoint(0, 0)),
+                             QSize(min(self._last_side_width, split.width()), split.height()))
+
+    def _settings_scope(self):
+        if self.stack.currentIndex() != 1 or self._settings_return_home:
+            return None
+        return self.content_stack
+
+    def _paint_video_into_snapshot(self, painter):
+        vp = getattr(getattr(self, "media_studio", None), "video_preview", None)
+        if vp is not None:
+            vp.paint_snapshot(painter, self)
+
     def show_dashboard(self):
+        if self._fx_wrap():
+            return self._fx.run(self.show_dashboard, PAGE_MS)
         if self._settings_open:
             self._settings_return_home = False
             self._cancel_settings()
@@ -657,12 +708,22 @@ class AppWindow(QMainWindow):
             path = self._create_project_file(name)
             if not path:
                 return
-            self._reset_workspace()
-            self.project_path = path
-            self._write_project()
-            self._update_window_title()
-            self.show_workspace()
-            self._show_page(0)
+
+            def apply():
+                self._reset_workspace()
+                self.project_path = path
+                self._write_project()
+                self._update_window_title()
+                self.show_workspace()
+                self._show_page(0)
+            # Một lần chuyển cảnh cho cả chuỗi: chụp màn hình NGAY lúc bấm "Tạo dự án" (trước khi thẻ nhập tên ẩn và
+            # workspace vẽ lại), rồi mới dọn workspace + đổi trang phía sau lớp phủ. Trước đây show_workspace() xếp
+            # chuyển cảnh nhưng _show_page(0) ngay sau đó flush() áp dụng luôn: media track/preview lộ ra tức thì,
+            # chỉ cột trái có chuyển cảnh, còn dọn workspace thì chạy thẳng trên màn hình (giật).
+            if self._fx_wrap():
+                self._fx.run(apply, PAGE_MS)
+            else:
+                apply()
         self._ask_project_name("Dự án mới", create)
 
     def _open_project_dialog(self):
@@ -689,6 +750,28 @@ class AppWindow(QMainWindow):
         if data is None:
             QMessageBox.warning(self, "Mở dự án", "Tệp dự án hỏng hoặc không đúng định dạng.")
             return
+        if getattr(self, "_project_open_pending", False):
+            return
+        # Như các app lớn (Figma, Linear, YouTube): phủ ảnh màn hiện tại, nạp dự án phía sau lớp phủ, rồi tan vào
+        # skeleton dựng từ chính cây widget của workspace vừa nạp (đúng từng panel, toolbar, track thật - không phải
+        # bố cục giả cố định), chờ khung video ra frame đầu rồi mới lộ. Lần đầu khung video GPU khởi tạo Direct3D
+        # chặn UI ~0.5s: xảy ra sau lớp phủ thay vì lộ ra màn hình.
+        self._project_open_pending = True
+        if self._fx_wrap():
+            vp = self.media_studio.video_preview
+            self._fx.run(lambda: self._apply_opened_project(path, data), PAGE_MS,
+                         ready=lambda: (not vp._has_video) or vp._has_received_frame)
+        else:
+            self._apply_opened_project(path, data)
+
+    def _apply_opened_project(self, path: str, data: dict):
+        try:
+            self._apply_opened_project_inner(path, data)
+        finally:
+            self._project_open_pending = False
+
+    def _apply_opened_project_inner(self, path: str, data: dict):
+        from src.services import project_service
         from src.audio import media_io
         self._loading_project = True
         self.setUpdatesEnabled(False)
@@ -806,6 +889,8 @@ class AppWindow(QMainWindow):
         self.welcome_dashboard.set_recent_projects(project_service.recent_projects())
 
     def show_workspace(self):
+        if self._fx_wrap() and self.stack.currentIndex() != 1:
+            return self._fx.run(self.show_workspace, PAGE_MS)
         self.stack.setCurrentIndex(1)
         self.menuBar().hide()
         self._sync_splitter_sizes()
@@ -815,13 +900,33 @@ class AppWindow(QMainWindow):
         side_w = self._last_side_width if self.side_panel.isVisible() else 0
         self.main_h_splitter.setSizes([side_w, max(400, total_w - side_w)])
 
+    SIDE_MIN_OPEN_PX = 40   # Panel bên hẹp hơn mức này coi như đã thu gọn
+
+    def _side_collapsed(self) -> bool:
+        return not self.side_panel.isVisible() or self.side_panel.width() < self.SIDE_MIN_OPEN_PX
+
+    def _normalize_side_panel(self):
+        """Panel bị kéo về ~0px vẫn 'đang hiện' với Qt: đưa về đúng trạng thái thu gọn (ẩn, bỏ chọn tab) để bấm tab
+        lần sau mở lại đúng độ rộng cũ, và mọi kịch bản chỉ còn một kiểu thu gọn."""
+        if self.side_panel.isVisible() and self.side_panel.width() < self.SIDE_MIN_OPEN_PX and self._active_page is not None:
+            self._show_page(None)
+
     def _handle_nav_toggle(self, page_index: int):
         """Bấm lại mục đang mở thì thu panel; bấm mục khác thì đổi nội dung panel."""
+        if not self._fx.active:
+            self._fx.flush()   # _active_page phải là trạng thái thật trước khi quyết định thu hay mở
         if page_index in SidebarNav.DISABLED_PAGES:
             return
+        if self._fx_wrap() and self._settings_open:
+            # Đóng cài đặt + đổi trang trong cùng một lần crossfade
+            return self._fx.run(lambda: self._handle_nav_toggle(page_index), PAGE_MS, scope=self.content_stack)
         if self._settings_open:
             self._settings_return_home = False
             self._cancel_settings()
+            self._show_page(page_index)
+            return
+        if self._side_collapsed():
+            # Panel đang thu (kể cả bị kéo hẹp hết cỡ): bấm tab nào cũng là mở tab đó ra
             self._show_page(page_index)
             return
         self._show_page(None if page_index == self._active_page else page_index)
@@ -830,12 +935,17 @@ class AppWindow(QMainWindow):
         """Điểm duy nhất đổi trang panel bên (0 Media, 1 Kịch bản, 2 Âm thanh, 3 Dựng phim, None = thu gọn)."""
         if page_index in SidebarNav.DISABLED_PAGES:
             return
+        reopen = page_index is not None and self._side_collapsed()
+        if self._fx_wrap() and (page_index != self._active_page or self._settings_open or reopen):
+            scope = self._page_switch_scope(page_index)
+            if scope is not False:
+                return self._fx.run(lambda: self._show_page(page_index), PANEL_MS, scope=scope)
         if self._settings_open:
             self._settings_return_home = False
             self._cancel_settings()
         # Chỉ ghi nhớ khi panel đang hiện thật: lúc khởi động (cửa sổ chưa show) width chỉ là mức tối thiểu
-        if self.side_panel.isVisible():
-            self._last_side_width = max(320, self.side_panel.width())
+        if self.side_panel.isVisible() and self.side_panel.width() >= self.SIDE_MIN_OPEN_PX:
+            self._last_side_width = max(self.SIDE_PANEL_MIN_W, self.side_panel.width())
         if page_index is None:
             self.side_panel.hide()
         else:
@@ -2006,6 +2116,8 @@ class AppWindow(QMainWindow):
         self._show_page(1)
 
     def _toggle_system_settings(self):
+        if self._fx_wrap():
+            return self._fx.run(self._toggle_system_settings, PAGE_MS, scope=self._settings_scope())
         if self._settings_open:
             self._cancel_settings()
         else:
@@ -2040,6 +2152,8 @@ class AppWindow(QMainWindow):
     def _finish_settings(self, accepted: bool):
         if not self._settings_open:
             return
+        if self._fx_wrap():
+            return self._fx.run(lambda: self._finish_settings(accepted), PAGE_MS, scope=self._settings_scope())
         self._settings_open = False
         self.content_stack.setUpdatesEnabled(False)
         try:
@@ -2063,6 +2177,8 @@ class AppWindow(QMainWindow):
             if 0 <= page < len(SETTINGS_PAGES):
                 self._settings_dialog.nav.setCurrentRow(page)
             return
+        if self._fx_wrap():
+            return self._fx.run(lambda: self._open_system_settings_dialog(page), PAGE_MS, scope=self._settings_scope())
 
         before = SystemSettingsManager().settings
         restart_keys = ("enable_api_server", "api_server_port", "custom_models_dir")
@@ -2101,6 +2217,8 @@ class AppWindow(QMainWindow):
         from src.ui.theme_manager import theme
         from src.core.system_settings import SystemSettingsManager
         manager = SystemSettingsManager()
+        if not self._fx.active:
+            self._fx.flush()   # Lần đổi theme trước còn chờ: áp trước để đọc đúng theme hiện tại
         manager.settings.theme_mode = "light" if theme.mode == "dark" else "dark"
         theme.set_mode(manager.settings.theme_mode)
         QTimer.singleShot(30, lambda: manager.save() or event_bus.notify.emit(
@@ -3134,6 +3252,10 @@ class AppWindow(QMainWindow):
 
     def eventFilter(self, watched, event):
         etype = event.type()
+        if watched is getattr(self, "_side_handle", None):
+            if etype == QEvent.MouseButtonRelease:
+                QTimer.singleShot(0, self._normalize_side_panel)
+            return super().eventFilter(watched, event)
         if etype not in (QEvent.ShortcutOverride, QEvent.KeyPress):
             return super().eventFilter(watched, event)
 

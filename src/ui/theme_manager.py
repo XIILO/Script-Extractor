@@ -43,6 +43,7 @@ class ThemeManager(QObject):
         self._app_source_qss = ""
         self._original_set_style_sheet = None
         self._installed = False
+        self._transition_hook = None   # hook(apply_fn): chạy việc đổi theme bên dưới một lớp chuyển cảnh
         self._styled_widgets: weakref.WeakSet[QWidget] = weakref.WeakSet()
 
     @classmethod
@@ -152,6 +153,22 @@ class ThemeManager(QObject):
         changed = resolved != self._mode
         if self._installed and not changed:
             return
+        hook = self._transition_hook
+        if hook is not None and changed:
+            # Lớp chuyển cảnh gọi lại _apply_mode đúng một lần; tắt hook trong lúc đó để không lồng vô hạn
+            self._transition_hook = None
+            try:
+                hook(lambda: self._apply_mode(resolved, changed, app))
+            finally:
+                self._transition_hook = hook
+            return
+        self._apply_mode(resolved, changed, app)
+
+    def set_transition_hook(self, hook) -> None:
+        """hook(apply_fn) bọc mỗi lần đổi theme thật (vd crossfade ảnh chụp). None để bỏ."""
+        self._transition_hook = hook
+
+    def _apply_mode(self, resolved: str, changed: bool, app: Optional[QApplication]) -> None:
         self._mode = resolved
         self._palette = T.PALETTES[resolved]
 

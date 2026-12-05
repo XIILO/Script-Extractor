@@ -761,7 +761,7 @@ class VisualTimelineCanvas(QWidget):
         # Kim playhead vẽ bằng toạ độ thực (QPointF + Antialiasing): cập nhật mượt ở ngưỡng dịch chuyển >= 0.2px
         new_x = self._playhead_x_f(self.current_pos_ms)
         new_px = self._playhead_px(self.current_pos_ms)
-        if new_px == old_px and abs(new_x - old_x) < 0.2:
+        if new_px == old_px and abs(new_x - old_x) < 0.05:
             return
         left = max(0, min(old_px + new_px) - 8)
         right = min(self.width(), max(old_px + new_px) + 9)

@@ -6,11 +6,20 @@ Dịch vụ Portable Hot-Update:
 - Giải nén vào _update_staging/app_new và gắn cờ .pending_verify.
 - Sinh script _apply_update.cmd chạy nền để hoán đổi nguyên tử app -> app_bak, app_new -> app và khởi động lại.
 - Hỗ trợ xác nhận boot thành công và rollback thủ công/tự động khi bản mới lỗi.
+
+Cập nhật nhảy cóc (người dùng lâu không cập nhật, từ v2.1.5 lên thẳng v2.1.22):
+- Mỗi gói patch chứa TRỌN mã nguồn `src/` (không phải diff), nên chỉ cần tải đúng 1 gói mới nhất; không phải cài lần
+  lượt từng bản. app/ cũ được thay nguyên khối nên tệp đã xoá ở các bản giữa không còn sót lại.
+- Manifest kèm `releases` (lịch sử phát hành) để hiện gộp ghi chú của mọi bản bị nhảy qua.
+- Manifest/patch kèm `required_modules` (thư viện bên thứ ba mà mã nguồn mới import khi nạp module). Runtime đóng gói
+  (_internal) của bản rất cũ có thể thiếu thư viện được thêm ở bản giữa mà người phát hành quên tăng RUNTIME_ABI:
+  kiểm tra ngay trong tiến trình đang chạy và yêu cầu tải bản Portable đầy đủ thay vì cài rồi crash lúc khởi động.
 """
 from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.util
 import http.client
 import json
 import os
@@ -23,11 +32,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
-from src.core.version import APP_VERSION, RUNTIME_ABI, is_newer_version
+from src.core.version import APP_VERSION, RUNTIME_ABI, is_newer_version, parse_version
 
 
 class UpdateCancelledError(Exception):
@@ -106,6 +116,92 @@ def _verify_staged_python_sanity(app_new_dir: str) -> None:
                 raise ValueError(f"Gói cập nhật chứa mã nguồn lỗi cú pháp ({rel}): {ex}") from ex
 
 
+# Gói nội bộ của app: không phải thư viện runtime
+_LOCAL_TOP_PACKAGES = frozenset({"src", "cli_anything", "main", "tools", "tests"})
+MAX_MANIFEST_RELEASES = 60
+
+
+def _is_optional_import_context(stack: list[ast.AST]) -> bool:
+    """Import nằm trong try/if/hàm/lớp không chạy chắc chắn lúc nạp module (thường là import tuỳ chọn hoặc lười)."""
+    return any(isinstance(n, (ast.Try, ast.If, ast.FunctionDef, ast.AsyncFunctionDef, ast.With)) for n in stack)
+
+
+def scan_required_modules(roots: list[str]) -> list[str]:
+    """
+    Thư viện bên thứ ba mà mã nguồn import vô điều kiện ở cấp module (thiếu là crash khi nạp).
+    Bỏ qua thư viện chuẩn, gói nội bộ, import tương đối, và import nằm trong try/if/hàm (tuỳ chọn hoặc lười)
+    để không chặn nhầm bản cập nhật.
+    """
+    stdlib = set(getattr(sys, "stdlib_module_names", ())) | {"__future__"}
+    found: set[str] = set()
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in ("__pycache__", "tests", ".pytest_cache")]
+            for fn in filenames:
+                if not fn.endswith(".py"):
+                    continue
+                try:
+                    with open(os.path.join(dirpath, fn), "r", encoding="utf-8") as f, warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        tree = ast.parse(f.read())
+                except (SyntaxError, UnicodeDecodeError, OSError):
+                    continue
+
+                def visit(node: ast.AST, stack: list[ast.AST]):
+                    for child in ast.iter_child_nodes(node):
+                        if isinstance(child, (ast.Import, ast.ImportFrom)) and not _is_optional_import_context(stack):
+                            if isinstance(child, ast.Import):
+                                names = [a.name for a in child.names]
+                            elif child.level == 0 and child.module:
+                                names = [child.module]
+                            else:
+                                names = []
+                            for name in names:
+                                top = name.split(".", 1)[0]
+                                if top and top not in stdlib and top not in _LOCAL_TOP_PACKAGES:
+                                    found.add(top)
+                        visit(child, stack + [child])
+
+                visit(tree, [])
+    return sorted(found)
+
+
+def find_missing_modules(modules: list[str]) -> list[str]:
+    """Các module không import được trong runtime đang chạy (bản .exe dùng chính _internal của nó)."""
+    missing = []
+    for name in modules or ():
+        name = str(name or "").strip()
+        if not name or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            continue
+        try:
+            if importlib.util.find_spec(name) is None:
+                missing.append(name)
+        except (ImportError, ValueError):
+            missing.append(name)
+    return missing
+
+
+def _normalize_releases(raw) -> list[dict]:
+    out: list[dict] = []
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        ver = str(item.get("version") or "").strip().lstrip("vV")
+        if not ver:
+            continue
+        out.append({
+            "version": ver,
+            "published_at": str(item.get("published_at") or "").strip(),
+            "changelog": str(item.get("changelog") or "").strip(),
+            "min_runtime_abi": int(item.get("min_runtime_abi", 1) or 1),
+        })
+    return out
+
+
 @dataclass
 class UpdateInfo:
     version: str
@@ -118,6 +214,37 @@ class UpdateInfo:
     is_newer: bool
     requires_full_reinstall: bool
     source_dir: str = ""
+    current_version: str = APP_VERSION
+    # Các bản mới hơn bản đang chạy, cũ -> mới (gồm cả bản đích), lấy từ `releases` của manifest
+    releases_between: list = field(default_factory=list)
+    required_modules: list = field(default_factory=list)
+    missing_modules: list = field(default_factory=list)
+
+    @property
+    def skipped_versions(self) -> list[str]:
+        """Các bản trung gian sẽ được nhảy qua (không gồm bản đích)."""
+        return [r["version"] for r in self.releases_between if parse_version(r["version"]) < parse_version(self.version)]
+
+    def cumulative_changelog(self, max_releases: int = 8, max_chars: int = 1800) -> str:
+        """Ghi chú gộp từ mới nhất về cũ; quá dài thì cắt và ghi số bản còn lại."""
+        rels = list(reversed(self.releases_between)) or [
+            {"version": self.version, "changelog": self.changelog, "published_at": self.published_at}
+        ]
+        parts: list[str] = []
+        used = 0
+        shown = 0
+        for r in rels:
+            note = (r.get("changelog") or "").strip() or "(Không có ghi chú)"
+            block = f"v{r['version']}: {note}"
+            if shown >= max_releases or (shown and used + len(block) > max_chars):
+                break
+            parts.append(block)
+            used += len(block)
+            shown += 1
+        rest = len(rels) - shown
+        if rest > 0:
+            parts.append(f"... và {rest} bản cũ hơn.")
+        return "\n".join(parts)
 
 
 def is_portable_frozen() -> bool:
@@ -227,6 +354,18 @@ def check_for_update(
     patch_sha256 = str(data.get("patch_sha256") or data.get("sha256") or "").strip().lower()
     patch_size = int(data.get("patch_size_bytes") or data.get("size_bytes") or 0)
 
+    releases = _normalize_releases(data.get("releases"))
+    target_key = parse_version(version)
+    between = sorted(
+        (r for r in releases
+         if is_newer_version(r["version"], current_version) and parse_version(r["version"]) <= target_key),
+        key=lambda r: parse_version(r["version"]),
+    )
+    # Bản trung gian nào đòi ABI cao hơn cũng tính (phòng manifest bản đích ghi thấp do lỗi phát hành)
+    min_abi = max([min_abi] + [r["min_runtime_abi"] for r in between])
+    required = [str(m) for m in (data.get("required_modules") or []) if isinstance(m, str)]
+    missing = find_missing_modules(required) if is_newer_version(version, current_version) else []
+
     return UpdateInfo(
         version=version,
         min_runtime_abi=min_abi,
@@ -236,8 +375,12 @@ def check_for_update(
         patch_sha256=patch_sha256,
         patch_size_bytes=patch_size,
         is_newer=is_newer_version(version, current_version),
-        requires_full_reinstall=min_abi > int(current_abi),
+        requires_full_reinstall=min_abi > int(current_abi) or bool(missing),
         source_dir=source_dir,
+        current_version=current_version,
+        releases_between=between,
+        required_modules=required,
+        missing_modules=missing,
     )
 
 
@@ -324,6 +467,12 @@ def stage_patch_from_zip(
                         f"Bản patch yêu cầu Runtime ABI {min_abi} (hiện tại: {current_abi}). "
                         "Vui lòng tải bản Portable đầy đủ mới."
                     )
+                missing = find_missing_modules(meta.get("required_modules") or [])
+                if missing:
+                    raise RuntimeError(
+                        "Bản patch cần thư viện mà bản cài hiện tại chưa có: " + ", ".join(missing)
+                        + ". Vui lòng tải bản Portable đầy đủ mới."
+                    )
             except RuntimeError:
                 raise
             except Exception:
@@ -357,6 +506,13 @@ def stage_patch_from_zip(
     return app_new_dir, staged_version
 
 
+def full_reinstall_reason(info: UpdateInfo) -> str:
+    if info.missing_modules:
+        return (f"Phiên bản {info.version} cần thư viện mà bản cài hiện tại chưa có: "
+                + ", ".join(info.missing_modules) + ".")
+    return f"Phiên bản {info.version} yêu cầu Runtime ABI {info.min_runtime_abi} (hiện tại: {RUNTIME_ABI})."
+
+
 def stage_patch_from_url(
     info: UpdateInfo,
     base_dir: str,
@@ -366,10 +522,7 @@ def stage_patch_from_url(
 ) -> tuple[str, str]:
     """Tải gói patch từ HTTP(S) hoặc copy từ LAN/cục bộ, hỗ trợ hủy tải và kiểm chứng đầy đủ."""
     if info.requires_full_reinstall:
-        raise RuntimeError(
-            f"Phiên bản {info.version} yêu cầu Runtime ABI {info.min_runtime_abi} "
-            f"(hiện tại: {RUNTIME_ABI}). Vui lòng tải bản Portable đầy đủ."
-        )
+        raise RuntimeError(full_reinstall_reason(info) + " Vui lòng tải bản Portable đầy đủ.")
 
     check_write_permission(base_dir)
     check_disk_space(base_dir, info.patch_size_bytes)

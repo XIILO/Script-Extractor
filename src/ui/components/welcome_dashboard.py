@@ -218,11 +218,21 @@ class _NewProjectInlineCard(QFrame):
             return
         dlg = self._current_dialog
         cb = self._on_accept
-        if dlg is not None and hasattr(dlg, "edit") and isinstance(dlg.edit, QLineEdit):
+        if dlg is None:
+            return
+        if hasattr(dlg, "edit") and isinstance(dlg.edit, QLineEdit):
             dlg.edit.setText(val)
-        self.close_card()
-        if cb is not None and dlg is not None:
+        # Gọi tạo dự án TRƯỚC khi đóng thẻ: chuyển cảnh chụp màn hình lúc thẻ còn nguyên, rồi thẻ đóng cùng lúc
+        # đổi sang workspace phía sau lớp phủ (đóng trước thì hàng thẻ biến mất, danh sách nhảy lên trước khi phủ).
+        self._current_dialog = self._on_accept = None
+        if cb is not None:
             cb(dlg)
+        self._current_dialog = dlg
+        fx = getattr(self.window(), "_fx", None)
+        if fx is not None and hasattr(fx, "defer"):
+            fx.defer(self.close_card)
+        else:
+            self.close_card()
 
     def close_card(self):
         if self._current_dialog is not None:

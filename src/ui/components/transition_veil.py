@@ -1,0 +1,662 @@
+# -*- coding: utf-8 -*-
+"""
+Chuyển cảnh qua lớp skeleton bố cục (kiểu YouTube/LinkedIn/Linear khi đổi trang).
+
+Trình tự mỗi lần đổi tab / sidebar / cài đặt / theme (tổng ~1s cố định):
+  1. Phủ ảnh chụp ĐÚNG điểm ảnh đang hiển thị -> người dùng không thấy gì thay đổi.
+  2. Chờ ~2 khung hình cho lớp phủ chắc chắn đã lên màn hình, rồi mới đổi giao diện thật bên dưới.
+     (Cửa sổ có widget native - khung video GPU - nên hiện/ẩn panel được Windows áp ngay lập tức; đổi sớm hơn
+     lớp phủ là lộ màn mới 1 khung hình = chớp.)
+  3. Ảnh màn cũ tan vào lớp skeleton dựng tự động từ widget thật của màn MỚI (nền + các khối bo góc
+     đúng vị trí nút, ô nhập, danh sách, khung video...).
+  4. Khi UI bên dưới đã chạy đều, skeleton mờ dần để lộ màn mới.
+Màn cũ không bao giờ hoà lẫn với màn mới: không còn "bóng ma"/khung của tab cũ lộ ra trong lúc chuyển.
+
+Là cửa sổ Tool owned bởi cửa sổ chính, bỏ qua chuột (QVideoWidget vẽ đè mọi widget con; và để người dùng
+bấm tiếp ngay trong lúc lộ dần).
+"""
+from __future__ import annotations
+
+import time
+from typing import Callable
+
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPalette, QPixmap, QRegion
+from PySide6.QtWidgets import (
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication,
+    QComboBox, QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollBar, QSplitterHandle, QTextEdit, QWidget,
+)
+
+from src.ui.theme_manager import theme
+
+TRANSITION_MS = 1000   # Tổng thời lượng mặc định, cố định cho mọi chuyển cảnh
+THEME_MS = TRANSITION_MS
+PAGE_MS = TRANSITION_MS
+PANEL_MS = TRANSITION_MS
+APPLY_DELAY_MS = 34    # ~2 khung hình 60Hz: lớp phủ chắc chắn đã lên màn hình trước khi giao diện thật đổi
+MIN_REGION_PX = 24     # Vùng phủ hẹp hơn mức này (theo bất kỳ chiều nào) thì đổi thẳng
+REVEAL_DELAY_MS = 16   # Hiện cửa sổ ở độ mờ 0, chờ 1 khung cho nội dung mới lên rồi mới bật độ đục
+COVER_MS = 260         # Ảnh màn cũ tan vào skeleton
+MIN_REVEAL_MS = 480    # Skeleton lộ dần ra màn mới, không ngắn hơn mức này dù phía trước bị khựng
+SETTLE_GAP_MS = 40.0   # Nhịp timer trễ hơn mức này = luồng UI còn bận dựng giao diện mới
+SETTLE_MAX_SEC = 1.5   # Không giữ lớp phủ lâu hơn mức này dù UI chưa rảnh
+READY_MAX_SEC = 5.0    # run(ready=...): chờ điều kiện sẵn sàng (frame video đầu...) tối đa chừng này
+START_OPACITY = 0.999  # <1 để cửa sổ luôn ở chế độ layered, không bật/tắt style giữa chừng (gây chớp)
+EASING = QEasingCurve.InOutSine
+
+_IDLE, _PENDING, _COVER, _REVEAL = range(4)
+
+
+def _ease(p: float) -> float:
+    return QEasingCurve(EASING).valueForProgress(max(0.0, min(1.0, p)))
+
+
+class SnapshotTransition(QWidget):
+    def __init__(self, host: QWidget):
+        super().__init__(host, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
+                         | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self._host = host
+        self._snap: QPixmap | None = None       # màn cũ (điểm ảnh thật)
+        self._skeleton: QPixmap | None = None   # bố cục giả của màn mới
+        self._mix = 0.0                         # 0 = toàn ảnh cũ, 1 = toàn skeleton
+        self._depth = 0
+        self._state = _IDLE
+        self._pending: Callable[[], object] | None = None
+        self._t0 = 0.0
+        self._cover_ms = 0.0
+        self._total_ms = TRANSITION_MS
+        self._stable_since = 0.0
+        self._last_tick = 0.0
+        self._applied_at = 0.0
+        self._extra_painters: list[Callable[[QPainter], None]] = []
+        self._skip_fn: Callable[[], bool] | None = None
+        self._dwm_tweaked = False
+        self._region = QRect()   # vùng đang phủ, toạ độ trong host: chỉ phần thật sự thay đổi
+        self._ready_fn: Callable[[], bool] | None = None
+
+        self._apply_timer = QTimer(self)
+        self._apply_timer.setSingleShot(True)
+        self._apply_timer.timeout.connect(self.flush)
+        self._tick = QTimer(self)
+        self._tick.setInterval(10)
+        self._tick.timeout.connect(self._on_tick)
+        self._anim = QPropertyAnimation(self, b"windowOpacity", self)
+        self._anim.setEasingCurve(EASING)
+        self._anim.finished.connect(self._teardown)
+        self.hide()
+
+    # ------------------------------------------------------------------ API
+    def add_snapshot_painter(self, fn: Callable[[QPainter], None]) -> None:
+        """fn(painter) vẽ thêm lên ảnh dựng bằng render() những gì nó không chụp được (vd frame video)."""
+        self._extra_painters.append(fn)
+
+    def set_skip_condition(self, fn: Callable[[], bool]) -> None:
+        """fn() đúng thì bỏ hiệu ứng, đổi thẳng (vd đang có lớp phủ mở dự án)."""
+        self._skip_fn = fn
+
+    @property
+    def active(self) -> bool:
+        """Đang chạy bên trong một thay đổi (gọi lồng nhau thì chạy thẳng, không tạo chuyển cảnh mới)."""
+        return self._depth > 0
+
+    def flush(self) -> None:
+        """Áp ngay thay đổi đang chờ (người dùng bấm tiếp trước khi lớp phủ kịp lên) để giữ đúng thứ tự và trạng thái."""
+        self._apply_timer.stop()
+        fn, self._pending = self._pending, None
+        if fn is None:
+            return
+        self._depth += 1
+        try:
+            fn()
+        finally:
+            self._depth -= 1
+            self._applied_at = time.perf_counter()
+            if self._state == _PENDING:
+                self._state = _COVER
+                self._stable_since = 0.0
+                self._last_tick = time.perf_counter()
+                self._skeleton = None
+
+    def run(self, apply_fn: Callable[[], object], duration_ms: int = TRANSITION_MS, easing=None, scope=None,
+            ready: Callable[[], bool] | None = None):
+        """scope: vùng sẽ thay đổi - None = cả cửa sổ, một QWidget, hoặc hàm trả về QRect (toạ độ host).
+        Chỉ vùng này được phủ + dựng skeleton; phần còn lại (preview, media track...) không bị đụng tới.
+        ready: chỉ lộ màn mới khi ready() đúng (vd khung video đã có frame đầu), tối đa READY_MAX_SEC."""
+        if self._depth > 0:
+            return apply_fn()
+        self.flush()
+        region = self._resolve_region(scope)
+        if region.width() < MIN_REGION_PX or region.height() < MIN_REGION_PX:
+            # Vùng quá nhỏ/rỗng (panel bị kéo hẹp về 0...): đổi thẳng, không có gì để phủ
+            return self._run_direct(apply_fn)
+        same_region = region == self._region
+        self._region = region
+        if self.isVisible() and same_region and self._state in (_PENDING, _COVER):
+            # Lớp phủ đang che: chụp chính nội dung nó đang vẽ (chính xác tuyệt đối, không phụ thuộc độ trễ màn hình)
+            snap = self.grab()
+        else:
+            snap = self._capture() if self._can_animate() else None
+        if snap is None:
+            return self._run_direct(apply_fn)
+        self._anim.stop()
+        self._snap = snap
+        self._skeleton = None
+        self._mix = 0.0
+        self._total_ms = max(MIN_REVEAL_MS + COVER_MS, int(duration_ms))
+        self.setGeometry(QRect(self._host.mapToGlobal(region.topLeft()), region.size()))
+        self._t0 = time.perf_counter()
+        self._state = _PENDING
+        self._pending = apply_fn
+        self._ready_fn = ready
+        if not self.isVisible() or self.windowOpacity() < 0.5:
+            # Windows giữ nội dung cũ của cửa sổ đã ẩn và áp độ đục sớm hơn nội dung mới: bật ngay sẽ lộ ảnh của
+            # LẦN TRƯỚC 1 khung hình. Hiện ở độ mờ 0, vẽ ảnh mới, đợi 1 khung rồi mới bật độ đục, rồi mới đổi UI.
+            self.setWindowOpacity(0.0)
+            if not self.isVisible():
+                self.show()
+                self._disable_dwm_transitions()
+            self.raise_()
+            self.repaint()
+            QTimer.singleShot(REVEAL_DELAY_MS, self._raise_opacity)
+        else:
+            self.raise_()
+            self.repaint()
+            self.setWindowOpacity(START_OPACITY)
+            self._apply_timer.start(APPLY_DELAY_MS)
+        self._last_tick = time.perf_counter()
+        self._tick.start()
+        return None
+
+    def defer(self, fn: Callable[[], object]) -> None:
+        """Chạy fn cùng lúc với thay đổi đang chờ (phía sau lớp phủ) nếu có, không thì chạy ngay.
+        Dùng cho các thay đổi nhỏ đi kèm (ẩn thẻ nhập tên vừa bấm...) để chúng không lộ ra trước khi phủ."""
+        if self._state == _PENDING and self._pending is not None:
+            prev = self._pending
+
+            def chained():
+                try:
+                    fn()
+                finally:
+                    prev()
+            self._pending = chained
+            return
+        fn()
+
+    def _run_direct(self, apply_fn: Callable[[], object]):
+        """Đổi ngay không hiệu ứng. Luôn đánh dấu đang chạy: hàm tự bọc chính nó (gọi lại run bên trong) sẽ chạy
+        thẳng phần thân thay vì bọc tiếp -> không bao giờ đệ quy vô hạn dù vùng rỗng hay không chụp được."""
+        self._depth += 1
+        try:
+            return apply_fn()
+        finally:
+            self._depth -= 1
+
+    def _resolve_region(self, scope) -> QRect:
+        host = self._host
+        full = QRect(QPoint(0, 0), host.size())
+        r = None
+        try:
+            if callable(scope) and not isinstance(scope, QWidget):
+                r = scope()
+            elif isinstance(scope, QWidget) and scope.isVisible():
+                r = QRect(scope.mapTo(host, QPoint(0, 0)), scope.size())
+        except Exception:
+            r = None
+        if r is None:
+            return full
+        return QRect(r).intersected(full)
+
+    def _raise_opacity(self):
+        if self._state != _PENDING or self._pending is None:
+            return
+        self.setWindowOpacity(START_OPACITY)
+        self._apply_timer.start(APPLY_DELAY_MS)
+
+    def wrap(self, fn: Callable, duration_ms: int = TRANSITION_MS) -> Callable:
+        def _wrapped(*args, **kwargs):
+            return self.run(lambda: fn(*args, **kwargs), duration_ms)
+        return _wrapped
+
+    # ------------------------------------------------------------------ vòng đời
+    def _on_tick(self):
+        now = time.perf_counter()
+        gap_ms = (now - self._last_tick) * 1000.0
+        self._last_tick = now
+        if self._state == _PENDING:
+            return
+        settling = now - self._applied_at < SETTLE_MAX_SEC
+        if gap_ms > SETTLE_GAP_MS and settling:
+            self._stable_since = 0.0
+            return
+        if not self._stable_since:
+            self._stable_since = now
+        if self._state == _COVER:
+            if self._skeleton is None:
+                # Layout màn mới đã xử lý xong (UI vừa chạy đều lại một nhịp): dựng skeleton theo nó
+                self._skeleton = self._build_skeleton()
+                self._cover_ms = 0.0
+            else:
+                # Tiến theo nhịp đã chạy, không theo đồng hồ tường: UI khựng (dựng workspace, khởi tạo khung video)
+                # thì hình đứng lại một nhịp chứ không nhảy cóc nửa đoạn hoà tan.
+                self._cover_ms += min(gap_ms, 20.0)
+            self._mix = _ease(self._cover_ms / COVER_MS)
+            self.update()
+            if self._mix >= 1.0 and (now - self._stable_since >= 0.05 or not settling) and self._is_ready(now):
+                self._start_reveal(now)
+
+    def _is_ready(self, now: float) -> bool:
+        fn = self._ready_fn
+        if fn is None or now - self._applied_at >= READY_MAX_SEC:
+            return True
+        try:
+            return bool(fn())
+        except Exception:
+            return True
+
+    def _start_reveal(self, now: float):
+        self._state = _REVEAL
+        self._tick.stop()
+        self._snap = None
+        remaining = self._total_ms - (now - self._t0) * 1000.0
+        self._anim.stop()
+        self._anim.setDuration(int(max(MIN_REVEAL_MS, remaining)))
+        self._anim.setStartValue(START_OPACITY)
+        self._anim.setEndValue(0.0)
+        self._anim.start()
+
+    def _teardown(self):
+        self._ready_fn = None
+        self._tick.stop()
+        self._state = _IDLE
+        self.hide()
+        self._snap = None
+        self._skeleton = None
+
+    # ------------------------------------------------------------------ chụp
+    def _can_animate(self) -> bool:
+        host = self._host
+        if not host.isVisible() or host.isMinimized() or host.width() < 50 or host.height() < 50:
+            return False
+        if self._skip_fn is not None:
+            try:
+                if self._skip_fn():
+                    return False
+            except Exception:
+                return False
+        return True
+
+    def _capture(self) -> QPixmap | None:
+        # Ưu tiên điểm ảnh đang hiển thị: khớp tuyệt đối với màn hình (video GPU, phụ đề, hover, và cả lớp
+        # chuyển cảnh trước nếu đang lộ dở) -> lúc phủ lên không có bước nhảy nào.
+        pm = self._capture_screen()
+        return pm if pm is not None else self._capture_render()
+
+    def _capture_screen(self) -> QPixmap | None:
+        host = self._host
+        active = QApplication.activeWindow()
+        if active is None or (active is not host and active.window() is not host and active.parentWidget() is not host):
+            return None   # Cửa sổ không ở trên cùng: ảnh màn hình sẽ dính cửa sổ khác
+        screen = host.screen()
+        if screen is None:
+            return None
+        rect = QRect(host.mapToGlobal(self._region.topLeft()), self._region.size())
+        sg = screen.geometry()
+        if not sg.contains(rect):
+            return None
+        try:
+            pm = screen.grabWindow(0, rect.x() - sg.x(), rect.y() - sg.y(), rect.width(), rect.height())
+        except Exception:
+            return None
+        if pm.isNull() or pm.width() < rect.width() * 0.9:
+            return None
+        return pm
+
+    def _capture_render(self) -> QPixmap | None:
+        host = self._host
+        try:
+            # Tô sẵn nền: vùng WA_TranslucentBackground (viewport danh sách...) render ra đen đặc nếu không có nền
+            R = self._region
+            dpr = host.devicePixelRatioF()
+            pm = QPixmap(max(1, round(R.width() * dpr)), max(1, round(R.height() * dpr)))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(host.palette().color(QPalette.Window))
+            host.render(pm, QPoint(0, 0), QRegion(R), QWidget.RenderFlag.DrawChildren)
+        except Exception:
+            return None
+        if pm.isNull():
+            return None
+        if self._extra_painters:
+            p = QPainter(pm)
+            p.translate(-R.topLeft())
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            for fn in self._extra_painters:
+                try:
+                    p.save()
+                    fn(p)
+                except Exception:
+                    pass
+                finally:
+                    p.restore()
+            p.end()
+        return pm
+
+    # ------------------------------------------------------------------ skeleton
+    def _build_skeleton(self) -> QPixmap:
+        """Nền từng vùng lấy đúng màu của màn mới (khung video tối vẫn tối, panel trắng vẫn trắng) để lúc lộ ra
+        không có cú đổi độ sáng; chi tiết thật được thay bằng các khối bo góc."""
+        host = self._host
+        R = self._region
+        dpr = host.devicePixelRatioF()
+        pm = QPixmap(max(1, round(R.width() * dpr)), max(1, round(R.height() * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        pal = theme.palette
+        pm.fill(QColor(pal.background))
+        try:
+            regions, blocks = self._skeleton_blocks()
+        except Exception:
+            regions, blocks = [], []
+        small = self._small_render()
+        p = QPainter(pm)
+        p.translate(-R.topLeft())
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        if small is not None:
+            # small là ảnh thu nhỏ của riêng vùng R: đổi toạ độ host -> toạ độ trong R trước khi lấy màu
+            sx = small.width() / max(1, R.width())
+            sy = small.height() / max(1, R.height())
+            # Nền chung = màu nền cửa sổ (không lấy đa số cả vùng: khung video đen chiếm phần lớn sẽ nhuộm đen tất cả)
+            p.fillRect(QRectF(R), host.palette().color(QPalette.Window))
+            off = QPointF(-R.left(), -R.top())
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            for rect, kids in regions:
+                if kids is None:
+                    # Vùng vẽ tuỳ biến (timeline, track, waveform...): dùng chính ảnh thu nhỏ của nó phóng lại -> mờ
+                    # như skeleton nhưng đúng từng track, clip, thước của màn thật
+                    src = QRectF(rect.translated(off).left() * sx, rect.translated(off).top() * sy,
+                                 rect.width() * sx, rect.height() * sy)
+                    p.drawImage(rect, small, src)
+                    continue
+                # Vùng chứa: chỉ lấy màu ở phần lề lộ ra của chính nó, bỏ qua các widget con nằm trên
+                col = self._median(small, rect.translated(off), sx, sy, [k.translated(off) for k in kids])
+                if col is not None:
+                    p.fillRect(rect, col)
+        p.end()
+        base = pm.toImage()
+        p = QPainter(pm)
+        p.translate(-R.topLeft())
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        for rect, radius, kind in blocks:
+            c = rect.center()
+            bg = QColor(base.pixel(int(min(base.width() - 1, max(0, (c.x() - R.left()) * dpr))),
+                                   int(min(base.height() - 1, max(0, (c.y() - R.top()) * dpr)))))
+            # Khối luôn tương phản nhẹ với nền tại chỗ: nền sáng thì sẫm đi, nền tối thì sáng lên
+            k = 0.05 if kind == "panel" else 0.10
+            target = 0 if bg.lightnessF() > 0.5 else 255
+            col = QColor(round(bg.red() + (target - bg.red()) * k),
+                         round(bg.green() + (target - bg.green()) * k),
+                         round(bg.blue() + (target - bg.blue()) * k))
+            path = QPainterPath()
+            path.addRoundedRect(rect, radius, radius)
+            p.fillPath(path, col)
+        # Nội dung đã có sẵn, không cần "nạp lại" (frame video đang hiện...): vẽ đúng như thật thay vì khối giả
+        for fn in self._extra_painters:
+            try:
+                p.save()
+                fn(p)
+            except Exception:
+                pass
+            finally:
+                p.restore()
+        p.end()
+        return pm
+
+    def _small_render(self):
+        """Ảnh thu nhỏ của màn mới, chỉ để lấy màu nền từng vùng."""
+        host = self._host
+        R = self._region
+        try:
+            full = QPixmap(R.size())
+            full.fill(host.palette().color(QPalette.Window))
+            host.render(full, QPoint(0, 0), QRegion(R), QWidget.RenderFlag.DrawChildren)
+            return full.toImage().scaled(max(1, R.width() // 6), max(1, R.height() // 6),
+                                         Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _median(img, rect: QRectF, sx: float, sy: float, exclude=()) -> QColor | None:
+        """Màu nền phổ biến nhất trong rect (toạ độ của img / s), bỏ các điểm nằm trong exclude. None nếu không còn điểm nào."""
+        x0, y0 = max(0, int(rect.left() * sx)), max(0, int(rect.top() * sy))
+        x1, y1 = min(img.width(), max(x0 + 1, int(rect.right() * sx))), min(img.height(), max(y0 + 1, int(rect.bottom() * sy)))
+        ex = [(k.left() * sx, k.top() * sy, k.right() * sx, k.bottom() * sy) for k in exclude]
+        if ex:
+            # Nền lộ ra của vùng chứa nằm ở lề sát mép: chỉ dò 2 hàng điểm dọc 4 mép (nhanh, không lấy nhầm con)
+            pts = []
+            for i in (0, 1):
+                pts += [(x, y0 + i) for x in range(x0, x1)] + [(x, y1 - 1 - i) for x in range(x0, x1)]
+                pts += [(x0 + i, y) for y in range(y0, y1)] + [(x1 - 1 - i, y) for y in range(y0, y1)]
+        else:
+            step = max(1, int(((x1 - x0) * (y1 - y0)) ** 0.5 // 24))
+            pts = [(x, y) for y in range(y0, y1, step) for x in range(x0, x1, step)]
+        counts: dict[int, int] = {}
+        for x, y in pts:
+            if not (0 <= x < img.width() and 0 <= y < img.height()):
+                continue
+            if ex and any(a <= x + 0.5 <= c and b <= y + 0.5 <= d for a, b, c, d in ex):
+                continue
+            px = img.pixel(x, y)
+            v = px & 0xF8F8F8   # gom màu gần nhau (chữ/viền khử răng cưa không lấn được nền)
+            c = counts.get(v)
+            if c is None:
+                counts[v] = [1, (px >> 16) & 255, (px >> 8) & 255, px & 255]
+            else:
+                c[0] += 1; c[1] += (px >> 16) & 255; c[2] += (px >> 8) & 255; c[3] += px & 255
+        if not counts:
+            return None
+        n, r, g, b = max(counts.values(), key=lambda c: c[0])
+        return QColor(round(r / n), round(g / n), round(b / n))   # màu thật của nhóm, không phải màu đã làm tròn
+
+    def _skeleton_blocks(self):
+        """Dò cây widget đang hiện của màn mới: mỗi control lá thành một khối bo góc đúng chỗ của nó."""
+        host = self._host
+        host_rect = QRect(self._region)   # chỉ dò trong vùng đang phủ
+        regions: list[tuple[QRectF, float]] = []   # vùng lớn: tô màu nền thật của màn mới
+        panels: list[tuple[QRectF, float, str]] = []
+        blocks: list[tuple[QRectF, float, str]] = []
+        min_region = max(400, host_rect.width() * host_rect.height() * 0.012)
+
+        def geom(w: QWidget) -> QRect | None:
+            vis = w.visibleRegion().boundingRect()
+            if vis.isEmpty():
+                return None
+            r = QRect(w.mapTo(host, vis.topLeft()), vis.size()).intersected(host_rect)
+            return None if r.width() < 4 or r.height() < 4 else r
+
+        def has_visible_kids(w: QWidget) -> bool:
+            return any(isinstance(x, QWidget) and not x.isWindow() and x.isVisible()
+                       and not isinstance(x, QScrollBar) for x in w.children())
+
+        def visit(w: QWidget):
+            for c in w.children():
+                if not isinstance(c, QWidget) or c.isWindow() or not c.isVisible():
+                    continue
+                if isinstance(c, (QScrollBar, QSplitterHandle)):
+                    continue
+                r = geom(c)
+                if r is None:
+                    continue
+                rf = QRectF(r)
+                if isinstance(c, QAbstractButton):
+                    blocks.append((rf.adjusted(2, 2, -2, -2), min(rf.height() / 2.0, 8.0), "block"))
+                elif isinstance(c, (QLineEdit, QComboBox, QAbstractSpinBox, QProgressBar)):
+                    blocks.append((rf.adjusted(1, 1, -1, -1), min(rf.height() / 2.0, 8.0), "block"))
+                elif isinstance(c, QAbstractSlider):
+                    cy = rf.center().y()
+                    blocks.append((QRectF(rf.left(), cy - 2, rf.width(), 4), 2.0, "block"))
+                elif isinstance(c, QLabel):
+                    if rf.width() * rf.height() >= 2400:
+                        # Nhãn lớn có nền riêng (khung "Chưa có nguồn Video Preview" nền tối...): giữ màu nền thật
+                        regions.append((rf, []))
+                    self._label_block(c, rf, blocks)
+                elif isinstance(c, QAbstractItemView):
+                    n = self._view_rows(c, host, host_rect, blocks)
+                    regions.append((rf, []))
+                    if n < 0:
+                        panels.append((rf, 8.0, "panel"))
+                        self._rows(rf, blocks, row_h=34.0)
+                elif isinstance(c, (QPlainTextEdit, QTextEdit)):
+                    panels.append((rf, 8.0, "panel"))
+                    self._rows(rf, blocks, row_h=22.0)
+                elif isinstance(c, QAbstractScrollArea) and not has_visible_kids(c.viewport()):
+                    panels.append((rf, 8.0, "panel"))
+                elif has_visible_kids(c):
+                    if rf.width() * rf.height() >= min_region:
+                        kids = [QRectF(g) for k in c.children()
+                                if isinstance(k, QWidget) and not k.isWindow() and k.isVisible()
+                                and (g := geom(k)) is not None]
+                        regions.append((rf, kids))
+                    visit(c)
+                elif rf.width() * rf.height() >= 2400:
+                    # Vùng vẽ tuỳ biến lớn (khung video, timeline, track header, waveform...): ảnh thu nhỏ của nó
+                    regions.append((rf, None))
+        visit(host)
+        return regions, panels + blocks
+
+    @staticmethod
+    def _view_rows(view, host: QWidget, clip: QRect, out: list) -> int:
+        """Danh sách/cây/bảng: khối đúng từng dòng và cột đang hiện (tiêu đề cột + chữ của từng ô theo độ dài thật).
+        Trả về số dòng đã dựng, -1 nếu không đọc được (để dùng dòng giả)."""
+        try:
+            from PySide6.QtWidgets import QHeaderView, QTreeView, QTableView
+            vp = view.viewport()
+            fm = QFontMetrics(view.font())
+            th = max(6.0, fm.height() * 0.6)
+            model = view.model()
+            if model is None:
+                return -1
+            headers = []
+            if isinstance(view, QTreeView):
+                headers.append(view.header())
+            elif isinstance(view, QTableView):
+                headers.append(view.horizontalHeader())
+            for hv in headers:
+                if hv is None or not hv.isVisible():
+                    continue
+                hvp = hv.viewport()
+                for logical in range(hv.count()):
+                    if hv.isSectionHidden(logical):
+                        continue
+                    x = hv.sectionViewportPosition(logical)
+                    w = hv.sectionSize(logical)
+                    text = str(model.headerData(logical, Qt.Horizontal) or "")
+                    if not text or w < 12:
+                        continue
+                    o = hvp.mapTo(host, QPoint(x, 0))
+                    tw = min(w - 12.0, fm.horizontalAdvance(text) * 0.9)
+                    r = QRectF(o.x() + 8, o.y() + hv.height() / 2 - th / 2, tw, th)
+                    if clip.contains(r.center().toPoint()):
+                        out.append((r, th / 2, "block"))
+            y, rows, h = 1, 0, vp.height()
+            while y < h and rows < 60:
+                idx = view.indexAt(QPoint(4, y))
+                if not idx.isValid():
+                    idx = view.indexAt(QPoint(max(4, vp.width() // 3), y))
+                if not idx.isValid():
+                    break
+                rr = view.visualRect(idx)
+                cols = model.columnCount(idx.parent())
+                for col in range(cols):
+                    cidx = idx.sibling(idx.row(), col)
+                    cr = view.visualRect(cidx)
+                    if cr.width() < 8 or cr.right() < 0 or cr.left() > vp.width():
+                        continue
+                    text = str(cidx.data() or "")
+                    has_icon = cidx.data(Qt.DecorationRole) is not None
+                    lx = cr.left() + (4 if col else 0)
+                    if has_icon:
+                        o = vp.mapTo(host, QPoint(lx, cr.center().y()))
+                        out.append((QRectF(o.x() + 2, o.y() - 7, 14, 14), 4.0, "block"))
+                        lx += 22
+                    if text.strip():
+                        tw = min(float(cr.right() - lx - 4), fm.horizontalAdvance(text) * 0.9)
+                        if tw > 4:
+                            o = vp.mapTo(host, QPoint(lx, cr.center().y()))
+                            out.append((QRectF(o.x(), o.y() - th / 2, tw, th), th / 2, "block"))
+                y = rr.bottom() + 2
+                rows += 1
+            return rows
+        except Exception:
+            return -1
+
+    @staticmethod
+    def _label_block(label: QLabel, rf: QRectF, out: list):
+        pm = label.pixmap()
+        if pm is not None and not pm.isNull():
+            out.append((rf, 6.0, "block"))
+            return
+        text = label.text()
+        if not text or not text.strip() or text.lstrip().startswith("<"):
+            if text and text.lstrip().startswith("<"):
+                out.append((QRectF(rf.left(), rf.center().y() - 4, rf.width() * 0.6, 8), 4.0, "block"))
+            return
+        fm = QFontMetrics(label.font())
+        tw = min(rf.width(), float(fm.horizontalAdvance(text.split("\n")[0])) + 4)
+        th = max(6.0, min(rf.height(), fm.height() * 0.62))
+        align = label.alignment()
+        if align & Qt.AlignHCenter:
+            x = rf.center().x() - tw / 2
+        elif align & Qt.AlignRight:
+            x = rf.right() - tw
+        else:
+            x = rf.left()
+        if not label.wordWrap() or tw < rf.width() - 4:
+            out.append((QRectF(x, rf.center().y() - th / 2, tw, th), th / 2, "block"))
+            return
+        line_h = fm.height() + 2
+        lines = max(1, min(4, int(rf.height() // line_h)))
+        top = rf.center().y() - lines * line_h / 2
+        for i in range(lines):
+            w = rf.width() * (0.92 if i < lines - 1 else 0.55)
+            lx = rf.center().x() - w / 2 if align & Qt.AlignHCenter else rf.left()
+            out.append((QRectF(lx, top + i * line_h + 2, w, th), th / 2, "block"))
+
+    @staticmethod
+    def _rows(rf: QRectF, out: list, row_h: float):
+        pad = 10.0
+        y = rf.top() + pad
+        i = 0
+        while y + row_h * 0.5 < rf.bottom() - pad and i < 14:
+            w = (rf.width() - 2 * pad) * (0.82 - 0.14 * (i % 3))
+            out.append((QRectF(rf.left() + pad, y + row_h * 0.25, w, row_h * 0.4), row_h * 0.2, "block"))
+            y += row_h
+            i += 1
+
+    # ------------------------------------------------------------------ vẽ
+    def _disable_dwm_transitions(self):
+        """Tắt hiệu ứng hiện/ẩn cửa sổ của Windows (DWM) cho lớp phủ: nó tự fade riêng, chồng lên gây chớp."""
+        if self._dwm_tweaked:
+            return
+        self._dwm_tweaked = True
+        try:
+            import ctypes
+            val = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(int(self.winId()), 3, ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:
+            pass
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        r = self.rect()
+        if self._skeleton is not None:
+            p.drawPixmap(r, self._skeleton)
+        if self._snap is not None and self._mix < 1.0:
+            if self._skeleton is not None:
+                p.setOpacity(1.0 - self._mix)
+            p.drawPixmap(r, self._snap)
+        elif self._skeleton is None:
+            p.fillRect(r, QColor(theme.palette.background))
+        p.end()

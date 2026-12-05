@@ -21,6 +21,7 @@ from src.services.updater_service import (
     UpdateCancelledError,
     UpdateInfo,
     check_for_update,
+    full_reinstall_reason,
     is_portable_frozen,
     launch_swap_and_restart,
     stage_patch_from_url,
@@ -216,8 +217,7 @@ class UpdateController(QObject):
                 QMessageBox.warning(
                     parent_widget,
                     "Cần bản Portable đầy đủ",
-                    f"Phiên bản mới v{info.version} yêu cầu Runtime ABI {info.min_runtime_abi} "
-                    f"(hiện tại: {RUNTIME_ABI}).\n\nVui lòng tải gói Portable đầy đủ mới.",
+                    f"{full_reinstall_reason(info)}\n\nVui lòng tải gói Portable đầy đủ mới.",
                 )
             return
 
@@ -244,10 +244,17 @@ class UpdateController(QObject):
             if info.patch_size_bytes > 0
             else "nhẹ (~1 MB)"
         )
-        notes = info.changelog or "(Không có ghi chú phát hành)"
+        notes = info.cumulative_changelog() or info.changelog or "(Không có ghi chú phát hành)"
+        skipped = info.skipped_versions
+        jump = (
+            f"Cập nhật thẳng lên bản mới nhất, gộp luôn {len(skipped)} bản bạn chưa cài "
+            f"(v{skipped[0]} → v{skipped[-1]}). Chỉ tải 1 gói, không cần cài lần lượt.\n\n"
+            if skipped else ""
+        )
         msg = (
             f"Phiên bản hiện tại: v{APP_VERSION}\n"
             f"Phiên bản mới: v{info.version} ({size_mb})\n\n"
+            f"{jump}"
             f"Nội dung thay đổi:\n{notes}\n\n"
             "Bạn có muốn tải về và cập nhật ngay không?"
         )
