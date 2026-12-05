@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import time
+import unicodedata
 from typing import List, Set
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -9,6 +10,17 @@ from PySide6.QtGui import QPainter, QColor, QTextCursor
 from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QTimer
 from src.core.types import SubtitleBlock
 from src.core.event_bus import event_bus
+
+
+def _nfc(text: str) -> str:
+    return unicodedata.normalize("NFC", text) if text else ""
+
+
+def _utf16_pos(text: str, py_idx: int) -> int:
+    """Quy đổi chỉ số ký tự Python sang UTF-16 code units của QTextCursor (an toàn với emoji/UTF-8 4 byte)."""
+    if py_idx <= 0:
+        return 0
+    return len(text[:py_idx].encode("utf-16-le")) // 2
 
 
 class TimeScrubLineEdit(QLineEdit):
@@ -82,11 +94,14 @@ class TimeScrubLineEdit(QLineEdit):
 
 
 class CutPreviewTextEdit(QPlainTextEdit):
-    """QPlainTextEdit kèm Smart Cut Preview: chỉ vẽ vạch con trỏ dọc mảnh giữa hai từ, giữ nguyên chữ và không tô nền màu."""
+    """QPlainTextEdit kèm Smart Cut Preview: giữ nguyên IME tiếng Việt, vẽ vạch chia từ cam và an toàn UTF-8."""
+
+    ime_committed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._cut_char_pos: int = -1
+        self._has_ime_preedit: bool = False
 
     def set_cut_char_pos(self, pos: int):
         new_pos = int(pos) if pos is not None else -1
@@ -95,13 +110,29 @@ class CutPreviewTextEdit(QPlainTextEdit):
         self._cut_char_pos = new_pos
         self.viewport().update()
 
+    def inputMethodEvent(self, event):
+        was_composing = self._has_ime_preedit
+        self._has_ime_preedit = bool(event.preeditString())
+        super().inputMethodEvent(event)
+        if was_composing and not self._has_ime_preedit:
+            self.ime_committed.emit()
+
+    def focusOutEvent(self, event):
+        if self._has_ime_preedit:
+            im = QApplication.inputMethod()
+            if im is not None:
+                im.commit()
+            self._has_ime_preedit = False
+        super().focusOutEvent(event)
+        self.ime_committed.emit()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         txt = self.toPlainText()
         if not (0 < self._cut_char_pos < len(txt)):
             return
         c1 = self.textCursor()
-        c1.setPosition(self._cut_char_pos)
+        c1.setPosition(_utf16_pos(txt, self._cut_char_pos))
         r1 = self.cursorRect(c1)
 
         right_idx = self._cut_char_pos
@@ -110,7 +141,7 @@ class CutPreviewTextEdit(QPlainTextEdit):
         divider_x = float(r1.left())
         if right_idx < len(txt):
             c2 = self.textCursor()
-            c2.setPosition(right_idx)
+            c2.setPosition(_utf16_pos(txt, right_idx))
             r2 = self.cursorRect(c2)
             if abs(r2.top() - r1.top()) <= 4 and r2.left() > r1.left():
                 divider_x = (r1.left() + r2.left()) / 2.0
@@ -190,6 +221,8 @@ class VirtualBlock(QFrame):
         self.entry_start.textChanged.connect(self._on_user_edit)
         self.entry_end.textChanged.connect(self._on_user_edit)
         self.text_area.textChanged.connect(self._on_user_edit)
+        self.text_area.ime_committed.connect(self._on_text_area_ime_committed)
+        self._pending_repolish = False
 
         self.installEventFilter(self)
         self.text_area.viewport().installEventFilter(self)
@@ -231,30 +264,44 @@ class VirtualBlock(QFrame):
             self.block_unhovered.emit()
         return super().eventFilter(watched, event)
 
-    def set_data(self, index: int, block: SubtitleBlock, is_selected: bool, is_highlighted: bool):
-        self._is_updating = True
+    def _on_text_area_ime_committed(self):
+        if not self._is_updating and self.current_idx != -1:
+            self._on_user_edit()
+        if self._pending_repolish and not self._has_child_focus():
+            self._pending_repolish = False
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+    def _has_child_focus(self) -> bool:
+        return self.text_area.hasFocus() or self.entry_start.hasFocus() or self.entry_end.hasFocus()
+
+    def set_data(self, index: int, block: SubtitleBlock, is_selected: bool, is_highlighted: bool, force: bool = False):
         if self.current_idx != index:
-            # Giải phóng focus nhập liệu khi widget được tái sử dụng sang khối khác
+            # Giải phóng focus TRƯỚC khi bật _is_updating để IME tiếng Việt kịp commit chữ đang gõ vào khối cũ
             if self.text_area.hasFocus():
                 self.text_area.clearFocus()
             if self.entry_start.hasFocus():
                 self.entry_start.clearFocus()
             if self.entry_end.hasFocus():
                 self.entry_end.clearFocus()
+
+        same_idx = (self.current_idx == index) and not force
+        self._is_updating = True
         self.current_idx = index
 
         idx_str = f"#{index + 1}"
         if self.lbl_idx.text() != idx_str:
             self.lbl_idx.setText(idx_str)
-        if self._cached_start != block.start:
+        if self._cached_start != block.start and not (same_idx and self.entry_start.hasFocus()):
             self._cached_start = block.start
             self.entry_start.setText(block.start)
-        if self._cached_end != block.end:
+        if self._cached_end != block.end and not (same_idx and self.entry_end.hasFocus()):
             self._cached_end = block.end
             self.entry_end.setText(block.end)
-        if self._cached_text != block.text:
-            self._cached_text = block.text
-            self.text_area.setPlainText(block.text)
+        blk_text = _nfc(block.text)
+        if _nfc(self._cached_text) != blk_text and not (same_idx and self.text_area.hasFocus()):
+            self._cached_text = blk_text
+            self.text_area.setPlainText(blk_text)
             if self.text_area._cut_char_pos != -1:
                 self.text_area.viewport().update()
 
@@ -271,11 +318,13 @@ class VirtualBlock(QFrame):
         if self._cached_state != new_state:
             self._cached_state = new_state
             self.setProperty("blockState", new_state)
-            
-            self.style().unpolish(self)
-            self.style().polish(self)
-            # Text box được giữ nguyên background trắng tĩnh, không bị ép State.
-            # Sự khác biệt thị giác (selected/highlighted) chỉ diễn ra ở khung container bên ngoài.
+            # Tuyệt đối không unpolish/polish QFrame khi ô chữ bên trong đang giữ IME tiếng Việt (sẽ làm rớt tổ hợp phím)
+            if self._has_child_focus():
+                self._pending_repolish = True
+            else:
+                self._pending_repolish = False
+                self.style().unpolish(self)
+                self.style().polish(self)
 
         self._is_updating = False
 
@@ -296,8 +345,9 @@ class VirtualBlock(QFrame):
         if not self._is_updating and self.current_idx != -1:
             self._cached_start = self.entry_start.text()
             self._cached_end = self.entry_end.text()
-            self._cached_text = self.text_area.toPlainText()
-            self.data_changed.emit(self.current_idx, self._cached_start, self._cached_end, self._cached_text)
+            nfc_text = _nfc(self.text_area.toPlainText())
+            self._cached_text = nfc_text
+            self.data_changed.emit(self.current_idx, self._cached_start, self._cached_end, nfc_text)
 
 
 class VirtualListManager(QScrollArea):
@@ -333,6 +383,7 @@ class VirtualListManager(QScrollArea):
         self.hover_idx: int = -1
         self.last_context_cursor_pos = -1
         self._cut_preview: tuple[int, int, str, str, int] = (-1, -1, "", "", -1)
+        self._force_reload: bool = False
         self._user_scroll_until: float = 0.0
         self._programmatic_scroll: bool = False
 
@@ -406,7 +457,11 @@ class VirtualListManager(QScrollArea):
             if preserve_scroll:
                 max_scroll = max(0, self.content_widget.height() - self.viewport().height())
                 self.verticalScrollBar().setValue(min(old_scroll, max_scroll))
-            self._render_viewport()
+            self._force_reload = True
+            try:
+                self._render_viewport()
+            finally:
+                self._force_reload = False
         finally:
             self.setUpdatesEnabled(True)
 
@@ -424,6 +479,12 @@ class VirtualListManager(QScrollArea):
                 break
 
     def get_blocks(self) -> List[SubtitleBlock]:
+        for w in self.block_pool:
+            if not w.isHidden() and w.text_area._has_ime_preedit and w.text_area.hasFocus():
+                im = QApplication.inputMethod()
+                if im is not None:
+                    im.commit()
+                break
         return list(self._blocks)
 
     def select_all(self):
@@ -452,7 +513,7 @@ class VirtualListManager(QScrollArea):
 
                     is_sel = data_idx in self.selected_indices
                     is_hl = (data_idx == self.playback_idx) or (data_idx == self.hover_idx) or (data_idx in self.temp_highlights)
-                    block_widget.set_data(data_idx, self._blocks[data_idx], is_sel, is_hl)
+                    block_widget.set_data(data_idx, self._blocks[data_idx], is_sel, is_hl, force=self._force_reload)
                     c_idx, c_pos, c_p1, c_p2, c_ms = self._cut_preview
                     if self._allow_cut_preview_for(data_idx):
                         block_widget.set_cut_preview(c_pos, c_p1, c_p2, c_ms)
@@ -484,6 +545,7 @@ class VirtualListManager(QScrollArea):
             event_bus.script_modified.emit()
 
     def _on_block_clicked(self, index: int, mode: str):
+        old_sel = set(self.selected_indices)
         if mode == "normal":
             self.selected_indices = {index}
             self.last_clicked_idx = index
@@ -499,7 +561,8 @@ class VirtualListManager(QScrollArea):
             start, end = min(self.last_clicked_idx, index), max(self.last_clicked_idx, index)
             self.selected_indices = set(range(start, end + 1))
 
-        self._render_viewport()
+        if self.selected_indices != old_sel:
+            self._render_viewport()
         self.item_clicked.emit(index, mode)
 
     def scroll_to_index(self, index: int, ensure_center: bool = False):

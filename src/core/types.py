@@ -2,6 +2,7 @@
 import os
 import re
 import math
+import unicodedata
 from dataclasses import dataclass, field, fields
 from typing import Any
 from src.core.utils import AppEnvironment
@@ -244,6 +245,10 @@ class SubtitleBlock:
     source: str = ""
     locked: bool = False
     disabled: bool = False
+
+    def __post_init__(self):
+        if isinstance(self.text, str) and self.text:
+            self.text = unicodedata.normalize("NFC", self.text)
 
     @classmethod
     def from_seconds(cls, start_sec: float, end_sec: float, text: str, words: list[Word] | None = None,

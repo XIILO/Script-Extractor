@@ -2,6 +2,7 @@
 import json
 import math
 import re
+import unicodedata
 from dataclasses import asdict, is_dataclass
 from typing import Any, Iterable
 
@@ -237,7 +238,7 @@ class SubtitleFormatter:
                 
                 text_lines = lines[time_idx + 1:]
                 raw_text = "\n".join(text_lines)
-                sanitized_text = HTML_TAG_RE.sub('', raw_text).strip()
+                sanitized_text = unicodedata.normalize("NFC", HTML_TAG_RE.sub('', raw_text).strip())
 
                 if sanitized_text:
                     blocks.append({

@@ -8,6 +8,7 @@ import time
 import bisect
 import copy
 import tempfile
+import unicodedata
 from typing import Any, List, Optional, Set, Tuple
 
 from PySide6.QtCore import QObject, Signal, QTimer, QThreadPool
@@ -120,6 +121,7 @@ class ScriptEditorViewModel(QObject):
 
     def update_block_content_from_ui(self, index: int, start: str, end: str, text: str):
         if 0 <= index < len(self._blocks):
+            text = unicodedata.normalize("NFC", text) if text else ""
             blk = self._blocks[index]
             if blk.start != start or blk.end != end or blk.text != text:
                 now = time.monotonic()
@@ -477,6 +479,7 @@ class ScriptEditorViewModel(QObject):
 
     def _sync_blocks_from_doc_impl(self, raw_content: str, coalesce_snapshot: bool = False) -> bool:
         """Đồng bộ văn bản Doc Editor vào danh sách SubtitleBlock (dùng chung cho chuyển tab & live renew)."""
+        raw_content = unicodedata.normalize("NFC", raw_content or "")
         content = raw_content.strip()
         last_doc = getattr(self, "_last_document_text", "").strip()
         if self._blocks and (not content or content == last_doc):
@@ -565,8 +568,18 @@ class ScriptEditorViewModel(QObject):
         ext = os.path.splitext(file_path)[1].lower().lstrip(".")
         self.current_format = ext or "srt"
 
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
+        with open(file_path, "rb") as fb:
+            raw_bytes = fb.read()
+        content = ""
+        for enc in ("utf-8-sig", "utf-8", "cp1258"):
+            try:
+                content = raw_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            content = raw_bytes.decode("utf-8", errors="replace")
+        content = unicodedata.normalize("NFC", content)
 
         self.history.reset_with_original(content)
         self.text_content_updated.emit(content)
