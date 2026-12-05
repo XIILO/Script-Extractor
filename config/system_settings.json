@@ -88,6 +88,7 @@
     "page_autoedit": "Ctrl+Alt+4"
   },
   "recent_projects": [
+    "C:\\Users\\lebin\\Documents\\Script Extractor Studio\\Anh Lĩnh\\Anh Lĩnh.sesproj",
     "C:\\Users\\lebin\\Documents\\Script Extractor Studio\\Dự án mới\\Dự án mới.sesproj",
     "C:\\Users\\lebin\\Documents\\Script Extractor Studio\\Dự án mới 3\\Dự án mới 3.sesproj",
     "C:\\Users\\lebin\\Documents\\Script Extractor Studio\\Dự án mới 2\\Dự án mới 2.sesproj",
@@ -97,6 +98,7 @@
     "C:\\Users\\Admin\\Documents\\Script Extractor Studio\\Dự án Anh Lĩnh\\Dự án Anh Lĩnh.sesproj",
     "C:\\Users\\Admin\\Documents\\Script Extractor Studio\\video anh lĩnh\\video anh lĩnh.sesproj"
   ],
+  "dashboard_layout": "block",
   "update_manifest_url": "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json",
   "auto_check_updates": true,
   "skipped_update_version": ""

@@ -95,9 +95,16 @@ def test_timeline_and_virtual_list_high_refresh_pacing():
     veil_live.flush()
     assert ran == [True]
 
-    veil_live.close()
+    veil_live._teardown()
+    veil._teardown()
+    veil_live.deleteLater()
+    veil.deleteLater()
     host.close()
+    host.deleteLater()
     canvas.close()
+    canvas.deleteLater()
     vlm.close()
+    vlm.deleteLater()
     sw.close()
-    veil.close()
+    sw.deleteLater()
+    _app.processEvents()

@@ -368,3 +368,27 @@ def test_minimal_welcome_dashboard_and_themed_dialogs(tmp_path):
     prog.setValue(45)
     assert prog.lbl_pct.text() == "45%"
     prog.close()
+
+
+def test_audio_engine_avoids_mid_load_audio_detach(tmp_path):
+    """Đảm bảo AudioEngine.load giữ QAudioOutput ở trạng thái tháo trước khi setSource() để không deadlock."""
+    from PySide6.QtCore import QThreadPool
+    from src.audio.audio_engine import AudioEngine
+
+    _app = _get_app()
+    vid = tmp_path / "clip.mp4"
+    _make_sample_video(str(vid))
+
+    eng = AudioEngine()
+    try:
+        ok = eng.load(str(vid))
+        assert ok is True
+        # Trước và trong khi nạp nguồn ở tốc độ 1x, QMediaPlayer không gắn QAudioOutput
+        assert eng.player.audioOutput() is None
+        QThreadPool.globalInstance().waitForDone(3000)
+        _app.processEvents()
+        # Video không có luồng audio -> fallback gắn QAudioOutput sau khi giải mã xong mà không treo
+        assert eng.player.audioOutput() is eng.audio_output
+    finally:
+        eng.close()
+        _app.processEvents()

@@ -314,6 +314,7 @@ class _PcmDecodeWorker(QRunnable):
         self.signals = signals
 
     def run(self):
+        emitted = False
         try:
             if self.file_path.lower().endswith(".wav"):
                 try:
@@ -329,6 +330,7 @@ class _PcmDecodeWorker(QRunnable):
                                 raw = arr.reshape(-1, n_ch).mean(axis=1).astype(np.int16).tobytes()
                             if raw:
                                 dur_ms = int(len(raw) / (2.0 * rate) * 1000.0)
+                                emitted = True
                                 self.signals.pcm_ready.emit(self.gen, raw, dur_ms, rate)
                                 return
                 except Exception:
@@ -350,11 +352,18 @@ class _PcmDecodeWorker(QRunnable):
             pcm_bytes = b"".join(chunks)
             if pcm_bytes:
                 dur_ms = int(len(pcm_bytes) / (2.0 * PCM_SAMPLE_RATE) * 1000.0)
+                emitted = True
                 self.signals.pcm_ready.emit(self.gen, pcm_bytes, dur_ms, PCM_SAMPLE_RATE)
         except RuntimeError:
             pass
         except Exception as ex:
             logger.debug(f"[AudioEngine] Bỏ qua PCM pre-decode '{self.file_path}': {ex}")
+        finally:
+            if not emitted:
+                try:
+                    self.signals.pcm_ready.emit(self.gen, b"", 0, PCM_SAMPLE_RATE)
+                except RuntimeError:
+                    pass
 
 
 class AudioEngine:
@@ -419,9 +428,15 @@ class AudioEngine:
         return self._use_pcm
 
     def _on_pcm_ready(self, gen: int, pcm_bytes: bytes, dur_ms: int, sample_rate: int = PCM_SAMPLE_RATE):
-        if gen != self._load_gen or not self.is_loaded or not pcm_bytes:
+        if gen != self._load_gen or not self.is_loaded:
             return
-        was_playing = (self.player.playbackState() == _PLAYING)
+        if not pcm_bytes:
+            # Không có audio stream hoặc giải mã PCM thất bại: gắn lại QAudioOutput cho self.player để dự phòng
+            if not self._pcm_loaded:
+                self._attach_player_audio(True)
+                self.audio_output.setMuted(self._user_muted)
+            return
+        was_playing = (self.player.playbackState() == _PLAYING) or self._want_playing
         cur_ms = self.get_position_ms()
         if not was_playing:
             cur_ms = self._last_seek_ms
@@ -445,17 +460,25 @@ class AudioEngine:
         self._use_pcm = True
 
     def _attach_player_audio(self, on: bool) -> None:
-        """Gắn/tháo QAudioOutput khỏi self.player.
-
-        Đo trên Qt 6.11 (FFmpeg): sau mỗi setPosition, QAudioOutput cần ~450ms mới ra tiếng và Qt cho hình chạy chậm
-        ~0.88x trong 4-5s để chờ tiếng (kim và hình trễ dần, giật khi bắt lại). Khi tiếng đã do PCM phát, tháo hẳn
-        audio output (tắt tiếng thôi là chưa đủ) thì self.player chỉ còn là bộ phát hình: lên hình ngay, đúng 1.0x.
-        """
+        """Gắn/tháo QAudioOutput khỏi self.player (dừng session trước nếu đang có nguồn để tránh deadlock Qt 6.11 FFmpeg)."""
         has = self.player.audioOutput() is not None
-        if on and not has:
-            self.player.setAudioOutput(self.audio_output)
-        elif not on and has:
-            self.player.setAudioOutput(None)
+        if on == has:
+            return
+        target = self.audio_output if on else None
+        src = self.player.source()
+        if src.isEmpty():
+            self.player.setAudioOutput(target)
+            return
+        was_playing = (self.player.playbackState() == _PLAYING)
+        cur_pos = self.player.position()
+        self.player.stop()
+        self.player.setAudioOutput(target)
+        if cur_pos > 0:
+            self._pending_audio_seek_ms = cur_pos
+        if was_playing:
+            self.player.play()
+        elif self.has_video:
+            self.player.pause()
 
     def _follow_default_audio_output(self):
         default_dev = QMediaDevices.defaultAudioOutput()
@@ -611,7 +634,9 @@ class AudioEngine:
         self._reached_end = False
         self._pcm_player.close()
         self.player.setPlaybackRate(1.0)
-        self._attach_player_audio(True)
+        # Bắt đầu với audio output đã tháo sẵn khi tốc độ 1x để _on_pcm_ready không phải gọi setAudioOutput(None)
+        # ngay giữa lúc Qt 6.11 FFmpeg đang khởi tạo/giải mã phần cứng (nguyên nhân gây deadlock luồng UI).
+        self._attach_player_audio(False)
         self.audio_output.setMuted(self._user_muted)
         self.audio_output.setVolume(self._user_volume)
 
