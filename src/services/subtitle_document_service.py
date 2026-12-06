@@ -465,21 +465,27 @@ class SubtitleDocumentService:
         new_text: str,
         *,
         allow_edge_trim: bool = True,
+        anchor: Optional[SubtitleBlock] = None,
     ) -> Tuple[bool, bool]:
         """
-        Đồng bộ `block.words` theo văn bản người dùng vừa sửa tay:
-        - Nếu cắt/xoá từ ở ĐẦU khối -> tự động dời `block.start` tới đúng `start` của từ đầu tiên còn lại.
-        - Nếu cắt/xoá từ ở CUỐI khối -> tự động co `block.end` về đúng `end` của từ cuối cùng còn lại.
-        - Nếu chỉ sửa chính tả (replace) -> giữ nguyên mốc khối và bảo toàn mốc từng từ.
+        Đồng bộ `block.words` theo văn bản người dùng vừa sửa tay (non-destructive khi truyền `anchor` gốc của phiên sửa):
+        - Nếu sửa chính tả 1–1 (hoặc xóa trắng rồi gõ lại nhờ `anchor`) -> giữ nguyên mốc MMS gốc và `words_source`.
+        - Nếu cắt/xoá từ ở ĐẦU / CUỐI khối -> tự động dời `block.start` / `block.end` về đúng mốc từ còn lại
+          (và tự hồi về mốc gốc nếu người dùng gõ lại trong cùng phiên sửa).
+        - Nếu chèn thêm từ mới hoặc tách 1 từ thành nhiều từ -> nội suy mượt tức thì nhưng hạ `words_source = ""`
+          để báo hiệu khối có từ mới chưa qua MMS.
         Trả về `(words_updated, timing_updated)`.
         """
         import difflib
 
         if getattr(block, "locked", False) or getattr(block, "disabled", False):
             return False, False
-        old_words = AcousticAligner.words_matching_tokens(block)
+        ref = anchor if anchor is not None else block
+        old_words = AcousticAligner.words_matching_tokens(ref)
         if not old_words:
             return False, False
+        prev_s_ms = block.start_ms
+        prev_e_ms = block.end_ms
         new_tokens = block_tokens(new_text)[0]
         if not new_tokens:
             block.words = None
@@ -493,25 +499,38 @@ class SubtitleDocumentService:
         new_norm = [_norm_tok(t) for t in new_tokens]
         matcher = difflib.SequenceMatcher(a=old_norm, b=new_norm, autojunk=False)
         opcodes = matcher.get_opcodes()
+        ref_src = getattr(ref, "words_source", "")
         if not any(tag == "equal" for tag, *_ in opcodes):
-            # Nếu vẫn giữ nguyên số từ (vd thay 1 từ "again" -> "once"), ánh xạ 1-1 giữ nguyên mốc từ & không đổi mốc khối
+            # Nếu vẫn giữ nguyên số từ (vd thay 1 từ "again" -> "once"), ánh xạ 1-1 giữ nguyên mốc từ & hồi mốc gốc
             if len(new_tokens) == len(old_words):
                 block.words = [Word(start=w.start, end=w.end, word=t) for w, t in zip(old_words, new_tokens)]
+                block.words_source = ref_src
+                if allow_edge_trim and (ref.start_ms != prev_s_ms or ref.end_ms != prev_e_ms):
+                    block.start = ref.start
+                    block.end = ref.end
+                    return True, True
                 return True, False
-            # Văn bản bị viết lại hoàn toàn khác độ dài -> giữ nguyên mốc khối, bỏ mốc từ cũ không còn khớp
+            # Văn bản bị viết lại hoàn toàn khác độ dài -> giữ mốc gốc, bỏ mốc từ cũ không còn khớp
             block.words = None
             block.words_source = ""
+            if allow_edge_trim and (ref.start_ms != prev_s_ms or ref.end_ms != prev_e_ms):
+                block.start = ref.start
+                block.end = ref.end
+                return True, True
             return True, False
 
-        b_start_s = block.start_ms / 1000.0
-        b_end_s = block.end_ms / 1000.0
+        b_start_s = ref.start_ms / 1000.0
+        b_end_s = ref.end_ms / 1000.0
         rebuilt: List[Word] = []
+        has_interpolated = False
         for tag, i1, i2, j1, j2 in opcodes:
             if tag == "equal":
                 for k in range(i2 - i1):
                     src = old_words[i1 + k]
                     rebuilt.append(Word(start=src.start, end=src.end, word=new_tokens[j1 + k]))
             elif tag == "replace":
+                if (i2 - i1) != (j2 - j1):
+                    has_interpolated = True
                 span_s = old_words[i1].start
                 span_e = old_words[i2 - 1].end
                 cnt = max(1, j2 - j1)
@@ -520,6 +539,7 @@ class SubtitleDocumentService:
                     ws = span_s + k * step
                     rebuilt.append(Word(start=ws, end=max(ws, ws + step), word=new_tokens[j1 + k]))
             elif tag == "insert":
+                has_interpolated = True
                 left = old_words[i1 - 1].end if i1 > 0 else b_start_s
                 right = old_words[i1].start if i1 < len(old_words) else b_end_s
                 cnt = max(1, j2 - j1)
@@ -533,12 +553,11 @@ class SubtitleDocumentService:
             block.words_source = ""
             return True, False
 
-        timing_updated = False
-        cur_s_ms = block.start_ms
-        cur_e_ms = block.end_ms
+        cur_s_ms = ref.start_ms if allow_edge_trim else prev_s_ms
+        cur_e_ms = ref.end_ms if allow_edge_trim else prev_e_ms
 
         # Bảo vệ khi người dùng đang xoá chữ để gõ thay thế (còn khoảng trắng dư ở đầu/cuối): không co mốc quá sớm
-        old_raw = block.text or ""
+        old_raw = ref.text or ""
         new_raw = new_text or ""
         pending_leading_type = (new_raw != new_raw.lstrip()) and (old_raw == old_raw.lstrip())
         pending_trailing_type = (new_raw != new_raw.rstrip()) and (old_raw == old_raw.rstrip())
@@ -554,9 +573,8 @@ class SubtitleDocumentService:
             and first_op[2] < len(old_words)
         ):
             cand_s = max(0, int(round(rebuilt[0].start * 1000)))
-            if cand_s <= cur_e_ms - 50 and cand_s != cur_s_ms:
+            if cand_s <= cur_e_ms - 50:
                 cur_s_ms = cand_s
-                timing_updated = True
 
         # Xoá thuần ở cuối khối -> co end về đúng end của từ cuối cùng còn lại
         last_op = opcodes[-1]
@@ -569,11 +587,11 @@ class SubtitleDocumentService:
             and last_op[1] > 0
         ):
             cand_e = max(cur_s_ms + 50, int(round(rebuilt[-1].end * 1000)))
-            if cand_e != cur_e_ms:
-                cur_e_ms = cand_e
-                timing_updated = True
+            cur_e_ms = cand_e
 
+        timing_updated = allow_edge_trim and (cur_s_ms != prev_s_ms or cur_e_ms != prev_e_ms)
         block.words = rebuilt
+        block.words_source = "interpolated" if has_interpolated else ref_src
         if timing_updated:
             block.start = SubtitleBlock.ms_to_srt_time(cur_s_ms)
             block.end = SubtitleBlock.ms_to_srt_time(cur_e_ms)
@@ -1150,13 +1168,97 @@ class SubtitleDocumentService:
         return (result, old_n, new_n) if changed else (blocks, 0, 0)
 
     @staticmethod
+    def align_blocks_mms(
+        blocks: List[SubtitleBlock],
+        audio_list: List[str],
+        target_indices: Optional[Set[int]] = None,
+    ) -> Tuple[List[SubtitleBlock], int]:
+        """
+        Căn lại mốc từng từ bằng MMS-300M cho đúng các khối chọn (KHÔNG tách/gộp/đổi chữ),
+        tự động lưu cập nhật vào word_timing_store và kẹp biên chống chồng lấn khối kế bên.
+        Trả về `(new_blocks, aligned_count)`.
+        """
+        if not blocks:
+            return blocks, 0
+        if not audio_list:
+            raise RechunkAudioError("Không có tệp âm thanh nguồn để căn mốc từ MMS.")
+
+        scope = [
+            i for i, b in enumerate(blocks)
+            if not _is_meta(b)
+            and not getattr(b, "locked", False)
+            and not getattr(b, "disabled", False)
+            and (b.text and b.text.strip())
+            and (target_indices is None or i in target_indices)
+        ]
+        if not scope:
+            return blocks, 0
+
+        subset = [blocks[i] for i in scope]
+        win_s = max(0.0, min(b.start_ms for b in subset) / 1000.0 - 1.5)
+        win_e = max(b.end_ms for b in subset) / 1000.0 + 1.5
+        aligned_sub = SubtitleDocumentService._align_blocks_with_mms(
+            subset,
+            audio_list,
+            {},
+            partial_window=(win_s, win_e),
+            mms_only_missing_words=False,
+        )
+        if len(aligned_sub) != len(scope):
+            return blocks, 0
+
+        new_blocks = list(blocks)
+        aligned_count = 0
+        for idx, orig_b, al_b in zip(scope, subset, aligned_sub):
+            if getattr(al_b, "words_source", "") != "mms" or not al_b.words:
+                continue
+            cand_s = al_b.start_ms
+            cand_e = al_b.end_ms
+            # Kẹp an toàn với khối liền trước / liền sau để không bao giờ tạo chồng lấn trên Timeline
+            for p_i in range(idx - 1, -1, -1):
+                pb = new_blocks[p_i]
+                if not _is_meta(pb) and not getattr(pb, "disabled", False):
+                    cand_s = max(cand_s, pb.end_ms)
+                    break
+            for n_i in range(idx + 1, len(new_blocks)):
+                nb = new_blocks[n_i]
+                if not _is_meta(nb) and not getattr(nb, "disabled", False):
+                    if nb.start_ms >= cand_s + 50:
+                        cand_e = min(cand_e, nb.start_ms)
+                    break
+            cand_e = max(cand_s + 50, cand_e)
+            s_sec, e_sec = cand_s / 1000.0, cand_e / 1000.0
+            clamped_words = [
+                Word(
+                    start=min(e_sec, max(s_sec, w.start)),
+                    end=min(e_sec, max(min(e_sec, max(s_sec, w.start)), w.end)),
+                    word=w.word,
+                )
+                for w in al_b.words
+            ]
+            updated = SubtitleBlock(
+                start=SubtitleBlock.ms_to_srt_time(cand_s),
+                end=SubtitleBlock.ms_to_srt_time(cand_e),
+                text=orig_b.text,
+                is_metadata=orig_b.is_metadata,
+                words=clamped_words,
+                words_source="mms",
+                source=orig_b.source or al_b.source,
+                locked=orig_b.locked,
+                disabled=orig_b.disabled,
+            )
+            new_blocks[idx] = updated
+            aligned_count += 1
+        return new_blocks, aligned_count
+
+    @staticmethod
     def _needs_mms_alignment(block: SubtitleBlock, *, only_missing_or_whisper: bool) -> bool:
         if not only_missing_or_whisper:
             return True
         if AcousticAligner.words_matching_tokens(block) is None:
             return True
-        # Nếu khối mới chỉ có mốc Whisper DTW thì vẫn cần nâng cấp lên MMS; đã có mốc MMS (hoặc đã căn) thì bỏ qua
-        return getattr(block, "words_source", "") == "whisper"
+        # Nếu khối mới chỉ có mốc Whisper DTW hoặc vừa có từ chèn thêm nội suy thì vẫn cần MMS căn lại chính xác
+        return getattr(block, "words_source", "") in ("whisper", "interpolated")
 
     @staticmethod
     def _align_blocks_with_mms(

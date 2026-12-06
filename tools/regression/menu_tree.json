@@ -93,6 +93,10 @@
    ]
   ],
   [
+   "Căn lại mốc từ MMS (2 câu đang chọn)",
+   true
+  ],
+  [
    "Kiểu chữ (2 câu đang chọn)",
    true,
    [
@@ -195,6 +199,10 @@
      true
     ]
    ]
+  ],
+  [
+   "Căn lại mốc từ MMS (In/Out (1 câu))",
+   true
   ],
   [
    "Kiểu chữ (In/Out (1 câu))",
@@ -319,6 +327,10 @@
      false
     ]
    ]
+  ],
+  [
+   "Căn lại mốc từ MMS (2 câu đang chọn)",
+   false
   ],
   [
    "Kiểu chữ (2 câu đang chọn)",

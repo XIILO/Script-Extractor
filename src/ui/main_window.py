@@ -264,6 +264,7 @@ class AppWindow(QMainWindow):
         canvas_h.generate_clips_requested.connect(self._regenerate_clips)
         canvas_h.caption_action_requested.connect(self._on_timeline_caption_action)
         self.script_editor_panel.vm.rechunk_finished.connect(self._on_rechunk_timeline_unlock)
+        self.script_editor_panel.vm.mms_align_finished.connect(self._on_rechunk_timeline_unlock)
         # commit chạy SAU mọi xử lý của thao tác (dời phụ đề theo clip...) nên hoãn tới vòng sự kiện kế
         self.media_studio.selection_deleted.connect(self._on_timeline_selection_deleted)
         self.media_studio.blocks_lock_changed.connect(self._on_timeline_blocks_lock_changed)
@@ -1962,6 +1963,9 @@ class AppWindow(QMainWindow):
             default_scope = scope_info if scope_info in scope_map else next(iter(scope_map))
             self._show_page(1)
             panel._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
+            return
+        elif action == "align_mms":
+            panel._action_align_mms(target_indices=target_indices, scope_label=scope_info)
             return
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}

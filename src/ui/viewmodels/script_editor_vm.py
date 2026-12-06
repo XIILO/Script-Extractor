@@ -44,6 +44,7 @@ class ScriptEditorViewModel(QObject):
     cut_preview_changed = Signal(int, int, str, str, int)  # (block_idx, char_pos, part1, part2, cut_ms)
     dirty_changed = Signal(bool)                        # Có thay đổi chưa xuất ra tệp
     rechunk_finished = Signal(int, int, str)            # số khối cũ, số khối mới (0 = không đổi), lỗi
+    mms_align_finished = Signal(int, str)               # số khối đã căn MMS, lỗi
 
     def __init__(self, parent: Optional[QObject] = None):
         super().__init__(parent)
@@ -63,6 +64,8 @@ class ScriptEditorViewModel(QObject):
         self._rechunk_job = None  # (signals, ảnh chụp khối lúc bấm) khi đang tái cấu trúc nền
         self._last_ui_edit_idx: int = -1
         self._last_ui_edit_ts: float = 0.0
+        # Mỏ neo bất biến của khối đang gõ (index, SubtitleBlock gốc) để sửa/xoá/gõ lại không bao giờ mất mốc MMS
+        self._edit_anchor: Optional[Tuple[int, SubtitleBlock]] = None
 
         # Bộ nhớ đệm Scrubbing Session
         self._is_in_scrub_session: bool = False
@@ -148,15 +151,19 @@ class ScriptEditorViewModel(QObject):
                 text_only_edit = (blk.start == start and blk.end == end and blk.text != text)
                 timing_auto_adjusted = False
                 if text_only_edit and not getattr(blk, "locked", False) and not getattr(blk, "disabled", False):
-                    if not blk.words:
-                        self._ensure_block_words([index])
-                        blk = self._blocks[index]
+                    if self._edit_anchor is None or self._edit_anchor[0] != index:
+                        if not blk.words:
+                            self._ensure_block_words([index])
+                            blk = self._blocks[index]
+                        self._edit_anchor = (index, SubtitleBlock.from_dict(blk.to_dict()))
+                    anchor_blk = self._edit_anchor[1]
                     from src.core.system_settings import SystemSettingsManager
                     edit_cfg = SystemSettingsManager().get_block_edit_config()
                     _w_upd, timing_auto_adjusted = SubtitleDocumentService.reconcile_block_text_edit(
                         blk,
                         text,
                         allow_edge_trim=bool(edit_cfg.get("edit_auto_trim_edges", True)),
+                        anchor=anchor_blk,
                     )
                     if timing_auto_adjusted:
                         safe_s, safe_e = self.resolve_timing_collision(index, blk.start_ms, blk.end_ms)
@@ -165,7 +172,25 @@ class ScriptEditorViewModel(QObject):
                     else:
                         blk.start = start
                         blk.end = end
+                    if (
+                        anchor_blk.words
+                        and blk.words
+                        and len(blk.words) == len(anchor_blk.words)
+                        and blk.words_source != "interpolated"
+                        and all(
+                            abs(w.start - aw.start) < 1e-6 and abs(w.end - aw.end) < 1e-6
+                            for w, aw in zip(blk.words, anchor_blk.words)
+                        )
+                    ):
+                        # Đã hoàn tất sửa chính tả 1:1 (mốc gốc bảo toàn nguyên vẹn):
+                        # cập nhật nhãn chữ vào anchor để các thao tác xoá/sửa nối tiếp không bị lệch diff
+                        anchor_blk.text = text
+                        anchor_blk.words = [
+                            Word(start=aw.start, end=aw.end, word=w.word)
+                            for w, aw in zip(blk.words, anchor_blk.words)
+                        ]
                 else:
+                    self._edit_anchor = None
                     blk.start = start
                     blk.end = end
                 blk.text = text
@@ -270,6 +295,7 @@ class ScriptEditorViewModel(QObject):
     def start_scrub_session(self, index: int):
         """Khởi động phiên kéo mốc thời gian: Lưu snapshot phục vụ Undo duy nhất 1 bước."""
         if 0 <= index < len(self._blocks):
+            self._edit_anchor = None
             self._is_in_scrub_session = True
             self._scrub_origin_start_ms = self._blocks[index].start_ms
             self._scrub_origin_end_ms = self._blocks[index].end_ms
@@ -337,6 +363,7 @@ class ScriptEditorViewModel(QObject):
         if not clean_indices or len(new_timings) != len(clean_indices):
             return False
 
+        self._edit_anchor = None
         self.save_snapshot()
         for k, (s_ms, e_ms) in enumerate(new_timings):
             real_idx = clean_indices[k]
@@ -356,6 +383,7 @@ class ScriptEditorViewModel(QObject):
         return True
 
     def _apply_block_timing_internal(self, index: int, start_ms: int, end_ms: int):
+        self._edit_anchor = None
         blk = self._blocks[index]
         old_s, old_e = blk.start_ms, blk.end_ms
         # Tịnh tiến nguyên khối trên Timeline -> dời luôn mốc từng từ đi cùng để tách/sửa chữ về sau không bị lệch
@@ -377,6 +405,7 @@ class ScriptEditorViewModel(QObject):
     def _apply_blocks(self, blocks: List[SubtitleBlock]) -> None:
         self._last_ui_edit_idx = -1
         self._last_ui_edit_ts = 0.0
+        self._edit_anchor = None
         self._blocks = blocks
         self._blocks_version += 1
         self._rebuild_markers_cache()
@@ -806,6 +835,7 @@ class ScriptEditorViewModel(QObject):
             return False, str(e)
 
     def eject_script(self) -> None:
+        self._edit_anchor = None
         self._blocks = []
         self._blocks_version += 1
         self._cached_markers.clear()
@@ -1036,6 +1066,50 @@ class ScriptEditorViewModel(QObject):
         logger.error(f"[Rechunk] UI nhận lỗi: {error}")
         msg = f"{error} Kịch bản giữ nguyên." if isinstance(error, RechunkAudioError) else f"Lỗi tái cấu trúc: {error}"
         self.rechunk_finished.emit(0, 0, msg)
+
+    def start_mms_align(self, audio_source=None, target_indices: Optional[Set[int]] = None) -> bool:
+        """Căn lại mốc từng từ bằng MMS-300M trên luồng phụ cho đúng các khối chọn (không tách/gộp/đổi chữ)."""
+        if self._rechunk_job is not None or not self._blocks:
+            return False
+
+        if isinstance(audio_source, (list, tuple)):
+            audio_list = [p for p in audio_source if os.path.exists(p)]
+        elif isinstance(audio_source, str) and os.path.exists(audio_source):
+            audio_list = [audio_source]
+        else:
+            audio_list = [p for p in self.active_audio_files if os.path.exists(p)]
+
+        work_blocks = [copy.copy(b) for b in self._blocks]
+        targets = set(target_indices) if target_indices else None
+        signals = FunctionTaskSignals(self)
+        signals.finished.connect(self._on_mms_align_done)
+        signals.failed.connect(self._on_mms_align_failed)
+        self._rechunk_job = (signals, [b.to_dict() for b in self._blocks])
+        QThreadPool.globalInstance().start(FunctionTask(
+            lambda: SubtitleDocumentService.align_blocks_mms(work_blocks, audio_list, target_indices=targets),
+            signals,
+        ))
+        return True
+
+    def _on_mms_align_done(self, result) -> None:
+        snapshot = self._finish_rechunk_job()
+        new_blocks, aligned_count = result
+        if aligned_count <= 0:
+            self.mms_align_finished.emit(0, "")
+            return
+        if [b.to_dict() for b in self._blocks] != snapshot:
+            self.mms_align_finished.emit(0, "Kịch bản đã thay đổi trong lúc căn mốc nên kết quả bị bỏ qua.")
+            return
+        self.save_snapshot()
+        self._apply_blocks(new_blocks)
+        self.mms_align_finished.emit(aligned_count, "")
+
+    def _on_mms_align_failed(self, error) -> None:
+        from src.core.logger import logger
+        self._finish_rechunk_job()
+        logger.error(f"[MMS Align] UI nhận lỗi: {error}")
+        msg = f"{error} Kịch bản giữ nguyên." if isinstance(error, RechunkAudioError) else f"Lỗi căn mốc từ MMS: {error}"
+        self.mms_align_finished.emit(0, msg)
 
     def inject_regenerated_blocks(self, start_ms: int, end_ms: int, new_blocks: List[SubtitleBlock]) -> int:
         """Xóa các block cũ trong vùng [start_ms, end_ms] và chèn block AI mới vào (kèm bù trừ timestamp)."""

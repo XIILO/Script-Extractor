@@ -222,6 +222,8 @@ class ScriptEditorPanel(QWidget):
             scope_map["all"] = (None, f"Toàn bộ kịch bản ({scopes['all_count']} câu)")
             default_scope = scope_info if scope_info in scope_map else next(iter(scope_map))
             self._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
+        elif action == "align_mms":
+            self._action_align_mms(target_indices=target_indices, scope_label=scope_info)
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             self._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)
@@ -360,6 +362,7 @@ class ScriptEditorPanel(QWidget):
         self.vm.single_block_timing_updated.connect(self.virtual_list.update_single_block_timing)
         self.virtual_list.block_updated.connect(self.vm.update_block_content_from_ui)
         self.vm.rechunk_finished.connect(self._on_rechunk_finished)
+        self.vm.mms_align_finished.connect(self._on_mms_align_finished)
 
     def _get_active_audio_sources(self) -> list[str]:
         active_audios = [p for p in (self.active_audio_files or self.vm.active_audio_files) if os.path.exists(p)]
@@ -491,6 +494,52 @@ class ScriptEditorPanel(QWidget):
         if self.editor_stack.currentIndex() == 1:
             self._set_doc_editor_text(self.vm._build_document_text())
         event_bus.notify.emit("success", f"{self._rechunk_label}: {old_count} khối → {new_count} khối", 3000)
+
+    def _action_align_mms(self, target_indices: set[int] | None = None, scope_label: str = ""):
+        if not self.vm.blocks:
+            return
+        if self.vm.is_rechunking:
+            event_bus.notify.emit("info", "Đang xử lý AI, vui lòng chờ xong lượt trước.", 2000)
+            return
+        if self.editor_stack.currentIndex() == 0:
+            self.vm.update_blocks_cache(self.virtual_list.get_blocks())
+        elif self.editor_stack.currentIndex() == 1:
+            self._doc_sync_timer.stop()
+            self.vm.sync_blocks_from_document_text(self.doc_editor.toPlainText())
+        active_audios = self._get_active_audio_sources()
+        if not active_audios:
+            event_bus.notify.emit(
+                "warning",
+                "Chưa có file âm thanh/video liên kết để căn mốc từ MMS. Hãy liên kết nguồn media trước.",
+                3500,
+            )
+            return
+        valid = {i for i in target_indices if 0 <= i < len(self.vm.blocks)} if target_indices is not None else None
+        if target_indices is not None and not valid:
+            return
+        label = scope_label or (f"{len(valid)} khối" if valid is not None else f"toàn bộ ({len(self.vm.blocks)} câu)")
+        self._mms_align_label = label
+        if self.vm.start_mms_align(audio_source=active_audios, target_indices=valid):
+            if self.media_studio:
+                self.media_studio.set_timeline_edit_locked(True, "Đang căn lại mốc từ MMS — tạm khoá chỉnh sửa timeline.")
+            event_bus.notify.emit("info", f"Đang căn lại mốc từ MMS ({label})...", 1800)
+
+    def _on_mms_align_finished(self, aligned_count: int, error: str):
+        if error:
+            event_bus.notify.emit("warning", error, 3500)
+            return
+        if aligned_count <= 0:
+            event_bus.notify.emit("info", "Không có khối nào được căn lại mốc từ MMS.", 2500)
+            return
+        if self.editor_stack.currentIndex() == 1:
+            self._set_doc_editor_text(self.vm._build_document_text())
+        lbl = getattr(self, "_mms_align_label", "")
+        suffix = f" ({lbl})" if lbl else ""
+        event_bus.notify.emit(
+            "success",
+            f"Đã căn lại mốc từ MMS cho {aligned_count} khối{suffix} (Ctrl+Z để hoàn tác).",
+            3000,
+        )
 
     def _get_toolbar_scope_info(self) -> tuple[str, bool]:
         sel = self.virtual_list.selected_indices if hasattr(self, "virtual_list") else set()

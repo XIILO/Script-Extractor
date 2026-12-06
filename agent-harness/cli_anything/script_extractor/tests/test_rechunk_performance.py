@@ -856,6 +856,157 @@ def test_prompt_echo_filtered_and_no_synthetic_prompt_when_dtw_off():
     assert TextSanitizer.is_hallucination("Thì chúng ta đã có từ vựng liên quan đến education.") is False
 
 
+def test_edit_session_anchor_restores_exact_mms_and_marks_interpolated():
+    from src.ui.viewmodels.script_editor_vm import ScriptEditorViewModel
+
+    _app = QApplication.instance() or QApplication([])
+    vm = ScriptEditorViewModel()
+    orig_words = [
+        Word(start=1.00, end=1.35, word="Hôn"),
+        Word(start=1.38, end=1.70, word="nay"),
+        Word(start=1.75, end=2.15, word="tời"),
+        Word(start=2.20, end=2.60, word="đẹp"),
+    ]
+    blk = SubtitleBlock.from_seconds(1.00, 2.60, "Hôn nay tời đẹp", words=orig_words, words_source="mms")
+    vm._blocks = [blk]
+    vm.current_file_path = "dummy.srt"
+
+    # 1. Xoá hẳn từ giữa bị sai chính tả ("tời") rồi gõ lại ("trời") trong cùng phiên sửa:
+    #    Edit-Session Anchor phải khôi phục đúng mốc MMS [1.75, 2.15] thay vì nội suy lại
+    vm.update_block_content_from_ui(0, "00:00:01,000", "00:00:02,600", "Hôn nay đẹp")
+    assert len(vm.blocks[0].words) == 3
+    assert vm.blocks[0].words_source == "mms"
+
+    vm.update_block_content_from_ui(0, "00:00:01,000", "00:00:02,600", "Hôn nay trời đẹp")
+    assert len(vm.blocks[0].words) == 4
+    assert vm.blocks[0].words[2].word == "trời"
+    assert abs(vm.blocks[0].words[2].start - 1.75) < 1e-6
+    assert abs(vm.blocks[0].words[2].end - 2.15) < 1e-6
+    assert vm.blocks[0].words_source == "mms"
+
+    # 2. Xoá hẳn từ đầu ("Hôn") làm start co về 1.38s, sau đó gõ lại ("Hôm"):
+    #    Anchor phải tự khôi phục cả start_ms=1000 lẫn mốc MMS [1.00, 1.35] của từ đầu
+    vm.update_block_content_from_ui(0, "00:00:01,000", "00:00:02,600", "nay trời đẹp")
+    assert vm.blocks[0].start_ms == 1380
+
+    vm.update_block_content_from_ui(0, "00:00:01,380", "00:00:02,600", "Hôm nay trời đẹp")
+    assert vm.blocks[0].start_ms == 1000
+    assert vm.blocks[0].words[0].word == "Hôm"
+    assert abs(vm.blocks[0].words[0].start - 1.00) < 1e-6
+    assert abs(vm.blocks[0].words[0].end - 1.35) < 1e-6
+    assert vm.blocks[0].words_source == "mms"
+
+    # 3. Xoá hẳn từ cuối ("đẹp") làm end co về 2.15s, rồi gõ lại ("đẹp!"):
+    #    Anchor phải khôi phục end_ms=2600 và mốc [2.20, 2.60]
+    vm.update_block_content_from_ui(0, "00:00:01,000", "00:00:02,600", "Hôm nay trời")
+    assert vm.blocks[0].end_ms == 2150
+
+    vm.update_block_content_from_ui(0, "00:00:01,000", "00:00:02,150", "Hôm nay trời đẹp!")
+    assert vm.blocks[0].end_ms == 2600
+    assert abs(vm.blocks[0].words[-1].start - 2.20) < 1e-6
+    assert abs(vm.blocks[0].words[-1].end - 2.60) < 1e-6
+    assert vm.blocks[0].words_source == "mms"
+
+    # 4. Chèn thêm từ mới ("rất") chưa từng có mốc MMS:
+    #    Nội suy mượt ngay lập tức VÀ đánh dấu words_source == "interpolated" để MMS biết cần căn lại
+    vm.update_block_content_from_ui(0, "00:00:01,000", "00:00:02,600", "Hôm nay trời rất đẹp!")
+    assert len(vm.blocks[0].words) == 5
+    assert vm.blocks[0].words[3].word == "rất"
+    assert vm.blocks[0].words_source == "interpolated"
+    assert SubtitleDocumentService._needs_mms_alignment(vm.blocks[0], only_missing_or_whisper=True) is True
+
+
+def test_align_blocks_mms_updates_only_selected_blocks_non_destructively(tmp_path, monkeypatch):
+    from src.audio import media_io
+    from src.services import word_timing_store
+
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"RIFF" + b"\x00" * 4096)
+    cache_root = tmp_path / "cache"
+    monkeypatch.setattr(word_timing_store, "cache_dir", lambda name: str(cache_root / name))
+
+    class _FakeAligner:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        @staticmethod
+        def is_available(_root):
+            return True
+
+        @staticmethod
+        def default_model_dir(root):
+            return os.path.join(root, "aligner", "mms_fa")
+
+        def align_blocks(self, _audio, subset):
+            # Giả lập MMS căn lại đúng từng từ của khối 1 (giữ nguyên \n), mép hơi lố ra ngoài để kiểm tra kẹp hàng xóm
+            # Chú ý local_shift = win_s = max(0, 2.05 - 1.5) = 0.55s -> 1.35+0.55=1.90s (<2.00s) và 3.40+0.55=3.95s (>3.80s)
+            b = subset[0]
+            return [
+                SubtitleBlock.from_seconds(
+                    1.35, 3.40, b.text,
+                    words=[
+                        Word(start=1.35, end=1.70, word="Hôm"),
+                        Word(start=1.75, end=2.10, word="nay"),
+                        Word(start=2.15, end=2.55, word="rất"),
+                        Word(start=2.60, end=3.40, word="đẹp"),
+                    ],
+                    source=b.source,
+                    words_source="mms",
+                )
+            ]
+
+    b0 = SubtitleBlock.from_seconds(
+        0.50, 2.00, "Khối trước",
+        words=[Word(0.50, 1.10, "Khối"), Word(1.15, 2.00, "trước")],
+        words_source="mms",
+        source=str(audio),
+    )
+    b1 = SubtitleBlock.from_seconds(
+        2.05, 3.70, "Hôm nay\nrất đẹp",
+        words=[
+            Word(2.05, 2.40, "Hôm"),
+            Word(2.40, 2.75, "nay"),
+            Word(2.75, 3.10, "rất"),
+            Word(3.10, 3.70, "đẹp"),
+        ],
+        words_source="interpolated",
+        source=str(audio),
+    )
+    b2 = SubtitleBlock.from_seconds(
+        3.80, 5.00, "Khối sau",
+        words=[Word(3.80, 4.30, "Khối"), Word(4.35, 5.00, "sau")],
+        words_source="mms",
+        source=str(audio),
+    )
+
+    samples = np.zeros(16000 * 6, dtype=np.int16)
+    with patch.object(media_io, "decode_pcm16_range", return_value=samples), \
+         patch("src.engines.ctc_aligner.CTCForcedAligner", _FakeAligner):
+        out, aligned = SubtitleDocumentService.align_blocks_mms([b0, b1, b2], [str(audio)], target_indices={1})
+    assert aligned == 1
+    assert len(out) == 3
+
+    # Khối 0 và 2 không nằm trong vùng chọn -> giữ nguyên tuyệt đối
+    assert out[0].start_ms == 500 and out[0].end_ms == 2000 and out[0].text == "Khối trước"
+    assert out[2].start_ms == 3800 and out[2].end_ms == 5000 and out[2].text == "Khối sau"
+
+    # Khối 1: giữ nguyên chữ gốc kể cả dấu xuống dòng \n, cập nhật words_source="mms", kẹp mép không đè khối 0 (2000ms) và khối 2 (3800ms)
+    assert out[1].text == "Hôm nay\nrất đẹp"
+    assert out[1].words_source == "mms"
+    assert out[1].start_ms == 2000
+    assert out[1].end_ms == 3800
+    assert [w.word for w in out[1].words] == ["Hôm", "nay", "rất", "đẹp"]
+    # 2.15 + 0.55 (local_shift) = 2.70s; 2.55 + 0.55 = 3.10s; và mọi từ nằm gọn trong [2.00s, 3.80s]
+    assert abs(out[1].words[2].start - 2.70) < 1e-3 and abs(out[1].words[2].end - 3.10) < 1e-3
+    assert out[1].words[0].start >= 2.00 - 1e-6 and out[1].words[-1].end <= 3.80 + 1e-6
+
+    # Kiểm tra đã lưu vào word_timing_store với nguồn "mms"
+    cached_words, cached_src, _ranges = word_timing_store.load_with_meta(str(audio))
+    assert cached_src == "mms"
+    assert any(w.word == "rất" and abs(w.start - 2.70) < 1e-3 for w in cached_words)
+
+
+
 
 
 

@@ -134,6 +134,14 @@ def populate_caption_edit_menu(
         rechunk_sub.setEnabled(False)
     menu.addMenu(rechunk_sub)
 
+    act_align_mms = menu.addAction(
+        get_icon("waveform", "text_secondary"),
+        f"Căn lại mốc từ MMS ({smart_label})",
+        lambda: on_action("align_mms", smart_indices, smart_label),
+    )
+    if is_locked:
+        act_align_mms.setEnabled(False)
+
     text_sub = QMenu(f"Kiểu chữ ({smart_label})", menu)
     text_sub.setIcon(get_icon("type", "text_secondary"))
     text_sub.addAction(
