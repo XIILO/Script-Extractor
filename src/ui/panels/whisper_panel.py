@@ -182,44 +182,10 @@ class WhisperPanel(BaseConfigPanel):
         )
         self._size_control(self.combo_lang)
 
-        from src.core.types import RuntimePaths
-        from src.engines.ctc_aligner import CTCForcedAligner
-        fa_available = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
-        self.chk_forced_alignment = AppleSwitch()
-        self.chk_forced_alignment.setChecked(False)
-        if fa_available:
-            fa_desc = "Căn chỉnh mốc từng từ (~15–25ms) bằng MMS-300M ONNX."
-        else:
-            self.chk_forced_alignment.setEnabled(False)
-            fa_desc = "Chưa có model MMS-300M tại models/aligner/mms_fa."
-
-        _off_start = PARAM_BOUNDARIES["off_start"]
-        _off_end = PARAM_BOUNDARIES["off_end"]
-        self.spin_off_start = ScrubSpinBox()
-        self.spin_off_start.setRange(int(_off_start.min_val * 1000), int(_off_start.max_val * 1000))
-        self.spin_off_start.setSingleStep(10)
-        self.spin_off_start.setSuffix(" ms")
-        self.spin_off_start.setSpecialValueText("0 ms")
-        self.spin_off_start.setValue(int(round(_off_start.default_val * 1000)))
-        self.spin_off_start.setToolTip("Cộng vào mốc bắt đầu (âm = sớm hơn, dương = muộn hơn).")
-        self._size_control(self.spin_off_start)
-
-        self.spin_off_end = ScrubSpinBox()
-        self.spin_off_end.setRange(int(_off_end.min_val * 1000), int(_off_end.max_val * 1000))
-        self.spin_off_end.setSingleStep(10)
-        self.spin_off_end.setSuffix(" ms")
-        self.spin_off_end.setSpecialValueText("0 ms")
-        self.spin_off_end.setValue(int(round(_off_end.default_val * 1000)))
-        self.spin_off_end.setToolTip("Cộng vào mốc kết thúc (dương = giữ lâu hơn, âm = tắt sớm hơn).")
-        self._size_control(self.spin_off_end)
-
         lay_core, _ = self._build_section_rows([
             ("Mẫu cấu hình", "Lưu và chuyển nhanh các bộ thông số.", preset_row),
             ("Mô hình AI", "Model lớn cho độ chính xác cao hơn.", self.combo_models),
             ("Ngôn ngữ gốc", "Chọn cố định hoặc tự nhận diện đa ngôn ngữ.", self.combo_lang),
-            ("Forced Alignment (MMS)", fa_desc, self.chk_forced_alignment),
-            ("Dời điểm bắt đầu", "Dịch mốc đầu mọi khối phụ đề (ms).", self.spin_off_start),
-            ("Dời điểm kết thúc", "Dịch mốc cuối mọi khối phụ đề (ms).", self.spin_off_end),
         ])
         sec_core.set_content_layout(lay_core)
         self.layout_content.addWidget(sec_core)
@@ -467,8 +433,8 @@ class WhisperPanel(BaseConfigPanel):
             "max_words": 15,
             "max_lines": 2,
             "pause_ms": 50,
-            "off_start": self.spin_off_start.value(),
-            "off_end": self.spin_off_end.value(),
+            "off_start": 0,
+            "off_end": 0,
             "without_ts": False,
             "add_metadata": False,
             "beam_size": self.spin_beam.value(),
@@ -484,7 +450,7 @@ class WhisperPanel(BaseConfigPanel):
             "vad_threshold": self.spin_vad_threshold.value(),
             "vad_silence_ms": self.spin_vad_silence.value(),
             "speech_pad_ms": self.spin_vad_pad.value(),
-            "forced_alignment": self.chk_forced_alignment.isChecked(),
+            "forced_alignment": False,
             "initial_prompt": self.entry_prompt.text()
         }
 
@@ -519,9 +485,6 @@ class WhisperPanel(BaseConfigPanel):
             self.spin_vad_threshold.setValue(float(p["vad_threshold"]))
             self.spin_vad_silence.setValue(int(p["vad_silence_ms"]))
             self.spin_vad_pad.setValue(int(p["speech_pad_ms"]))
-            self.chk_forced_alignment.setChecked(bool(p.get("forced_alignment", False)))
-            self.spin_off_start.setValue(int(p.get("off_start", 0)))
-            self.spin_off_end.setValue(int(p.get("off_end", 0)))
         finally:
             self._is_syncing_constraints = False
             self._sync_all_constraints()

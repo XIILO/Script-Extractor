@@ -108,7 +108,9 @@ DEFAULT_RECHUNK_CONFIG: Dict[str, Any] = {
     "llm_max_words": 12,
     "llm_max_chars_per_line": 42,
     "llm_max_lines": 2,
-    # Tuỳ chọn chung
+    # Dời mốc thời gian & Tuỳ chọn chung
+    "offset_start_ms": 0,
+    "offset_end_ms": 0,
     "scene_cut_aware": True,
     "auto_snap": True,
 }

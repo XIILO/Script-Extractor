@@ -420,20 +420,20 @@ def test_dashboard_list_alignment_and_no_forget_action(tmp_path):
 
 def test_settings_lazy_pages_and_full_width():
     """Đảm bảo Cài đặt chỉ dựng trang đang mở lúc khởi tạo (tốc độ nhanh) và không bó hẹp 780px thừa khoảng trắng."""
-    from src.ui.components.system_settings_dialog import SystemSettingsDialog
+    from src.ui.components.system_settings_dialog import SETTINGS_PAGES, SHORTCUTS_PAGE_INDEX, SystemSettingsDialog
 
     _app = _get_app()
     dlg = SystemSettingsDialog(None, ai_panel=None, start_page=0)
     try:
-        assert dlg._page_built == [True, False, False, False, False]
+        assert dlg._page_built == [True] + [False] * (len(SETTINGS_PAGES) - 1)
         dlg.resize(1120, 700)
         dlg.show()
         _app.processEvents()
         card = dlg.pages.widget(0).findChild(type(dlg.nav.parentWidget()), "settingsCard")
         assert card is not None and card.width() > 780
 
-        dlg.nav.setCurrentRow(4)
-        assert dlg._page_built[4] is True
+        dlg.nav.setCurrentRow(SHORTCUTS_PAGE_INDEX)
+        assert dlg._page_built[SHORTCUTS_PAGE_INDEX] is True
     finally:
         dlg.close()
 

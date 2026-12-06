@@ -650,6 +650,8 @@ class SubtitleDocumentService:
         scene_cut_aware: bool = False,
         use_mms_align: bool = False,
         mms_only_missing_words: bool = False,
+        offset_start_ms: int = 0,
+        offset_end_ms: int = 0,
         auto_snap: bool = False,
         snap_gap_ms: int = 800,
         snap_mode: str = "out",
@@ -765,6 +767,53 @@ class SubtitleDocumentService:
                         if not _same_blocks(snapped, sub):
                             result[rs:re_] = snapped
                             changed = True
+
+        if (offset_start_ms or offset_end_ms) and result:
+            off_s = int(offset_start_ms)
+            off_e = int(offset_end_ms)
+            target_set = (
+                {idx for rs, re_ in changed_ranges for idx in range(rs, re_)}
+                if partial_scope
+                else None
+            )
+            shifted: List[SubtitleBlock] = []
+            offset_changed = False
+            n_res = len(result)
+            for idx, b in enumerate(result):
+                if (
+                    _is_meta(b)
+                    or getattr(b, "locked", False)
+                    or getattr(b, "disabled", False)
+                    or (target_set is not None and idx not in target_set)
+                ):
+                    shifted.append(b)
+                    continue
+                new_s = max(0, b.start_ms + off_s)
+                if shifted:
+                    prev_b = shifted[-1]
+                    if not _is_meta(prev_b) and not getattr(prev_b, "disabled", False):
+                        new_s = max(new_s, prev_b.end_ms)
+                new_e = max(new_s + 50, b.end_ms + off_e)
+                # Không để mốc kết thúc chèn đè sang khối kế tiếp
+                if idx + 1 < n_res:
+                    nxt = result[idx + 1]
+                    if not _is_meta(nxt) and not getattr(nxt, "disabled", False):
+                        nxt_s = max(0, nxt.start_ms + (off_s if (target_set is None or (idx + 1) in target_set) else 0))
+                        if nxt_s > new_s + 50:
+                            new_e = min(new_e, nxt_s)
+                if new_s != b.start_ms or new_e != b.end_ms:
+                    nb = SubtitleBlock.from_seconds(
+                        new_s / 1000.0, new_e / 1000.0, b.text, words=b.words, source=b.source
+                    )
+                    nb.disabled = b.disabled
+                    nb.locked = b.locked
+                    shifted.append(nb)
+                    offset_changed = True
+                else:
+                    shifted.append(b)
+            if offset_changed:
+                result = shifted
+                changed = True
 
         if auto_snap and result:
             snap_targets = (

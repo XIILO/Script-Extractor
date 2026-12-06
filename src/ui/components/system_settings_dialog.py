@@ -11,6 +11,7 @@ from src.ui.icons import get_icon
 from src.ui.shortcut_engine import PowerToysKeySequenceEdit
 from src.ui.theme_manager import theme
 from src.ui.components.apple_switch import AppleSwitch
+from src.ui.components.scrub_spinbox import ScrubSpinBox
 from src.ui.components.segmented_control import SegmentedControl
 from src.ui.components.update_controller import UpdateController
 from src.core.event_bus import event_bus
@@ -30,11 +31,16 @@ CONTROL_H = 32
 SETTINGS_PAGES = (
     ("sun", "Giao diện"),
     ("sparkles", "Cấu hình AI"),
+    ("layers", "Rechunk"),
     ("link", "Premiere"),
     ("settings", "Hệ thống"),
     ("zap", "Phím tắt"),
 )
 AI_PAGE_INDEX = 1
+RECHUNK_PAGE_INDEX = 2
+PREMIERE_PAGE_INDEX = 3
+SYSTEM_PAGE_INDEX = 4
+SHORTCUTS_PAGE_INDEX = 5
 
 # Phím tắt nhóm theo đối tượng chịu tác động, để người dùng tìm theo "đang làm việc với cái gì"
 SHORTCUT_GROUPS = (
@@ -146,6 +152,7 @@ class SystemSettingsDialog(QDialog):
         self._page_builders = (
             self._page_appearance,
             self._page_ai,
+            self._page_rechunk,
             self._page_premiere,
             self._page_system,
             self._page_shortcuts,
@@ -413,6 +420,141 @@ class SystemSettingsDialog(QDialog):
             outer.addStretch(1)
         return page
 
+    @staticmethod
+    def _rechunk_spin(min_v: int, max_v: int, step: int, suffix: str = "", special: str = "") -> ScrubSpinBox:
+        sp = ScrubSpinBox()
+        sp.setRange(min_v, max_v)
+        sp.setSingleStep(step)
+        if suffix:
+            sp.setSuffix(suffix)
+        if special:
+            sp.setSpecialValueText(special)
+        sp.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        sp.setFixedSize(CONTROL_W, CONTROL_H)
+        return sp
+
+    def _page_rechunk(self) -> QWidget:
+        page, lay = self._make_page(
+            "Rechunk",
+            "Nơi cấu hình duy nhất cho chia lại câu, căn mốc từ (MMS), dời mốc và nối khối (Snap).",
+        )
+        self.chk_rc_auto_after_gen = AppleSwitch()
+        self.seg_rc_mode = SegmentedControl(["Nhịp thở", "Hiển thị", "Ngữ nghĩa"])
+        self.rc_mode_group = self.seg_rc_mode.group
+        self.rc_mode_group.idToggled.connect(lambda idx, chk: self._sync_rechunk_mode_cards(idx) if chk else None)
+
+        self._add_group(lay, "Tự động & Phương pháp", [
+            self._row(
+                "Tự chạy sau khi tạo phụ đề",
+                "Tự động chia lại câu bằng cấu hình dưới đây ngay khi trích xuất AI xong.",
+                self.chk_rc_auto_after_gen,
+            ),
+            self._row(
+                "Phương pháp chia câu",
+                "Chọn cách ngắt khối mặc định cho cả tự động lẫn thủ công.",
+                self.seg_rc_mode,
+            ),
+        ])
+
+        # --- Nhóm thông số Nhịp thở ---
+        self.seg_rc_way = SegmentedControl(["Chỉ chẻ thêm", "Gộp rồi ngắt"])
+        self.rc_way_group = self.seg_rc_way.group
+        self.spin_rc_dwell = self._rechunk_spin(40, 500, 10, " ms")
+        self.spin_rc_drop = self._rechunk_spin(20, 90, 5, " %")
+        self.spin_rc_cap = self._rechunk_spin(0, 30, 1, " từ", special="Không giới hạn")
+
+        try:
+            from src.engines.firered_vad import FireRedVadEngine
+            vad_ok = FireRedVadEngine.is_downloaded()
+        except Exception:
+            vad_ok = False
+        self.chk_rc_vad = AppleSwitch()
+        self.chk_rc_vad.setEnabled(vad_ok)
+
+        try:
+            from src.core.types import RuntimePaths
+            from src.engines.ctc_aligner import CTCForcedAligner
+            mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
+        except Exception:
+            mms_ok = False
+        self.chk_rc_mms = AppleSwitch()
+        self.chk_rc_mms.setEnabled(mms_ok)
+        mms_desc = (
+            "Căn chỉnh mốc từng từ (~15–25ms) bằng MMS-300M ONNX; tắt để chạy nhanh dưới 1 giây."
+            if mms_ok
+            else "Chưa có model MMS-300M tại models/aligner/mms_fa."
+        )
+        self.chk_rc_protect = AppleSwitch()
+
+        self._rc_smart_group = self._add_group(lay, "Thông số nhịp thở", [
+            self._row("Cách ngắt khối", "Chỉ chẻ thêm giữ biên cũ; Gộp rồi ngắt gom cụm liền nhau rồi chia lại.", self.seg_rc_way),
+            self._row("Khoảng nghỉ tối thiểu", "Thời lượng tối thiểu của khoảng lặng giữa các cụm từ.", self.spin_rc_dwell),
+            self._row("Độ sụt năng lượng", "Độ sâu sụt giảm so với đỉnh phát âm liền trước.", self.spin_rc_drop),
+            self._row("Trần độ dài (Hybrid)", "Câu vượt quá số từ này sẽ tự động chẻ mềm.", self.spin_rc_cap),
+            self._row("Lọc nhạc nền (FireRedVAD)", "Bắt khoảng nghỉ giọng nói kể cả khi có nhạc nền.", self.chk_rc_vad),
+            self._row("Forced Alignment (MMS-300M)", mms_desc, self.chk_rc_mms),
+            self._row("Bảo vệ từ nối tiếng Việt", "Tránh ngắt câu giữa từ ghép hoặc ngay sau từ nối.", self.chk_rc_protect),
+        ])
+
+        # --- Nhóm thông số Hiển thị ---
+        self.spin_rc_text_words = self._rechunk_spin(2, 30, 1, " từ")
+        self.spin_rc_text_cpl = self._rechunk_spin(0, 80, 2, " ký tự", special="Tự do")
+        self.spin_rc_text_lines = self._rechunk_spin(1, 3, 1, " dòng")
+        self.chk_rc_text_punct = AppleSwitch()
+        self._rc_text_group = self._add_group(lay, "Thông số hiển thị", [
+            self._row("Số từ tối đa / khối", "Giới hạn số từ trong một khối phụ đề.", self.spin_rc_text_words),
+            self._row("Ký tự tối đa / dòng (CPL)", "Giới hạn độ dài mỗi dòng (0 = tự do).", self.spin_rc_text_cpl),
+            self._row("Số dòng tối đa", "Số dòng hiển thị tối đa trên một khối.", self.spin_rc_text_lines),
+            self._row("Ngắt theo dấu câu (. , ? !)", "Ưu tiên ngắt tại dấu chấm, phẩy, hỏi, chấm than.", self.chk_rc_text_punct),
+        ])
+
+        # --- Nhóm thông số Ngữ nghĩa AI ---
+        self.spin_rc_llm_words = self._rechunk_spin(4, 25, 1, " từ")
+        self.spin_rc_llm_cpl = self._rechunk_spin(16, 60, 2, " ký tự")
+        self.spin_rc_llm_lines = self._rechunk_spin(1, 2, 1, " dòng")
+        self._rc_llm_group = self._add_group(lay, "Thông số ngữ nghĩa AI", [
+            self._row("Số từ tối đa / khối", "Dùng cấu hình API của AI Chat, giữ nguyên chữ và mốc gốc.", self.spin_rc_llm_words),
+            self._row("Ký tự tối đa / dòng (CPL)", "Độ dài mỗi dòng mục tiêu cho LLM chia câu.", self.spin_rc_llm_cpl),
+            self._row("Số dòng tối đa", "Số dòng tối đa trên một khối phụ đề.", self.spin_rc_llm_lines),
+        ])
+
+        # --- Nhóm Căn mốc & Nối khối (Snap) ---
+        self.spin_rc_off_start = self._rechunk_spin(-2000, 2000, 10, " ms", special="0 ms")
+        self.spin_rc_off_end = self._rechunk_spin(-2000, 5000, 10, " ms", special="0 ms")
+        self.chk_rc_scene_cut = AppleSwitch()
+        self.chk_rc_auto_snap = AppleSwitch()
+        self.cmb_rc_snap_mode = QComboBox()
+        self.cmb_rc_snap_mode.setFixedSize(CONTROL_W, CONTROL_H)
+        self.cmb_rc_snap_mode.addItem("Kéo đuôi khối trước", "out")
+        self.cmb_rc_snap_mode.addItem("Kéo đầu khối sau", "in")
+        self.cmb_rc_snap_mode.addItem("Chia đôi khoảng hở", "center")
+        self.spin_rc_snap_gap = self._rechunk_spin(50, 5000, 50, " ms")
+        self.chk_rc_auto_snap.toggled.connect(self._sync_rechunk_snap_controls)
+
+        self._add_group(lay, "Căn mốc & Nối khối (Snap)", [
+            self._row("Dời điểm bắt đầu", "Cộng vào mốc bắt đầu mọi khối (âm = sớm hơn, dương = muộn hơn).", self.spin_rc_off_start),
+            self._row("Dời điểm kết thúc", "Cộng vào mốc kết thúc mọi khối (tự kẹp không đè khối sau).", self.spin_rc_off_end),
+            self._row("Khớp chuyển cảnh video", "Dò cú cắt cảnh để tránh phụ đề vắt ngang lúc đổi cảnh.", self.chk_rc_scene_cut),
+            self._row("Tự động nối khối (Snap)", "Tự nối hai khối liền kề nếu khoảng hở nằm trong ngưỡng.", self.chk_rc_auto_snap),
+            self._row("Kiểu nối khối (Snap)", "Mép được kéo khi nối hai khối liền kề.", self.cmb_rc_snap_mode),
+            self._row("Ngưỡng nối khối (Snap)", "Bỏ qua khoảng lặng dài hơn ngưỡng này (dùng chung với Timeline).", self.spin_rc_snap_gap),
+        ])
+
+        lay.addStretch(1)
+        return page
+
+    def _sync_rechunk_mode_cards(self, mode_idx: int) -> None:
+        groups = (self._rc_smart_group, self._rc_text_group, self._rc_llm_group)
+        for i, (lbl, card) in enumerate(groups):
+            vis = (i == mode_idx)
+            if lbl is not None:
+                lbl.setVisible(vis)
+            card.setVisible(vis)
+
+    def _sync_rechunk_snap_controls(self, enabled: bool) -> None:
+        self.cmb_rc_snap_mode.setEnabled(bool(enabled))
+        self.spin_rc_snap_gap.setEnabled(bool(enabled))
+
     def _page_premiere(self) -> QWidget:
         page, lay = self._make_page("Premiere", "Kết nối với extension trong Adobe Premiere Pro qua máy chủ nội bộ.")
         self.chk_api_server = AppleSwitch()
@@ -529,10 +671,46 @@ class SystemSettingsDialog(QDialog):
             self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
         elif idx == 1:
             self.txt_model_dir.setText(cfg.custom_models_dir)
-        elif idx == 2:
+        elif idx == RECHUNK_PAGE_INDEX:
+            rc = self.manager.get_rechunk_config(
+                has_audio=True,
+                vad_available=self.chk_rc_vad.isEnabled(),
+                mms_available=self.chk_rc_mms.isEnabled(),
+            )
+            self.chk_rc_auto_after_gen.setChecked(bool(rc.get("auto_rechunk_after_generate", True)))
+            mode_idx = {"smart": 0, "text": 1, "llm": 2}.get(str(rc.get("mode", "smart")), 0)
+            self.rc_mode_group.button(mode_idx).setChecked(True)
+            self._sync_rechunk_mode_cards(mode_idx)
+
+            self.rc_way_group.button(1 if rc.get("merge_runs", True) else 0).setChecked(True)
+            self.spin_rc_dwell.setValue(int(rc.get("dwell_ms", 50)))
+            self.spin_rc_drop.setValue(int(round(float(rc.get("drop_ratio", 0.80)) * 100)))
+            self.spin_rc_cap.setValue(int(rc.get("hybrid_max_words", 8)))
+            self.chk_rc_vad.setChecked(bool(rc.get("use_vad_pacing", True)) and self.chk_rc_vad.isEnabled())
+            self.chk_rc_mms.setChecked(bool(rc.get("use_mms_align", False)) and self.chk_rc_mms.isEnabled())
+            self.chk_rc_protect.setChecked(bool(rc.get("protect_connectors", True)))
+
+            self.spin_rc_text_words.setValue(int(rc.get("max_words", 14)))
+            self.spin_rc_text_cpl.setValue(int(rc.get("max_chars_per_line", 42) or 0))
+            self.spin_rc_text_lines.setValue(int(rc.get("max_lines", 2)))
+            self.chk_rc_text_punct.setChecked(bool(rc.get("use_punctuation", True)))
+
+            self.spin_rc_llm_words.setValue(int(rc.get("llm_max_words", 12)))
+            self.spin_rc_llm_cpl.setValue(int(rc.get("llm_max_chars_per_line", 42)))
+            self.spin_rc_llm_lines.setValue(int(rc.get("llm_max_lines", 2)))
+
+            self.spin_rc_off_start.setValue(int(rc.get("offset_start_ms", 0)))
+            self.spin_rc_off_end.setValue(int(rc.get("offset_end_ms", 0)))
+            self.chk_rc_scene_cut.setChecked(bool(rc.get("scene_cut_aware", True)))
+            self.chk_rc_auto_snap.setChecked(bool(rc.get("auto_snap", True)))
+            snap_idx = self.cmb_rc_snap_mode.findData(str(rc.get("snap_mode", "out")))
+            self.cmb_rc_snap_mode.setCurrentIndex(snap_idx if snap_idx >= 0 else 0)
+            self.spin_rc_snap_gap.setValue(int(rc.get("snap_gap_ms", 800)))
+            self._sync_rechunk_snap_controls(self.chk_rc_auto_snap.isChecked())
+        elif idx == PREMIERE_PAGE_INDEX:
             self.chk_api_server.setChecked(cfg.enable_api_server)
             self.spin_api_port.setValue(cfg.api_server_port)
-        elif idx == 3:
+        elif idx == SYSTEM_PAGE_INDEX:
             self.chk_auto_cleanup.setChecked(cfg.auto_cleanup_temp_files)
             self.chk_auto_update.setChecked(getattr(cfg, "auto_check_updates", True))
             self.spin_max_history.setValue(cfg.max_history_steps)
@@ -540,7 +718,7 @@ class SystemSettingsDialog(QDialog):
             placement = getattr(cfg, "srt_drop_placement", "ask")
             idx_p = self.cmb_srt_drop_placement.findData(placement)
             self.cmb_srt_drop_placement.setCurrentIndex(idx_p if idx_p >= 0 else 0)
-        elif idx == 4:
+        elif idx == SHORTCUTS_PAGE_INDEX:
             sc_data = cfg.shortcuts or DEFAULT_SHORTCUTS
             for key_name, edit in self._shortcut_edits.items():
                 raw_seq = sc_data.get(key_name, DEFAULT_SHORTCUTS.get(key_name, ""))
@@ -619,7 +797,7 @@ class SystemSettingsDialog(QDialog):
 
     def _action_save(self):
         cfg = self.manager.settings
-        if self._page_built[4]:
+        if self._page_built[SHORTCUTS_PAGE_INDEX]:
             updated_sc = {}
             seen: dict[str, str] = {}
             for key_name, edit in self._shortcut_edits.items():
@@ -647,12 +825,40 @@ class SystemSettingsDialog(QDialog):
             cfg.theme_mode = THEME_MODES[self.theme_group.checkedId()]
             cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
             cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
-        if self._page_built[1]:
+        if self._page_built[AI_PAGE_INDEX]:
             cfg.custom_models_dir = self.txt_model_dir.text().strip()
-        if self._page_built[2]:
+        if self._page_built[RECHUNK_PAGE_INDEX]:
+            mode_map = {0: "smart", 1: "text", 2: "llm"}
+            rc_mode = mode_map.get(self.rc_mode_group.checkedId(), "smart")
+            rc_payload = {
+                "mode": rc_mode,
+                "merge_runs": self.rc_way_group.checkedId() == 1,
+                "dwell_ms": int(self.spin_rc_dwell.value()),
+                "drop_ratio": self.spin_rc_drop.value() / 100.0,
+                "hybrid_max_words": int(self.spin_rc_cap.value()),
+                "use_vad_pacing": self.chk_rc_vad.isChecked() and self.chk_rc_vad.isEnabled(),
+                "use_mms_align": self.chk_rc_mms.isChecked() and self.chk_rc_mms.isEnabled(),
+                "protect_connectors": self.chk_rc_protect.isChecked(),
+                "max_words": int(self.spin_rc_text_words.value()),
+                "max_chars_per_line": int(self.spin_rc_text_cpl.value()),
+                "max_lines": int(self.spin_rc_text_lines.value()),
+                "use_punctuation": self.chk_rc_text_punct.isChecked(),
+                "llm_max_words": int(self.spin_rc_llm_words.value()),
+                "llm_max_chars_per_line": int(self.spin_rc_llm_cpl.value()),
+                "llm_max_lines": int(self.spin_rc_llm_lines.value()),
+                "offset_start_ms": int(self.spin_rc_off_start.value()),
+                "offset_end_ms": int(self.spin_rc_off_end.value()),
+                "scene_cut_aware": self.chk_rc_scene_cut.isChecked(),
+                "auto_snap": self.chk_rc_auto_snap.isChecked(),
+            }
+            cfg.rechunk_config = self.manager._coerce("rechunk_config", rc_payload)
+            cfg.auto_rechunk_after_generate = self.chk_rc_auto_after_gen.isChecked()
+            cfg.snap_mode = str(self.cmb_rc_snap_mode.currentData() or "out")
+            cfg.snap_gap_ms = int(self.spin_rc_snap_gap.value())
+        if self._page_built[PREMIERE_PAGE_INDEX]:
             cfg.enable_api_server = self.chk_api_server.isChecked()
             cfg.api_server_port = self.spin_api_port.value()
-        if self._page_built[3]:
+        if self._page_built[SYSTEM_PAGE_INDEX]:
             cfg.auto_cleanup_temp_files = self.chk_auto_cleanup.isChecked()
             cfg.auto_check_updates = self.chk_auto_update.isChecked()
             cfg.max_history_steps = self.spin_max_history.value()

@@ -287,6 +287,7 @@ class AppWindow(QMainWindow):
         self.script_editor_panel.ai_panel_toggle_requested.connect(self._toggle_ai_panel)
         self.script_editor_panel.autoedit_transition_requested.connect(self._action_transition_to_autoedit)
         self.script_editor_panel.regenerate_requested.connect(self._handle_regenerate_request)
+        self.script_editor_panel.rechunk_settings_requested.connect(self._open_rechunk_settings)
         event_bus.script_modified.connect(self._sync_primary_action_state)
         script_page = self._wrap_page(self.script_editor_panel, toolbar=self.script_editor_panel.toolbar)
         self.script_editor_panel.vm.dirty_changed.connect(
@@ -2540,13 +2541,18 @@ class AppWindow(QMainWindow):
         self.queue_panel._update_control_states()
         self._sync_primary_action_state()
 
+    def _open_rechunk_settings(self) -> None:
+        from src.ui.components.system_settings_dialog import RECHUNK_PAGE_INDEX
+        self._open_system_settings_dialog(RECHUNK_PAGE_INDEX)
+
     def _auto_rechunk_after_generate(
         self,
         target_indices: set[int] | None = None,
         scope_label: str = "toàn bộ",
     ) -> None:
-        """Tự động chạy cấu hình Rechunk mặc định sau khi trích xuất xong (cấu hình tại tab Rechunk)."""
+        """Tự động chạy cấu hình Rechunk mặc định sau khi trích xuất xong (cấu hình duy nhất tại Cài đặt -> Rechunk)."""
         from src.core.system_settings import SystemSettingsManager
+        from src.ui.panels.scripteditor.rechunk_dialog import build_rechunk_runtime_config
         mgr = SystemSettingsManager()
         if not getattr(mgr.settings, "auto_rechunk_after_generate", True):
             return
@@ -2556,33 +2562,12 @@ class AppWindow(QMainWindow):
         if target_indices is not None and not target_indices:
             return
         has_audio = bool(panel._get_active_audio_sources())
-        try:
-            from src.engines.firered_vad import FireRedVadEngine
-            vad_ok = FireRedVadEngine.is_downloaded()
-        except Exception:
-            vad_ok = False
-        try:
-            from src.core.types import RuntimePaths
-            from src.engines.ctc_aligner import CTCForcedAligner
-            mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
-        except Exception:
-            mms_ok = False
-
-        cfg = mgr.get_rechunk_config(has_audio=has_audio, vad_available=vad_ok, mms_available=mms_ok)
-        mode = cfg.get("mode", "smart")
-        if mode == "llm":
-            cfg["max_words"] = int(cfg.get("llm_max_words", 12))
-            cfg["max_chars_per_line"] = int(cfg.get("llm_max_chars_per_line", 42))
-            cfg["max_lines"] = int(cfg.get("llm_max_lines", 2))
-            cfg["label"] = "Ngữ nghĩa AI"
-        elif mode == "text":
-            cfg["label"] = "Chuẩn hiển thị"
-        else:
-            cfg["label"] = "Nhịp thở AI" + (" (gộp rồi ngắt)" if cfg.get("merge_runs", True) else "")
-            # ASR vừa xuất sẵn mốc từng từ: tránh chạy lại MMS-300M 40-50s lần nữa trừ khi khối thiếu mốc từ
-            cfg["mms_only_missing_words"] = True
-
-        logger.info(f"[AutoRechunk] Tự động tái cấu trúc sau tạo phụ đề (mode={mode}, {scope_label})")
+        cfg = build_rechunk_runtime_config(
+            has_audio=has_audio,
+            scope="selected" if target_indices else "all",
+            auto_after_generate=True,
+        )
+        logger.info(f"[AutoRechunk] Tự động tái cấu trúc sau tạo phụ đề (mode={cfg.get('mode')}, {scope_label})")
         if panel.editor_stack.currentIndex() == 0:
             panel.vm.update_blocks_cache(panel.virtual_list.get_blocks())
         panel._apply_rechunk(cfg, target_indices, scope_label)

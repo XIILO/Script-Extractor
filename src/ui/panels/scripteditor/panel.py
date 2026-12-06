@@ -28,6 +28,7 @@ class ScriptEditorPanel(QWidget):
     config_toggle_requested = Signal()
     ai_panel_toggle_requested = Signal()
     autoedit_transition_requested = Signal()
+    rechunk_settings_requested = Signal()
     regenerate_requested = Signal(int, int)
 
     def __init__(self, media_studio=None, parent=None):
@@ -411,14 +412,10 @@ class ScriptEditorPanel(QWidget):
                                      scope_options=scope_options,
                                      default_scope=default_scope,
                                      parent=self)
-        dialog.save_defaults_requested.connect(
-            lambda: event_bus.notify.emit("success", "Đã lưu cấu hình Rechunk mặc định.", 2500)
-        )
+        dialog.open_settings_requested.connect(self.rechunk_settings_requested.emit)
 
         def _on_accept(d: RechunkEngineDialog):
-            from src.core.system_settings import SystemSettingsManager
             cfg = d.get_configuration()
-            SystemSettingsManager().save_rechunk_config(cfg)
             chosen = cfg.get("scope", default_scope)
             targets, label = scope_map.get(chosen, scope_map[default_scope])
             self._apply_rechunk(cfg, targets, label)
@@ -469,6 +466,8 @@ class ScriptEditorPanel(QWidget):
         from src.core.system_settings import SystemSettingsManager
         sys_cfg = SystemSettingsManager().settings
         params.update(
+            offset_start_ms=int(cfg.get("offset_start_ms", 0)),
+            offset_end_ms=int(cfg.get("offset_end_ms", 0)),
             auto_snap=bool(cfg.get("auto_snap", True)),
             snap_gap_ms=int(cfg.get("snap_gap_ms") or getattr(sys_cfg, "snap_gap_ms", 800)),
             snap_mode=str(cfg.get("snap_mode") or getattr(sys_cfg, "snap_mode", "out") or "out"),

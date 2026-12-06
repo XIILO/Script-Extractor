@@ -1,34 +1,42 @@
 # -*- coding: utf-8 -*-
-"""Kiểm thử hồi quy cho tối ưu hoá tốc độ Rechunk, cấu hình tập trung tại RechunkEngineDialog và gom cửa sổ CTC."""
+"""Kiểm thử hồi quy cho tối ưu hoá Rechunk, đề mục Cài đặt -> Rechunk duy nhất và gom cửa sổ CTC."""
 from __future__ import annotations
 
 import os
 from unittest.mock import patch
 
 import numpy as np
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMenu
 
-from src.core.system_settings import SystemSettingsManager
+from src.core.system_settings import SystemSettings, SystemSettingsManager
 from src.core.types import SubtitleBlock, Word
 from src.engines.ctc_aligner import CTCForcedAligner
 from src.services.subtitle_document_service import SubtitleDocumentService
 from src.ui.components.caption_menu import populate_caption_edit_menu
-from src.ui.components.system_settings_dialog import SystemSettingsDialog
+from src.ui.components.system_settings_dialog import (
+    RECHUNK_PAGE_INDEX,
+    SETTINGS_PAGES,
+    SYSTEM_PAGE_INDEX,
+    SystemSettingsDialog,
+)
 from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog
+from src.ui.panels.whisper_panel import WhisperPanel
+from src.ui.theme import APP_QSS
+from src.ui.theme_manager import theme
 
 
 def test_unified_rechunk_config_defaults_and_persistence(tmp_path):
     cfg_path = str(tmp_path / "sys_cfg.json")
     mgr = SystemSettingsManager.__new__(SystemSettingsManager)
     mgr.config_path = cfg_path
-    from src.core.system_settings import SystemSettings
     mgr.settings = SystemSettings()
 
     cfg = mgr.get_rechunk_config(has_audio=True, vad_available=True, mms_available=True)
     assert cfg["mode"] == "smart"
     assert cfg["auto_rechunk_after_generate"] is True
     assert cfg["use_mms_align"] is False
+    assert cfg["offset_start_ms"] == 0
+    assert cfg["offset_end_ms"] == 0
     assert cfg["snap_mode"] == "out"
     assert cfg["snap_gap_ms"] == 800
 
@@ -38,6 +46,8 @@ def test_unified_rechunk_config_defaults_and_persistence(tmp_path):
         "max_chars_per_line": 32,
         "max_lines": 1,
         "use_punctuation": False,
+        "offset_start_ms": -50,
+        "offset_end_ms": 300,
         "snap_mode": "center",
         "snap_gap_ms": 650,
         "auto_rechunk_after_generate": False,
@@ -52,6 +62,8 @@ def test_unified_rechunk_config_defaults_and_persistence(tmp_path):
     assert loaded["max_chars_per_line"] == 32
     assert loaded["max_lines"] == 1
     assert loaded["use_punctuation"] is False
+    assert loaded["offset_start_ms"] == -50
+    assert loaded["offset_end_ms"] == 300
     assert loaded["snap_mode"] == "center"
     assert loaded["snap_gap_ms"] == 650
     assert loaded["auto_rechunk_after_generate"] is False
@@ -79,44 +91,96 @@ def test_caption_menu_removes_quick_presets_and_keeps_scopes():
     assert any("Toàn bộ" in t for t in sub_titles)
 
 
-def test_rechunk_dialog_consolidated_aligned_and_settings_clean():
+def test_single_source_rechunk_settings_page_and_compact_card():
     app = QApplication.instance() or QApplication([])
-    sys_dlg = SystemSettingsDialog()
-    sys_dlg._ensure_page_built(3)
+    if not getattr(theme, "_installed", False):
+        theme.install(app, APP_QSS, "light")
+
+    assert SETTINGS_PAGES[RECHUNK_PAGE_INDEX][1] == "Rechunk"
+
+    # 1. WhisperPanel không còn trùng Forced Alignment / Dời điểm đầu-cuối
+    ai_panel = WhisperPanel()
+    assert not hasattr(ai_panel, "chk_forced_alignment")
+    assert not hasattr(ai_panel, "spin_off_start")
+    assert not hasattr(ai_panel, "spin_off_end")
+    ai_panel.close()
+    ai_panel.deleteLater()
+
+    # 2. SystemSettingsDialog: trang Hệ thống sạch, trang Rechunk có đủ thông số thẳng cột
+    sys_dlg = SystemSettingsDialog(start_page=RECHUNK_PAGE_INDEX)
+    sys_dlg._ensure_page_built(SYSTEM_PAGE_INDEX)
     assert not hasattr(sys_dlg, "chk_auto_rechunk")
     assert not hasattr(sys_dlg, "cmb_snap_mode")
     assert not hasattr(sys_dlg, "spin_snap_gap")
-    sys_dlg.close()
-    sys_dlg.deleteLater()
-    app.processEvents()
 
+    sys_dlg.resize(900, 680)
+    sys_dlg.show()
+    app.processEvents()
+    try:
+        sys_dlg.rc_mode_group.button(0).setChecked(True)
+        app.processEvents()
+        ctrls = [
+            sys_dlg.spin_rc_dwell,
+            sys_dlg.spin_rc_drop,
+            sys_dlg.spin_rc_cap,
+            sys_dlg.spin_rc_off_start,
+            sys_dlg.spin_rc_off_end,
+            sys_dlg.cmb_rc_snap_mode,
+            sys_dlg.spin_rc_snap_gap,
+        ]
+        xs = {c.mapTo(sys_dlg, c.rect().topLeft()).x() for c in ctrls}
+        ws = {c.width() for c in ctrls}
+        assert len(xs) == 1
+        assert len(ws) == 1
+    finally:
+        sys_dlg.close()
+        sys_dlg.deleteLater()
+        app.processEvents()
+
+    # 3. Thẻ Rechunk trong tab Kịch bản gọn nhẹ, không nhân đôi ô cấu hình và phát tín hiệu mở Cài đặt
     dlg = RechunkEngineDialog(
         has_audio=True,
         scope_options=[("selected", "2 khối đang chọn"), ("all", "Toàn bộ (5 khối)")],
         default_scope="selected",
     )
-    dlg.btn_grp.button(0).setChecked(True)
-    dlg.resize(320, dlg.sizeHint().height())
+    opened = []
+    dlg.open_settings_requested.connect(lambda: opened.append(True))
+    dlg.resize(300, dlg.sizeHint().height())
     dlg.show()
     app.processEvents()
     try:
-        # Không còn dropdown preset nền tảng trong Chuẩn hiển thị
         assert not hasattr(dlg, "cmb_preset")
-        # Đảm bảo toàn bộ placeholder màu QSS dịch hợp lệ qua ThemeManager (vd @{outline_variant})
-        from src.ui.theme_manager import theme
-        for w in dlg.findChildren(type(dlg._divider(dlg))):
-            if w.styleSheet():
-                assert "@{" not in theme.translate(w.styleSheet())
-        # Các ô nhập bên phải cùng 1 bề rộng thẳng hàng
-        ctrls = [dlg.spin_smart_dwell, dlg.spin_smart_drop, dlg.spin_smart_cap, dlg.cmb_snap_mode, dlg.spin_snap_gap]
-        xs = {c.mapTo(dlg, c.rect().topLeft()).x() for c in ctrls}
-        ws = {c.width() for c in ctrls}
-        assert len(xs) == 1
-        assert len(ws) == 1
+        assert not hasattr(dlg, "spin_smart_dwell")
+        assert dlg.lbl_summary_title.text().strip()
+        assert dlg.lbl_summary_detail.text().strip()
+        dlg.btn_config.click()
+        assert opened == [True]
     finally:
         dlg.close()
         dlg.deleteLater()
         app.processEvents()
+
+
+def test_rechunk_applies_timestamp_offsets_without_overlap():
+    blocks = [
+        SubtitleBlock.from_seconds(1.0, 2.0, "Cau mot"),
+        SubtitleBlock.from_seconds(2.5, 4.0, "Cau hai"),
+    ]
+    out, old_n, new_n = SubtitleDocumentService.rechunk_blocks(
+        blocks,
+        [],
+        method="text",
+        max_words=15,
+        offset_start_ms=-100,
+        offset_end_ms=1000,
+        auto_snap=False,
+    )
+    assert old_n == 2 and new_n == 2
+    assert out[0].start_ms == 900
+    # Không được đè qua đầu khối 2 (2500 - 100 = 2400)
+    assert out[0].end_ms == 2400
+    assert out[1].start_ms == 2400
+    assert out[1].end_ms == 5000
 
 
 def test_mms_only_missing_words_skips_already_aligned_blocks(tmp_path):
