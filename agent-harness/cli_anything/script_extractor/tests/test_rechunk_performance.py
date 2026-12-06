@@ -699,5 +699,119 @@ def test_mms_auto_download_atomic_and_sha256_verified(tmp_path, monkeypatch):
     assert CTCForcedAligner.is_available(bad_root) is False
 
 
+def test_block_edit_config_split_modes_offsets_snap_and_merge_rules():
+    words = [
+        Word(start=1.00, end=1.40, word="Vâng,"),
+        Word(start=2.20, end=2.60, word="hôm"),
+        Word(start=2.65, end=3.00, word="nay"),
+        Word(start=3.10, end=3.60, word="đi"),
+    ]
+    blk = SubtitleBlock.from_seconds(1.00, 3.60, "Vâng, hôm nay đi", words=words, words_source="mms")
+
+    # 1. Cắt chỉ nửa phải ("right"): nửa trái giữ nguyên playhead 1650ms, nửa phải dịch tới 2200ms
+    p_right, _ = SubtitleDocumentService.split_block_at_time([blk], 1650, edit_config={"split_align_target": "right"})
+    assert p_right[0].end_ms == 1650 and p_right[1].start_ms == 2200
+
+    # 2. Cắt chỉ nửa trái ("left"): nửa trái co về 1400ms, nửa phải giữ nguyên playhead 1650ms
+    p_left, _ = SubtitleDocumentService.split_block_at_time([blk], 1650, edit_config={"split_align_target": "left"})
+    assert p_left[0].end_ms == 1400 and p_left[1].start_ms == 1650
+
+    # 3. Giữ nguyên tại playhead ("none"): cả hai dừng ở 1650ms
+    p_none, _ = SubtitleDocumentService.split_block_at_time([blk], 1650, edit_config={"split_align_target": "none"})
+    assert p_none[0].end_ms == 1650 and p_none[1].start_ms == 1650
+
+    # 4. Cả hai nửa + Offset đầu nửa phải (-50ms) & Offset đuôi nửa trái (+100ms) + không viết hoa
+    p_off, _ = SubtitleDocumentService.split_block_at_time(
+        [blk], 1650,
+        edit_config={
+            "split_align_target": "both",
+            "split_offset_start_ms": -50,
+            "split_offset_end_ms": 100,
+            "split_capitalize_second": False,
+        },
+    )
+    assert p_off[0].end_ms == 1500
+    assert p_off[1].start_ms == 2150
+    assert p_off[1].text.startswith("hôm")
+
+    # 5. Khít mép sau khi cắt (split_keep_gap_snap=True, snap_mode="out"): đuôi nửa trái chạm đúng start nửa phải 2200ms
+    p_snap, _ = SubtitleDocumentService.split_block_at_time(
+        [blk], 1650,
+        edit_config={"split_align_target": "both", "split_keep_gap_snap": True, "snap_mode": "out"},
+    )
+    assert p_snap[0].end_ms == 2200 and p_snap[1].start_ms == 2200
+
+    # 6. Gộp khối chế độ "tight_mms" + offset + không hạ chữ thường + kẹp chống đè khối lân cận
+    prev_b = SubtitleBlock.from_seconds(0.0, 1.05, "Trước")
+    b_a = SubtitleBlock.from_seconds(1.05, 1.80, "Vâng,", words=[Word(1.10, 1.40, "Vâng,")], words_source="mms")
+    b_b = SubtitleBlock.from_seconds(1.80, 3.90, "Hà Nội", words=[Word(2.20, 2.60, "Hà"), Word(2.65, 3.20, "Nội")], words_source="mms")
+    next_b = SubtitleBlock.from_seconds(3.35, 4.50, "Sau")
+    merged, f_idx = SubtitleDocumentService.merge_blocks(
+        [prev_b, b_a, b_b, next_b],
+        {1, 2},
+        edit_config={
+            "merge_timing_mode": "tight_mms",
+            "merge_offset_start_ms": -100,   # 1100 - 100 = 1000 -> bị kẹp >= prev_b.end_ms (1050)
+            "merge_offset_end_ms": 300,      # 3200 + 300 = 3500 -> bị kẹp <= next_b.start_ms (3350)
+            "merge_lowercase_joined": False,
+        },
+    )
+    assert f_idx == 1 and len(merged) == 3
+    assert merged[1].start_ms == 1050
+    assert merged[1].end_ms == 3350
+    assert merged[1].text == "Vâng, Hà Nội"
+
+    # 7. Tắt edit_auto_trim_edges -> xoá từ đầu đồng bộ words nhưng giữ nguyên start/end
+    blk_edit = SubtitleBlock.from_dict(blk.to_dict())
+    _wu, t_chg = SubtitleDocumentService.reconcile_block_text_edit(
+        blk_edit, "hôm nay đi", allow_edge_trim=False
+    )
+    assert t_chg is False
+    assert blk_edit.start_ms == 1000 and len(blk_edit.words) == 3
+
+
+def test_block_edit_settings_tab_roundtrip(tmp_path):
+    from src.core.system_settings import SystemSettingsManager
+    from src.ui.components.system_settings_dialog import SystemSettingsDialog, BLOCK_EDIT_PAGE_INDEX
+
+    _app = QApplication.instance() or QApplication([])
+    mgr = SystemSettingsManager()
+    orig_be = dict(mgr.settings.block_edit_config)
+    orig_save = mgr.save
+    try:
+        mgr.save = lambda: True
+        dlg = SystemSettingsDialog(start_page=BLOCK_EDIT_PAGE_INDEX)
+        assert dlg.cmb_be_split_align.currentData() == orig_be.get("split_align_target", "both")
+
+        dlg.cmb_be_split_align.setCurrentIndex(dlg.cmb_be_split_align.findData("right"))
+        dlg.spin_be_split_off_start.setValue(-40)
+        dlg.spin_be_split_off_end.setValue(120)
+        dlg.chk_be_split_snap.setChecked(True)
+        dlg.chk_be_split_cap.setChecked(False)
+        dlg.cmb_be_merge_timing.setCurrentIndex(dlg.cmb_be_merge_timing.findData("tight_mms"))
+        dlg.spin_be_merge_off_start.setValue(-20)
+        dlg.spin_be_merge_off_end.setValue(80)
+        dlg.chk_be_merge_lower.setChecked(False)
+        dlg.chk_be_edit_trim.setChecked(False)
+        dlg._action_save()
+
+        saved = mgr.get_block_edit_config()
+        assert saved["split_align_target"] == "right"
+        assert saved["split_offset_start_ms"] == -40
+        assert saved["split_offset_end_ms"] == 120
+        assert saved["split_keep_gap_snap"] is True
+        assert saved["split_capitalize_second"] is False
+        assert saved["merge_timing_mode"] == "tight_mms"
+        assert saved["merge_offset_start_ms"] == -20
+        assert saved["merge_offset_end_ms"] == 80
+        assert saved["merge_lowercase_joined"] is False
+        assert saved["edit_auto_trim_edges"] is False
+        dlg.close()
+    finally:
+        mgr.settings.block_edit_config = orig_be
+        mgr.save = orig_save
+
+
+
 
 

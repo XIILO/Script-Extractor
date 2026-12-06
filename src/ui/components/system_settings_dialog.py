@@ -33,15 +33,17 @@ SETTINGS_PAGES = (
     ("sun", "Giao diện"),
     ("sparkles", "Cấu hình AI"),
     ("layers", "Rechunk"),
+    ("scissors", "Cắt & Gộp"),
     ("link", "Premiere"),
     ("settings", "Hệ thống"),
     ("zap", "Phím tắt"),
 )
 AI_PAGE_INDEX = 1
 RECHUNK_PAGE_INDEX = 2
-PREMIERE_PAGE_INDEX = 3
-SYSTEM_PAGE_INDEX = 4
-SHORTCUTS_PAGE_INDEX = 5
+BLOCK_EDIT_PAGE_INDEX = 3
+PREMIERE_PAGE_INDEX = 4
+SYSTEM_PAGE_INDEX = 5
+SHORTCUTS_PAGE_INDEX = 6
 
 # Phím tắt nhóm theo đối tượng chịu tác động, để người dùng tìm theo "đang làm việc với cái gì"
 SHORTCUT_GROUPS = (
@@ -372,6 +374,7 @@ class SystemSettingsDialog(QDialog):
             self._page_appearance,
             self._page_ai,
             self._page_rechunk,
+            self._page_block_edit,
             self._page_premiere,
             self._page_system,
             self._page_shortcuts,
@@ -809,6 +812,99 @@ class SystemSettingsDialog(QDialog):
         self.cmb_rc_snap_mode.setEnabled(bool(enabled))
         self.spin_rc_snap_gap.setEnabled(bool(enabled))
 
+    def _page_block_edit(self) -> QWidget:
+        page, lay = self._make_page(
+            "Cắt & Gộp",
+            "Tùy chỉnh cách căn mốc từ (MMS), dời offset đầu/đuôi và giữ định dạng khi cắt (C / Ctrl+B), gộp (Ctrl+J) hoặc sửa chữ.",
+        )
+
+        # --- Nhóm 1: Cắt / Tách khối ---
+        self.cmb_be_split_align = QComboBox()
+        self.cmb_be_split_align.setFixedSize(CONTROL_W, CONTROL_H)
+        self.cmb_be_split_align.addItem("Cả hai nửa (mốc từ)", "both")
+        self.cmb_be_split_align.addItem("Chỉ nửa phải (đầu khối mới)", "right")
+        self.cmb_be_split_align.addItem("Chỉ nửa trái (đuôi khối cũ)", "left")
+        self.cmb_be_split_align.addItem("Giữ nguyên tại Playhead", "none")
+
+        self.spin_be_split_off_start = self._rechunk_spin(-1000, 1000, 10, " ms", special="0 ms")
+        self.spin_be_split_off_end = self._rechunk_spin(-1000, 2000, 10, " ms", special="0 ms")
+        self.chk_be_split_snap = AppleSwitch()
+        self.chk_be_split_cap = AppleSwitch()
+
+        self._add_group(lay, "Cắt / Tách khối (Phím C & Ctrl+B)", [
+            self._row(
+                "Căn mốc sau khi cắt",
+                "Chọn nửa nào tự dịch về đúng mốc từ MMS sau khi cắt khối.",
+                self.cmb_be_split_align,
+            ),
+            self._row(
+                "Dời đầu nửa phải (Offset Start)",
+                "Cộng vào mốc bắt đầu của khối tách ra (0 ms = giữ đúng mốc MMS).",
+                self.spin_be_split_off_start,
+            ),
+            self._row(
+                "Dời đuôi nửa trái (Offset End)",
+                "Cộng vào mốc kết thúc của nửa bên trái (tự kẹp không đè nửa phải).",
+                self.spin_be_split_off_end,
+            ),
+            self._row(
+                "Khít mép hai nửa sau khi cắt",
+                "Tự nối khít hai nửa theo kiểu Snap đang dùng, tránh khe hở nhấp nháy.",
+                self.chk_be_split_snap,
+            ),
+            self._row(
+                "Viết hoa đầu nửa phải",
+                "Tự viết hoa chữ cái đầu của khối tách ra phía sau.",
+                self.chk_be_split_cap,
+            ),
+        ])
+
+        # --- Nhóm 2: Gộp khối ---
+        self.cmb_be_merge_timing = QComboBox()
+        self.cmb_be_merge_timing.setFixedSize(CONTROL_W, CONTROL_H)
+        self.cmb_be_merge_timing.addItem("Giữ biên ngoài hai khối", "keep_outer")
+        self.cmb_be_merge_timing.addItem("Co sát mốc từ MMS", "tight_mms")
+
+        self.spin_be_merge_off_start = self._rechunk_spin(-1000, 1000, 10, " ms", special="0 ms")
+        self.spin_be_merge_off_end = self._rechunk_spin(-1000, 2000, 10, " ms", special="0 ms")
+        self.chk_be_merge_lower = AppleSwitch()
+
+        self._add_group(lay, "Gộp khối (Ctrl+J)", [
+            self._row(
+                "Mốc thời gian sau khi gộp",
+                "Giữ nguyên mép ngoài cũ hoặc co sát theo mốc từ MMS đầu và cuối.",
+                self.cmb_be_merge_timing,
+            ),
+            self._row(
+                "Dời đầu sau khi gộp",
+                "Cộng vào mốc bắt đầu khối vừa gộp (tự kẹp không đè khối trước).",
+                self.spin_be_merge_off_start,
+            ),
+            self._row(
+                "Dời đuôi sau khi gộp",
+                "Cộng vào mốc kết thúc khối vừa gộp (tự kẹp không đè khối sau).",
+                self.spin_be_merge_off_end,
+            ),
+            self._row(
+                "Hạ chữ thường khối nối sau",
+                "Đổi chữ cái đầu các khối ghép phía sau sang chữ thường.",
+                self.chk_be_merge_lower,
+            ),
+        ])
+
+        # --- Nhóm 3: Sửa chữ trực tiếp ---
+        self.chk_be_edit_trim = AppleSwitch()
+        self._add_group(lay, "Sửa chữ trực tiếp trên khối", [
+            self._row(
+                "Tự co mốc khi xoá chữ đầu / cuối",
+                "Xoá từ ở đầu hoặc cuối khối sẽ tự dời start/end tới đúng mốc từ còn lại.",
+                self.chk_be_edit_trim,
+            ),
+        ])
+
+        lay.addStretch(1)
+        return page
+
     def _page_premiere(self) -> QWidget:
         page, lay = self._make_page("Premiere", "Kết nối với extension trong Adobe Premiere Pro qua máy chủ nội bộ.")
         self.chk_api_server = AppleSwitch()
@@ -977,6 +1073,22 @@ class SystemSettingsDialog(QDialog):
             self.cmb_rc_snap_mode.setCurrentIndex(snap_idx if snap_idx >= 0 else 0)
             self.spin_rc_snap_gap.setValue(int(rc.get("snap_gap_ms", 800)))
             self._sync_rechunk_snap_controls(self.chk_rc_auto_snap.isChecked())
+        elif idx == BLOCK_EDIT_PAGE_INDEX:
+            be = self.manager.get_block_edit_config()
+            sa_idx = self.cmb_be_split_align.findData(str(be.get("split_align_target", "both")))
+            self.cmb_be_split_align.setCurrentIndex(sa_idx if sa_idx >= 0 else 0)
+            self.spin_be_split_off_start.setValue(int(be.get("split_offset_start_ms", 0)))
+            self.spin_be_split_off_end.setValue(int(be.get("split_offset_end_ms", 0)))
+            self.chk_be_split_snap.setChecked(bool(be.get("split_keep_gap_snap", False)))
+            self.chk_be_split_cap.setChecked(bool(be.get("split_capitalize_second", True)))
+
+            mt_idx = self.cmb_be_merge_timing.findData(str(be.get("merge_timing_mode", "keep_outer")))
+            self.cmb_be_merge_timing.setCurrentIndex(mt_idx if mt_idx >= 0 else 0)
+            self.spin_be_merge_off_start.setValue(int(be.get("merge_offset_start_ms", 0)))
+            self.spin_be_merge_off_end.setValue(int(be.get("merge_offset_end_ms", 0)))
+            self.chk_be_merge_lower.setChecked(bool(be.get("merge_lowercase_joined", True)))
+
+            self.chk_be_edit_trim.setChecked(bool(be.get("edit_auto_trim_edges", True)))
         elif idx == PREMIERE_PAGE_INDEX:
             self.chk_api_server.setChecked(cfg.enable_api_server)
             self.spin_api_port.setValue(cfg.api_server_port)
@@ -1192,6 +1304,20 @@ class SystemSettingsDialog(QDialog):
             cfg.auto_rechunk_after_generate = self.chk_rc_auto_after_gen.isChecked()
             cfg.snap_mode = str(self.cmb_rc_snap_mode.currentData() or "out")
             cfg.snap_gap_ms = int(self.spin_rc_snap_gap.value())
+        if self._page_built[BLOCK_EDIT_PAGE_INDEX]:
+            be_payload = {
+                "split_align_target": str(self.cmb_be_split_align.currentData() or "both"),
+                "split_offset_start_ms": int(self.spin_be_split_off_start.value()),
+                "split_offset_end_ms": int(self.spin_be_split_off_end.value()),
+                "split_keep_gap_snap": self.chk_be_split_snap.isChecked(),
+                "split_capitalize_second": self.chk_be_split_cap.isChecked(),
+                "merge_timing_mode": str(self.cmb_be_merge_timing.currentData() or "keep_outer"),
+                "merge_offset_start_ms": int(self.spin_be_merge_off_start.value()),
+                "merge_offset_end_ms": int(self.spin_be_merge_off_end.value()),
+                "merge_lowercase_joined": self.chk_be_merge_lower.isChecked(),
+                "edit_auto_trim_edges": self.chk_be_edit_trim.isChecked(),
+            }
+            cfg.block_edit_config = self.manager._coerce("block_edit_config", be_payload)
         if self._page_built[PREMIERE_PAGE_INDEX]:
             cfg.enable_api_server = self.chk_api_server.isChecked()
             cfg.api_server_port = self.spin_api_port.value()

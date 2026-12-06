@@ -32,10 +32,71 @@ class SubtitleDocumentService:
     """
 
     @staticmethod
+    def _compute_split_edges(
+        start_ms: int,
+        end_ms: int,
+        w1: Optional[List[Word]],
+        w2: Optional[List[Word]],
+        ref_cut_ms: int,
+        edit_config: Optional[dict] = None,
+    ) -> Tuple[int, int]:
+        """Tính cặp (end1_ms, start2_ms) khi tách khối theo cấu hình Cắt & Gộp (bảo đảm không chồng lấn & tối thiểu 50ms)."""
+        lo = start_ms + 50
+        hi = max(lo, end_ms - 50)
+        cfg = edit_config or {}
+        target_mode = str(cfg.get("split_align_target", "both") or "both")
+        off_start = int(cfg.get("split_offset_start_ms", 0) or 0)
+        off_end = int(cfg.get("split_offset_end_ms", 0) or 0)
+        keep_gap_snap = bool(cfg.get("split_keep_gap_snap", False))
+        snap_mode = str(cfg.get("snap_mode", "out") or "out")
+        ref = max(lo, min(hi, int(ref_cut_ms)))
+
+        if w1 and w2:
+            w1_end = max(lo, min(hi, int(round(w1[-1].end * 1000))))
+            w2_start = max(lo, min(hi, int(round(w2[0].start * 1000))))
+            if w2_start < w1_end:
+                mid = max(lo, min(hi, (w1_end + w2_start) // 2))
+                w1_end, w2_start = mid, mid
+
+            if target_mode == "none":
+                base_end1, base_start2 = ref, ref
+            elif target_mode == "right":
+                base_start2 = w2_start
+                base_end1 = min(ref, base_start2)
+            elif target_mode == "left":
+                base_end1 = w1_end
+                base_start2 = max(ref, base_end1)
+            else:  # "both"
+                base_end1, base_start2 = w1_end, w2_start
+        else:
+            base_end1, base_start2 = ref, ref
+
+        end1 = max(lo, min(hi, base_end1 + off_end))
+        start2 = max(lo, min(hi, base_start2 + off_start))
+        if end1 > start2:
+            if target_mode == "left":
+                start2 = min(hi, end1)
+                end1 = min(end1, start2)
+            else:
+                end1 = max(lo, start2)
+                start2 = max(start2, end1)
+
+        if keep_gap_snap and end1 < start2:
+            if snap_mode == "in":
+                start2 = end1
+            elif snap_mode == "center":
+                m = (end1 + start2) // 2
+                end1, start2 = m, m
+            else:  # "out"
+                end1 = start2
+        return end1, start2
+
+    @staticmethod
     def split_block(
         blocks: List[SubtitleBlock],
         target_index: int,
-        cursor_position: int = -1
+        cursor_position: int = -1,
+        edit_config: Optional[dict] = None,
     ) -> List[SubtitleBlock]:
         """Tách một khối phụ đề làm hai tại vị trí con trỏ và bảo vệ mốc thời gian không bị âm."""
         if not (0 <= target_index < len(blocks)):
@@ -60,10 +121,12 @@ class SubtitleDocumentService:
         if not part1 or not part2:
             return blocks
 
-        for i, c in enumerate(part2):
-            if c.isalpha():
-                part2 = part2[:i] + c.upper() + part2[i + 1:]
-                break
+        cfg = edit_config or {}
+        if bool(cfg.get("split_capitalize_second", True)):
+            for i, c in enumerate(part2):
+                if c.isalpha():
+                    part2 = part2[:i] + c.upper() + part2[i + 1:]
+                    break
 
         start_ms = target.start_ms
         end_ms = target.end_ms
@@ -80,12 +143,10 @@ class SubtitleDocumentService:
             n1 = len(t1)
             w1 = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(words[:n1], t1)]
             w2 = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(words[n1:], t2)]
-            end1_ms = max(start_ms + 50, min(end_ms - 50, int(round(w1[-1].end * 1000))))
-            start2_ms = max(start_ms + 50, min(end_ms - 50, int(round(w2[0].start * 1000))))
-            if start2_ms < end1_ms:
-                mid_ms = max(start_ms + 50, min(end_ms - 50, (end1_ms + start2_ms) // 2))
-                end1_ms = mid_ms
-                start2_ms = mid_ms
+            ref_mid = int(round((w1[-1].end + w2[0].start) * 500))
+            end1_ms, start2_ms = SubtitleDocumentService._compute_split_edges(
+                start_ms, end_ms, w1, w2, ref_mid, edit_config=cfg
+            )
             final_end_ms = max(end_ms, start2_ms + 50)
         else:
             min_dur = 100
@@ -97,9 +158,11 @@ class SubtitleDocumentService:
                 total_len = len(part1) + len(part2)
                 ratio = len(part1) / total_len if total_len > 0 else 0.5
                 calc_mid = start_ms + int(total_dur * ratio)
-                end1_ms = max(start_ms + min_dur, min(end_ms - min_dur, calc_mid))
-                start2_ms = end1_ms
-                final_end_ms = end_ms
+                ref_mid = max(start_ms + min_dur, min(end_ms - min_dur, calc_mid))
+                end1_ms, start2_ms = SubtitleDocumentService._compute_split_edges(
+                    start_ms, end_ms, None, None, ref_mid, edit_config=cfg
+                )
+                final_end_ms = max(end_ms, start2_ms + 50)
             w_src = ""
 
         block1 = SubtitleBlock(
@@ -134,7 +197,8 @@ class SubtitleDocumentService:
     def _resolve_split_at_time(
         blocks: List[SubtitleBlock],
         cut_time_ms: int,
-        min_slice_ms: int = 80
+        min_slice_ms: int = 80,
+        capitalize_second: bool = True,
     ) -> Optional[Tuple[int, int, str, str, Optional[List[Word]], Optional[List[Word]]]]:
         """
         Tính toán trước (và dùng chung cho cắt thật) vị trí chia đôi khối tại mốc `cut_time_ms`.
@@ -200,10 +264,11 @@ class SubtitleDocumentService:
                 part1 = target.text.strip()
                 part2 = target.text.strip()
 
-        for i, c in enumerate(part2):
-            if c.isalpha():
-                part2 = part2[:i] + c.upper() + part2[i + 1:]
-                break
+        if capitalize_second:
+            for i, c in enumerate(part2):
+                if c.isalpha():
+                    part2 = part2[:i] + c.upper() + part2[i + 1:]
+                    break
         if w2:
             t2 = block_tokens(part2)[0]
             if len(t2) == len(w2):
@@ -237,13 +302,18 @@ class SubtitleDocumentService:
     def split_block_at_time(
         blocks: List[SubtitleBlock],
         cut_time_ms: int,
-        min_slice_ms: int = 80
+        min_slice_ms: int = 80,
+        edit_config: Optional[dict] = None,
     ) -> Tuple[List[SubtitleBlock], int]:
         """
         Tách đôi khối phụ đề tại mốc thời gian Playhead cut_time_ms (Chuẩn Razor Tool Premiere Pro).
-        Bảo toàn Word Timestamps nếu có, tự động phân chia văn bản và viết hoa đầu khối sau.
+        Tôn trọng quy tắc trong Cài đặt -> Cắt & Gộp (căn nửa trái/phải/cả hai/playhead, offset đầu/đuôi, khít mép).
         """
-        resolved = SubtitleDocumentService._resolve_split_at_time(blocks, cut_time_ms, min_slice_ms)
+        cfg = edit_config or {}
+        cap_second = bool(cfg.get("split_capitalize_second", True))
+        resolved = SubtitleDocumentService._resolve_split_at_time(
+            blocks, cut_time_ms, min_slice_ms, capitalize_second=cap_second
+        )
         if not resolved:
             return blocks, -1
 
@@ -253,17 +323,9 @@ class SubtitleDocumentService:
         end_ms = target.end_ms
 
         w_src = getattr(target, "words_source", "")
-        if w1 and w2:
-            # Dùng chính xác mốc kết thúc từ cuối phần 1 & mốc bắt đầu từ đầu phần 2 (tự dịch khối tách ra về đúng start của từ)
-            end1_ms = max(start_ms + 50, min(end_ms - 50, int(round(w1[-1].end * 1000))))
-            start2_ms = max(start_ms + 50, min(end_ms - 50, int(round(w2[0].start * 1000))))
-            if start2_ms < end1_ms:
-                mid_ms = max(start_ms + 50, min(end_ms - 50, (end1_ms + start2_ms) // 2))
-                end1_ms = mid_ms
-                start2_ms = mid_ms
-        else:
-            end1_ms = cut_time_ms
-            start2_ms = cut_time_ms
+        end1_ms, start2_ms = SubtitleDocumentService._compute_split_edges(
+            start_ms, end_ms, w1, w2, cut_time_ms, edit_config=cfg
+        )
 
         block1 = SubtitleBlock(
             start=target.start,
@@ -296,7 +358,8 @@ class SubtitleDocumentService:
     @staticmethod
     def merge_blocks(
         blocks: List[SubtitleBlock],
-        selected_indices: Set[int]
+        selected_indices: Set[int],
+        edit_config: Optional[dict] = None,
     ) -> Tuple[List[SubtitleBlock], int]:
         """
         Gộp các khối đang chọn thành một khối duy nhất.
@@ -316,8 +379,11 @@ class SubtitleDocumentService:
         if any(getattr(blocks[i], "locked", False) or getattr(blocks[i], "disabled", False) for i in range(first_idx, last_idx + 1)):
             return blocks, -1
 
-        merged_start = blocks[first_idx].start
-        merged_end = blocks[last_idx].end
+        cfg = edit_config or {}
+        lowercase_joined = bool(cfg.get("merge_lowercase_joined", True))
+        timing_mode = str(cfg.get("merge_timing_mode", "keep_outer") or "keep_outer")
+        off_start = int(cfg.get("merge_offset_start_ms", 0) or 0)
+        off_end = int(cfg.get("merge_offset_end_ms", 0) or 0)
 
         texts_to_merge = [blocks[i].text.strip() for i in range(first_idx, last_idx + 1) if blocks[i].text.strip()]
         if not texts_to_merge:
@@ -326,7 +392,7 @@ class SubtitleDocumentService:
         is_cjk = _looks_like_cjk_text(texts_to_merge[0])
         processed_parts = [texts_to_merge[0]]
         for txt in texts_to_merge[1:]:
-            if not is_cjk:
+            if not is_cjk and lowercase_joined:
                 for i, c in enumerate(txt):
                     if c.isalpha():
                         txt = txt[:i] + c.lower() + txt[i + 1:]
@@ -349,6 +415,33 @@ class SubtitleDocumentService:
                 srcs = {getattr(b, "words_source", "") for b in non_empty_blocks}
                 merged_w_src = srcs.pop() if len(srcs) == 1 else ""
 
+        if timing_mode == "tight_mms" and merged_words:
+            base_s_ms = int(round(merged_words[0].start * 1000))
+            base_e_ms = int(round(merged_words[-1].end * 1000))
+        else:
+            base_s_ms = blocks[first_idx].start_ms
+            base_e_ms = blocks[last_idx].end_ms
+
+        final_s_ms = max(0, base_s_ms + off_start)
+        final_e_ms = max(final_s_ms + 50, base_e_ms + off_end)
+
+        # Kẹp chống chồng lấn với khối kề trước/sau khi có offset
+        for p_idx in range(first_idx - 1, -1, -1):
+            pb = blocks[p_idx]
+            if not _is_meta(pb) and not getattr(pb, "disabled", False):
+                final_s_ms = max(final_s_ms, pb.end_ms)
+                break
+        for n_idx in range(last_idx + 1, len(blocks)):
+            nb = blocks[n_idx]
+            if not _is_meta(nb) and not getattr(nb, "disabled", False):
+                if nb.start_ms >= final_s_ms + 50:
+                    final_e_ms = min(final_e_ms, nb.start_ms)
+                break
+        final_e_ms = max(final_s_ms + 50, final_e_ms)
+
+        merged_start = SubtitleBlock.ms_to_srt_time(final_s_ms)
+        merged_end = SubtitleBlock.ms_to_srt_time(final_e_ms)
+
         # Gộp câu của hai clip khác nhau thì không còn một nguồn rõ ràng: để trống, lúc lưu suy theo vị trí
         sources = {blocks[i].source for i in range(first_idx, last_idx + 1)}
         merged_block = SubtitleBlock(
@@ -367,7 +460,12 @@ class SubtitleDocumentService:
         return new_blocks, first_idx
 
     @staticmethod
-    def reconcile_block_text_edit(block: SubtitleBlock, new_text: str) -> Tuple[bool, bool]:
+    def reconcile_block_text_edit(
+        block: SubtitleBlock,
+        new_text: str,
+        *,
+        allow_edge_trim: bool = True,
+    ) -> Tuple[bool, bool]:
         """
         Đồng bộ `block.words` theo văn bản người dùng vừa sửa tay:
         - Nếu cắt/xoá từ ở ĐẦU khối -> tự động dời `block.start` tới đúng `start` của từ đầu tiên còn lại.
@@ -448,7 +546,8 @@ class SubtitleDocumentService:
         # Xoá thuần ở đầu khối -> dời start tới đúng start của từ đầu tiên còn lại
         first_op = opcodes[0]
         if (
-            not pending_leading_type
+            allow_edge_trim
+            and not pending_leading_type
             and first_op[0] == "delete"
             and first_op[1] == 0
             and first_op[3] == 0
@@ -462,7 +561,8 @@ class SubtitleDocumentService:
         # Xoá thuần ở cuối khối -> co end về đúng end của từ cuối cùng còn lại
         last_op = opcodes[-1]
         if (
-            not pending_trailing_type
+            allow_edge_trim
+            and not pending_trailing_type
             and last_op[0] == "delete"
             and last_op[2] == len(old_words)
             and last_op[4] == len(new_tokens)

@@ -151,7 +151,13 @@ class ScriptEditorViewModel(QObject):
                     if not blk.words:
                         self._ensure_block_words([index])
                         blk = self._blocks[index]
-                    _w_upd, timing_auto_adjusted = SubtitleDocumentService.reconcile_block_text_edit(blk, text)
+                    from src.core.system_settings import SystemSettingsManager
+                    edit_cfg = SystemSettingsManager().get_block_edit_config()
+                    _w_upd, timing_auto_adjusted = SubtitleDocumentService.reconcile_block_text_edit(
+                        blk,
+                        text,
+                        allow_edge_trim=bool(edit_cfg.get("edit_auto_trim_edges", True)),
+                    )
                     if timing_auto_adjusted:
                         safe_s, safe_e = self.resolve_timing_collision(index, blk.start_ms, blk.end_ms)
                         blk.start = SubtitleBlock.ms_to_srt_time(safe_s)
@@ -385,10 +391,14 @@ class ScriptEditorViewModel(QObject):
     def split_block(self, target_index: int, cursor_position: int = -1) -> bool:
         if not (0 <= target_index < len(self._blocks)):
             return False
+        from src.core.system_settings import SystemSettingsManager
         self._ensure_block_words([target_index])
         self.save_snapshot()
         new_blocks = SubtitleDocumentService.split_block(
-            self._blocks, target_index=target_index, cursor_position=cursor_position
+            self._blocks,
+            target_index=target_index,
+            cursor_position=cursor_position,
+            edit_config=SystemSettingsManager().get_block_edit_config(),
         )
         self._apply_blocks(new_blocks)
         return True
@@ -400,6 +410,7 @@ class ScriptEditorViewModel(QObject):
         """
         if not self._blocks:
             return -1
+        from src.core.system_settings import SystemSettingsManager
         hit = [
             i for i, b in enumerate(self._blocks)
             if not b.is_metadata and not getattr(b, "is_header_metadata", False)
@@ -407,7 +418,11 @@ class ScriptEditorViewModel(QObject):
         ]
         if hit:
             self._ensure_block_words(hit)
-        new_blocks, new_idx = SubtitleDocumentService.split_block_at_time(self._blocks, cut_time_ms)
+        new_blocks, new_idx = SubtitleDocumentService.split_block_at_time(
+            self._blocks,
+            cut_time_ms,
+            edit_config=SystemSettingsManager().get_block_edit_config(),
+        )
         if new_idx != -1:
             self.save_snapshot()
             self._apply_blocks(new_blocks)
@@ -417,10 +432,15 @@ class ScriptEditorViewModel(QObject):
     def merge_blocks(self, selected_indices: Set[int]) -> int:
         if len(selected_indices) < 2:
             return -1
+        from src.core.system_settings import SystemSettingsManager
         lo, hi = min(selected_indices), max(selected_indices)
         self._ensure_block_words(range(lo, hi + 1))
         self.save_snapshot()
-        new_blocks, new_focus_idx = SubtitleDocumentService.merge_blocks(self._blocks, selected_indices)
+        new_blocks, new_focus_idx = SubtitleDocumentService.merge_blocks(
+            self._blocks,
+            selected_indices,
+            edit_config=SystemSettingsManager().get_block_edit_config(),
+        )
         self._apply_blocks(new_blocks)
         return new_focus_idx
 

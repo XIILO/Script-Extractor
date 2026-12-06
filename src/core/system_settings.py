@@ -118,6 +118,23 @@ DEFAULT_RECHUNK_CONFIG: Dict[str, Any] = {
 }
 
 
+DEFAULT_BLOCK_EDIT_CONFIG: Dict[str, Any] = {
+    # Cắt / Tách khối (Phím C & Ctrl+B)
+    "split_align_target": "both",     # "both" | "right" | "left" | "none"
+    "split_offset_start_ms": 0,       # Dời điểm đầu nửa phải (ms)
+    "split_offset_end_ms": 0,         # Dời điểm cuối nửa trái (ms)
+    "split_capitalize_second": True,  # Viết hoa chữ cái đầu của nửa tách ra
+    "split_keep_gap_snap": False,     # Nối khít 2 nửa sau khi cắt (không chừa khe hở)
+    # Gộp khối (Ctrl+J)
+    "merge_timing_mode": "keep_outer",  # "keep_outer" | "tight_mms"
+    "merge_offset_start_ms": 0,         # Dời điểm đầu sau khi gộp (ms)
+    "merge_offset_end_ms": 0,           # Dời điểm cuối sau khi gộp (ms)
+    "merge_lowercase_joined": True,     # Hạ chữ thường chữ đầu các khối nối sau
+    # Sửa chữ trực tiếp trên khối
+    "edit_auto_trim_edges": True,       # Tự co start/end theo mốc từ khi xoá chữ ở đầu/cuối khối
+}
+
+
 @dataclass
 class SystemSettings:
     """Domain Model lưu trữ toàn bộ các cờ tính năng, tham số hệ thống và phím tắt tùy biến."""
@@ -138,6 +155,8 @@ class SystemSettings:
     # Tự động tái cấu trúc khối ngay sau khi trích xuất xong (cấu hình hợp nhất từ tab Rechunk)
     auto_rechunk_after_generate: bool = True
     rechunk_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_RECHUNK_CONFIG))
+    # Quy tắc chi tiết khi Cắt (C / Ctrl+B), Gộp (Ctrl+J) và Sửa chữ trên khối phụ đề
+    block_edit_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_BLOCK_EDIT_CONFIG))
     # Snap phụ đề: ngưỡng khoảng hở tối đa (ms) và mép được kéo khi nối hai khối liền nhau
     # 'out' = kéo đuôi khối trước, 'in' = kéo đầu khối sau, 'center' = chia đôi khoảng hở
     snap_gap_ms: int = 800
@@ -243,6 +262,31 @@ class SystemSettingsManager:
             if merged.get("mode") not in ("smart", "text", "llm"):
                 merged["mode"] = "smart"
             return merged
+        if key == "block_edit_config":
+            merged = dict(DEFAULT_BLOCK_EDIT_CONFIG)
+            if isinstance(value, dict):
+                for bk, def_v in DEFAULT_BLOCK_EDIT_CONFIG.items():
+                    if bk not in value:
+                        continue
+                    bv = value[bk]
+                    try:
+                        if isinstance(def_v, bool):
+                            merged[bk] = bv if isinstance(bv, bool) else def_v
+                        elif isinstance(def_v, int):
+                            merged[bk] = int(bv)
+                        elif isinstance(def_v, str):
+                            merged[bk] = bv if isinstance(bv, str) else def_v
+                    except (TypeError, ValueError):
+                        pass
+            if merged.get("split_align_target") not in ("both", "right", "left", "none"):
+                merged["split_align_target"] = "both"
+            if merged.get("merge_timing_mode") not in ("keep_outer", "tight_mms"):
+                merged["merge_timing_mode"] = "keep_outer"
+            merged["split_offset_start_ms"] = max(-1000, min(1000, int(merged["split_offset_start_ms"])))
+            merged["split_offset_end_ms"] = max(-1000, min(2000, int(merged["split_offset_end_ms"])))
+            merged["merge_offset_start_ms"] = max(-1000, min(1000, int(merged["merge_offset_start_ms"])))
+            merged["merge_offset_end_ms"] = max(-1000, min(2000, int(merged["merge_offset_end_ms"])))
+            return merged
         try:
             if isinstance(default, bool):
                 return value if isinstance(value, bool) else default
@@ -335,6 +379,15 @@ class SystemSettingsManager:
         if sg is not None:
             self.settings.snap_gap_ms = max(50, min(5000, int(sg)))
         return self.save()
+
+    def get_block_edit_config(self) -> Dict[str, Any]:
+        """Trả về bản sao cấu hình Cắt & Gộp khối hiện tại (kèm snap_mode đang dùng)."""
+        s = self.settings
+        cfg = dict(DEFAULT_BLOCK_EDIT_CONFIG)
+        if isinstance(getattr(s, "block_edit_config", None), dict):
+            cfg.update(s.block_edit_config)
+        cfg["snap_mode"] = str(getattr(s, "snap_mode", "out") or "out")
+        return cfg
 
     def reset_to_defaults(self) -> None:
         self.settings = SystemSettings()
