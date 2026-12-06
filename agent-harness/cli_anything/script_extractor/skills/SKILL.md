@@ -29,6 +29,14 @@ $CLI --json media export SRC.mov --mode audio_mp3  --in 1:00 --out 1:20 -o clip.
 $CLI --json --subtitle snap.json subtitle export --in 1:00 --out 1:20 -o clip.srt   # times rebased to 0 = matches the clip
 ```
 
+## Recipe: audit waveform & raw MMS word timings (no VAD black box)
+
+```bash
+$CLI --json media acoustics SRC.mp4 --in 0:30 --out 0:45 --profile-step-ms 50          # energy + d1/d2 valleys + zoomed state profile
+$CLI --json media words SRC.mp4 --in 0:30 --out 0:45 --with-acoustics                  # immutable MMS/Whisper raw words + gap energy drops
+$CLI --json --subtitle raw.json subtitle inspect-acoustics --audio SRC.mp4             # spot silent hallucinations, missed speech, mid-speech cuts
+```
+
 ## Rules that matter
 
 1. **Every call is a fresh session.** Mutating subtitle commands (`edit`, `split`, `merge`, `snap`, `rechunk`, `clean`, `replace`, `delete`, `case`) take `-o FILE` or `--in-place`. Without one, the result has `"saved": null` plus a `"warning"`, and the change is **lost**. Passing both is an error.
@@ -70,15 +78,18 @@ Every time option (`--in/--out`, which are aliases of `--start-ms/--end-ms`, plu
 | Command | Purpose |
 |---|---|
 | `probe SRC` | `duration_ms`, `has_video` / `has_audio`, codecs |
+| `acoustics SRC [--in --out] [--min-pause-ms 120] [--min-speech-ms 60] [--drop-ratio 0.50] [--profile-step-ms MS]` | Pure energy + 1st/2nd derivative waveform analysis (no VAD): `noise_floor_rms`, `speech_regions` (with `peak_db`, `offset_slope`, `offset_drop_ratio`, `following_pause_ms`), `valleys` (with `dwell_ms`, `drop_ratio`, `floor_ratio`, `flat_bottom`, `entry_slope`, `kind`), plus optional `--profile-step-ms` zoomed buckets (`rising\|peak\|falling\|floor`) |
+| `words SRC [--in --out] [--with-acoustics]` | Read immutable clip-level raw word timings (MMS/Whisper) from `word_timing_store` (`aligned_source`, `mms_ranges_ms`, `words` with `gap_after_ms` & optional `gap_drop_ratio`/`gap_floor_ratio`) |
 | `export SRC --mode M [--in --out] [-o FILE]` | Same 5 modes as the GUI Export menu. `media_copy` = video+audio stream copy. `video_only` = video without sound. `audio_copy` = original audio, no re-encode (.m4a/.aac...). `audio_wav`, `audio_mp3`. Video copy starts at the keyframe before In, so it may be a few hundred ms longer. |
 | `cut SRC --in --out -o OUT` | Older shortcut: `.wav` output = PCM, anything else = video+audio copy |
 
 ### `subtitle …` (load with global `--subtitle FILE`, accepts .srt/.vtt/.json)
-Scope options: `align`, `snap`, `clean`, `rechunk` and `case` accept `--in/--out` or `--marker N`. This is the GUI's "In/Out (N câu)" scope: blocks that overlap the range. The result then includes a `scope` object. JSON preserves both `words` and `words_source` (`mms` / `whisper` / `interpolated`).
+Scope options: `align`, `inspect-acoustics`, `snap`, `clean`, `rechunk` and `case` accept `--in/--out` or `--marker N`. This is the GUI's "In/Out (N câu)" scope: blocks that overlap the range. The result then includes a `scope` object. JSON preserves both `words` and `words_source` (`mms` / `whisper` / `interpolated`).
 
 | Command | Purpose |
 |---|---|
 | `info`, `list [--limit N --offset N]` | Inspect blocks (`index`, `start/end`, `word_count`, `words_source`, `locked`, `disabled`, plus `mms_blocks`/`interpolated_blocks`/`unaligned_blocks`) |
+| `inspect-acoustics [--audio SRC] [--in --out \| --marker N] [--words/--no-words]` | Fuse subtitle blocks + energy/derivative waveform + raw MMS word timings into 1 JSON: flags `silent_block` (hallucination suspects), `untranscribed_speech` (missed speech bursts), `leading_silence`, `trailing_silence`, `mid_speech_end`, `needs_mms_align`, and per-block `block_words` vs `raw_mms_words` |
 | `align [--audio SRC] [--index N ...] [--in --out \| --marker N]` | Non-destructive word-level re-alignment (keeps exact text & `\n`, clamps against neighbors, updates `word_timing_store`) |
 | `clean [--no-fillers] [--no-hallucinations]` | Remove filler words (ờ, ừm, à, uh, um, ...) and drop hallucinated or repetition-loop blocks. `dropped_blocks` lists each with a reason. |
 | `rechunk` | Same engine as the GUI Rechunk dialog (supports `--use-settings`, `--forced-align` across all 3 methods, `--mms-only-missing`, `--offset-start-ms/--offset-end-ms`, `--auto-snap`) |

@@ -379,6 +379,109 @@ def media_probe_cmd(ctx: click.Context, path: str) -> None:
     _emit(ctx, res, lambda: ctx.obj["skin"].status(res["name"], f"{res['duration_ms']}ms | video={res['has_video']} | audio={res['has_audio']}"))
 
 
+@media_grp.command("acoustics")
+@click.argument("media_path")
+@click.option("--in", "--start-ms", "start_ms", type=TIME, default=None, help="Mark In (ms, 80s, 1:20...).")
+@click.option("--out", "--end-ms", "end_ms", type=TIME, default=None, help="Mark Out (ms, 80s, 1:20...).")
+@click.option("--min-pause-ms", type=int, default=120, show_default=True, help="Độ dài tối thiểu của khoảng nghỉ/thung lũng (ms).")
+@click.option("--min-speech-ms", type=int, default=60, show_default=True, help="Độ dài tối thiểu của cụm năng lượng lời nói (ms).")
+@click.option("--drop-ratio", type=float, default=0.50, show_default=True, help="Ngưỡng độ sụt năng lượng (0..1) để xếp loại thung lũng.")
+@click.option("--profile-step-ms", type=int, default=None,
+              help="Xuất thêm lát cắt sóng âm theo bước (20..1000ms) kèm dB, đạo hàm d1 và nhãn rising/peak/falling/floor.")
+@click.pass_context
+@_guard
+def media_acoustics_cmd(
+    ctx: click.Context,
+    media_path: str,
+    start_ms: int | None,
+    end_ms: int | None,
+    min_pause_ms: int,
+    min_speech_ms: int,
+    drop_ratio: float,
+    profile_step_ms: int | None,
+) -> None:
+    """Phân tích sóng âm thuần năng lượng + đạo hàm bậc 1/2 (không qua VAD): vùng nói, đáy nghỉ, điểm tắt lời."""
+    res = backend.inspect_media_acoustics(
+        media_path,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        min_pause_ms=min_pause_ms,
+        min_speech_ms=min_speech_ms,
+        drop_ratio_min=drop_ratio,
+        profile_step_ms=profile_step_ms,
+    )
+
+    def _human():
+        skin: ReplSkin = ctx.obj["skin"]
+        skin.status(
+            res["name"],
+            f"range={res['range_ms'][0]}..{res['range_ms'][1]}ms | floor={res['noise_floor_rms']:.5f} | "
+            f"dyn={res['dynamic_range_db']}dB | speech={res['speech_region_count']} | valleys={res['valley_count']}",
+        )
+        if res["speech_regions"]:
+            skin.table(
+                ["Start(ms)", "End(ms)", "Dur(ms)", "Peak(dB)", "Offset d1", "Drop", "NextPause(ms)"],
+                [
+                    [
+                        str(r["start_ms"]), str(r["end_ms"]), str(r["duration_ms"]),
+                        f"{r['peak_db']:+.1f}", f"{r['offset_slope']:+.2f}",
+                        f"{r['offset_drop_ratio']:.2f}", str(r["following_pause_ms"]),
+                    ]
+                    for r in res["speech_regions"][:30]
+                ],
+            )
+
+    _emit(ctx, res, _human)
+
+
+@media_grp.command("words")
+@click.argument("media_path")
+@click.option("--in", "--start-ms", "start_ms", type=TIME, default=None, help="Chỉ lấy từ giao với khoảng từ Mark In.")
+@click.option("--out", "--end-ms", "end_ms", type=TIME, default=None, help="Chỉ lấy từ giao với khoảng tới Mark Out.")
+@click.option("--with-acoustics", is_flag=True, help="Đính kèm độ sụt sóng âm (drop_ratio/floor_ratio) cho các khe từ >= 60ms.")
+@click.pass_context
+@_guard
+def media_words_cmd(
+    ctx: click.Context,
+    media_path: str,
+    start_ms: int | None,
+    end_ms: int | None,
+    with_acoustics: bool,
+) -> None:
+    """Đọc mốc thời gian gốc từng từ (MMS/Whisper) trong cache bất biến của tệp media."""
+    res = backend.inspect_media_words(
+        media_path,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        with_acoustics=with_acoustics,
+    )
+
+    def _human():
+        skin: ReplSkin = ctx.obj["skin"]
+        if not res["cached"]:
+            skin.warning(res.get("hint") or "Chưa có cache mốc từ.")
+            return
+        skin.status(
+            res["name"],
+            f"source={res['aligned_source']} | words={res['word_count']}/{res['total_words']} | mms_ranges={len(res['mms_ranges_ms'])}",
+        )
+        if res["words"]:
+            skin.table(
+                ["#", "Start(ms)", "End(ms)", "Gap(ms)", "MMS", "Word"],
+                [
+                    [
+                        str(w["index"]), str(w["start_ms"]), str(w["end_ms"]),
+                        "-" if w["gap_after_ms"] is None else str(w["gap_after_ms"]),
+                        "Y" if w["in_mms_range"] else "",
+                        w["word"],
+                    ]
+                    for w in res["words"][:40]
+                ],
+            )
+
+    _emit(ctx, res, _human)
+
+
 @media_grp.command("cut")
 @click.argument("media_path")
 @click.option("--in", "--start-ms", "start_ms", type=TIME, required=True, help="Segment start (ms, 80s, 1:20...).")
@@ -1025,6 +1128,49 @@ def sub_align_cmd(ctx: click.Context, audio_paths: tuple[str, ...], block_indice
     _sub_report(ctx, res, f"Aligned word timings on {res['aligned_count']} block(s)")
 
 
+@subtitle_grp.command("inspect-acoustics")
+@click.option("--audio", "audio_path", default=None, help="File audio/video gốc (bỏ trống sẽ lấy clip đầu trên A1 của --project).")
+@_range_options
+@click.option("--words/--no-words", "include_words", default=True, show_default=True,
+              help="Kèm chi tiết mốc từng từ của khối và mốc gốc MMS đối chiếu (tắt với --no-words để gọn trên file rất dài).")
+@click.pass_context
+@_guard
+def sub_inspect_acoustics_cmd(
+    ctx: click.Context,
+    audio_path: str | None,
+    start_ms: int | None,
+    end_ms: int | None,
+    marker_idx: int | None,
+    include_words: bool,
+) -> None:
+    """Đối chiếu phụ đề với sóng âm (năng lượng + đạo hàm) và mốc gốc MMS: phát hiện sót lời, ảo giác, cắt ngang lời."""
+    s, e = _resolve_range(ctx, start_ms, end_ms, marker_idx)
+    res = sub_core.inspect_acoustics(
+        ctx.obj["session"],
+        audio_path=audio_path,
+        start_ms=s,
+        end_ms=e,
+        include_words=include_words,
+    )
+
+    def _human():
+        skin: ReplSkin = ctx.obj["skin"]
+        sm = res["summary"]
+        skin.status(
+            "Acoustic Inspect",
+            f"blocks={sm['blocks_inspected']} (mms={sm['mms_blocks']}, interp={sm['interpolated_blocks']}, "
+            f"unaligned={sm['unaligned_blocks']}) | silent={sm['silent_blocks_count']} | "
+            f"untranscribed={sm['untranscribed_speech_count']} | mid_cut={sm['clipped_boundary_blocks_count']}",
+        )
+        if res["silent_blocks"]:
+            skin.warning(f"Silent block suspects: {[b['index'] for b in res['silent_blocks']]}")
+        if res["untranscribed_speech"]:
+            spans = [f"{u['start_ms']}..{u['end_ms']}ms ({u['peak_db']:+.1f}dB)" for u in res["untranscribed_speech"][:10]]
+            skin.warning("Untranscribed speech: " + ", ".join(spans))
+
+    _emit(ctx, res, _human)
+
+
 @subtitle_grp.command("snap")
 # 800ms khớp nút Snap của GUI và extension Premiere (SubtitleDocumentService mặc định cũng 800)
 @click.option("--gap-ms", type=int, default=800, show_default=True)
@@ -1286,13 +1432,13 @@ def repl(ctx: click.Context) -> None:
         "models list|download-aligner": "Inspect models, hardware, or download forced aligner",
         "settings show|block-edit|rechunk": "Inspect or update shared GUI/CLI settings",
         "doctor": "Check GPU/CPU, ONNX providers, models, VAD, and forced aligner",
-        "media probe|cut|export": "Inspect, cut, or export audio/video ranges",
+        "media probe|acoustics|words|cut|export": "Inspect waveform/MMS words, probe, cut, or export ranges",
         "transcribe run <audio> [-o out.json]": "Transcribe audio/video (forced-align ON by default)",
         "project new|open|info|save": "Manage .sesproj project files",
         "pool list|add|remove": "Manage Media Pool assets",
         "timeline info|track-*|clip-*|export": "Edit multi-track sequence & export media",
         "marker list|add|edit|remove|merge|move|lane": "Manage sequence markers & batch operations",
-        "subtitle load|info|list|edit|split|merge|align|snap|clean|rechunk|replace|case|ai-fix-markers|export": "Edit, align & export subtitles (-o FILE / --in-place)",
+        "subtitle load|info|list|edit|split|merge|align|inspect-acoustics|snap|clean|rechunk|replace|case|ai-fix-markers|export": "Edit, inspect acoustics, align & export subtitles (-o FILE / --in-place)",
         "session status|undo|redo": "Inspect or undo/redo session state",
         "exit / quit": "Exit REPL",
     }

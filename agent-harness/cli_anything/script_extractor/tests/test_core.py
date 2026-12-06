@@ -1122,3 +1122,146 @@ def test_cli_marker_merge_move_lane_batch_remove_and_settings(tmp_path):
     mdata = json.loads(r_mod.output)
     assert "forced_aligner_available" in mdata and "onnx_providers" in mdata
 
+
+def _make_speech_pattern_wav(path: str, duration_sec: float, bursts: list[tuple[float, float]], sample_rate: int = 16000) -> str:
+    """Tạo WAV 16kHz có nền nhiễu nhỏ và các cụm âm có sườn lên/xuống mượt (80ms) để kiểm tra đạo hàm & thung lũng."""
+    import numpy as np
+
+    n = int(round(duration_sec * sample_rate))
+    t = np.arange(n, dtype=np.float64) / sample_rate
+    # Nền nhiễu nhỏ ổn định (~0.002 RMS)
+    sig = 0.0028 * np.sin(2.0 * np.pi * 120.0 * t)
+    ramp = 0.08
+    for s, e in bursts:
+        mask = (t >= s) & (t <= e)
+        env = np.zeros(n, dtype=np.float64)
+        env[mask] = 1.0
+        up = (t >= s) & (t < s + ramp)
+        dn = (t > e - ramp) & (t <= e)
+        env[up] = (t[up] - s) / ramp
+        env[dn] = (e - t[dn]) / ramp
+        sig += 0.35 * env * np.sin(2.0 * np.pi * 320.0 * t)
+    pcm = np.clip(sig * 32767.0, -32768, 32767).astype(np.int16)
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+    return path
+
+
+def test_cli_media_acoustics_and_continuous_tone_edge_case(tmp_path):
+    import json
+
+    wav = _make_speech_pattern_wav(
+        str(tmp_path / "bursts.wav"),
+        duration_sec=5.0,
+        bursts=[(0.5, 1.8), (2.5, 3.8)],
+    )
+    r = _invoke(["--json", "media", "acoustics", wav])
+    assert r.exit_code == 0, r.output
+    data = json.loads(r.output)
+    assert data["speech_region_count"] == 2
+    r0, r1 = data["speech_regions"]
+    assert 420 <= r0["start_ms"] <= 580 and 1720 <= r0["end_ms"] <= 1880
+    assert 2420 <= r1["start_ms"] <= 2580 and 3720 <= r1["end_ms"] <= 3880
+    assert r0["offset_slope"] < 0 and r0["offset_drop_ratio"] >= 0.70
+    assert r0["following_pause_ms"] >= 550
+    # Thung lũng ở giữa (1.8s..2.5s) có đáy phẳng & độ sụt cao
+    mid_valleys = [v for v in data["valleys"] if 1700 <= v["start_ms"] <= 2000 and v["end_ms"] >= 2350]
+    assert mid_valleys and mid_valleys[0]["flat_bottom"] is True
+    assert mid_valleys[0]["entry_slope"] < 0 and mid_valleys[0]["drop_ratio"] >= 0.70
+
+    # Zoom In/Out + profile 50ms: thấy đủ trạng thái falling -> floor -> rising
+    r_prof = _invoke(["--json", "media", "acoustics", wav, "--in", "1.5s", "--out", "2.8s", "--profile-step-ms", "50"])
+    assert r_prof.exit_code == 0, r_prof.output
+    pdata = json.loads(r_prof.output)
+    states = {b["state"] for b in pdata["profile"]}
+    assert {"falling", "floor", "rising"} <= states
+
+    # Biên vật lý: tệp âm liên tục 100% không có khoảng lặng -> vẫn nhận ra 1 vùng âm, không bị coi là im lặng
+    loud = _make_wav(str(tmp_path / "continuous.wav"), duration_sec=2.0)
+    r_loud = _invoke(["--json", "media", "acoustics", loud])
+    assert r_loud.exit_code == 0, r_loud.output
+    ldata = json.loads(r_loud.output)
+    assert ldata["speech_region_count"] == 1 and ldata["speech_regions"][0]["duration_ms"] >= 1800
+
+
+def test_cli_media_words_and_subtitle_inspect_acoustics(tmp_path, monkeypatch):
+    import json
+    from src.services import word_timing_store
+
+    monkeypatch.setattr(word_timing_store, "cache_dir", lambda name: str(tmp_path / "cache" / name))
+    wav = _make_speech_pattern_wav(
+        str(tmp_path / "full.wav"),
+        duration_sec=6.0,
+        bursts=[(0.5, 1.8), (2.5, 3.8), (4.5, 5.4)],
+    )
+
+    # Trước khi có cache mốc từ -> trả cached=False kèm gợi ý, không crash
+    r_empty = _invoke(["--json", "media", "words", wav])
+    assert r_empty.exit_code == 0, r_empty.output
+    empty_data = json.loads(r_empty.output)
+    assert empty_data["cached"] is False and "hint" in empty_data
+
+    # Lưu mốc gốc MMS vào word_timing_store
+    word_timing_store.save(
+        wav,
+        [
+            {"start": 0.5, "end": 1.8, "text": "xin chào",
+             "words": [Word(0.55, 1.05, "xin"), Word(1.15, 1.75, "chào")]},
+            {"start": 2.5, "end": 3.8, "text": "hôm nay",
+             "words": [Word(2.55, 3.05, "hôm"), Word(3.20, 3.75, "nay")]},
+        ],
+        source="mms",
+    )
+
+    r_words = _invoke(["--json", "media", "words", wav, "--with-acoustics"])
+    assert r_words.exit_code == 0, r_words.output
+    wdata = json.loads(r_words.output)
+    assert wdata["cached"] is True and wdata["aligned_source"] == "mms" and wdata["word_count"] == 4
+    assert all(w["in_mms_range"] is True for w in wdata["words"])
+    # Khe giữa "chào" (1.75s) và "hôm" (2.55s) có gap ~800ms và tụt sâu sát noise floor
+    assert wdata["words"][1]["gap_after_ms"] == 800
+    assert wdata["words"][1]["gap_drop_ratio"] >= 0.70
+
+    # Lọc theo khoảng --in/--out
+    r_slice = _invoke(["--json", "media", "words", wav, "--in", "2.4s", "--out", "4.0s"])
+    assert [w["word"] for w in json.loads(r_slice.output)["words"]] == ["hôm", "nay"]
+
+    # Đối chiếu tổng hợp subtitle + sóng âm + MMS ground truth:
+    # - Block 0 (0.5..1.8s, mms): hợp lệ
+    # - Block 1 (1.95..2.35s, whisper): nằm giữa khoảng lặng -> silent_block (nghi ảo giác)
+    # - Block 2 (2.5..3.1s, interpolated): cắt ngang giữa cụm 2.5..3.8s -> mid_speech_end & needs_mms_align
+    # - Cụm 4.5..5.4s không có subtitle -> untranscribed_speech (nghi sót lời)
+    sub_json = tmp_path / "subs.json"
+    sub_json.write_text(json.dumps([
+        {"start": 0.5, "end": 1.8, "text": "xin chào", "words_source": "mms",
+         "words": [{"start": 0.55, "end": 1.05, "word": "xin"}, {"start": 1.15, "end": 1.75, "word": "chào"}]},
+        {"start": 1.95, "end": 2.35, "text": "ảo giác", "words_source": "whisper",
+         "words": [{"start": 1.95, "end": 2.35, "word": "ảo giác"}]},
+        {"start": 2.5, "end": 3.1, "text": "hôm", "words_source": "interpolated",
+         "words": [{"start": 2.55, "end": 3.05, "word": "hôm"}]},
+    ], ensure_ascii=False), encoding="utf-8")
+
+    r_ins = _invoke(["--json", "--subtitle", str(sub_json), "subtitle", "inspect-acoustics", "--audio", wav])
+    assert r_ins.exit_code == 0, r_ins.output
+    ins = json.loads(r_ins.output)
+    assert ins["raw_words_cached"] is True and ins["raw_words_source"] == "mms"
+    assert ins["summary"]["silent_blocks_count"] == 1
+    assert [b["index"] for b in ins["silent_blocks"]] == [1]
+    assert "silent_block" in ins["blocks"][1]["acoustics"]["flags"]
+    assert "mid_speech_end" in ins["blocks"][2]["acoustics"]["flags"]
+    assert "needs_mms_align" in ins["blocks"][2]["acoustics"]["flags"]
+    assert [w["word"] for w in ins["blocks"][0]["raw_mms_words"]] == ["xin", "chào"]
+    # Phát hiện cụm 4.5..5.4s chưa có phụ đề
+    assert ins["summary"]["untranscribed_speech_count"] >= 1
+    assert any(u["start_ms"] >= 4300 and u["end_ms"] >= 5200 for u in ins["untranscribed_speech"])
+
+    # Chế độ --no-words lược bỏ danh sách từng từ để gọn trên file dài
+    r_compact = _invoke(["--json", "--subtitle", str(sub_json), "subtitle", "inspect-acoustics", "--audio", wav, "--no-words"])
+    assert r_compact.exit_code == 0, r_compact.output
+    cdata = json.loads(r_compact.output)
+    assert "block_words" not in cdata["blocks"][0] and "raw_mms_words" not in cdata["blocks"][0]
+
+

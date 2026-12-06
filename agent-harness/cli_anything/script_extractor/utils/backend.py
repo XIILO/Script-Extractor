@@ -313,6 +313,74 @@ def probe_media(path: str) -> dict[str, Any]:
     }
 
 
+def inspect_media_acoustics(
+    media_path: str,
+    *,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    min_pause_ms: int = 120,
+    min_speech_ms: int = 60,
+    drop_ratio_min: float = 0.50,
+    profile_step_ms: int | None = None,
+) -> dict[str, Any]:
+    """Phân tích sóng âm thuần năng lượng + đạo hàm bậc 1/2 (không qua VAD) cho AI/CLI."""
+    ensure_project_env()
+    from src.audio import acoustic_inspector, media_io
+
+    resolved = media_io.resolve_media_path(media_path)
+    if not resolved or not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Media file not found: {media_path}")
+
+    env = acoustic_inspector.load_envelope_for_file(resolved)
+    report = acoustic_inspector.analyze_envelope(
+        env,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        min_pause_ms=min_pause_ms,
+        min_speech_ms=min_speech_ms,
+        drop_ratio_min=drop_ratio_min,
+        profile_step_ms=profile_step_ms,
+    )
+    return {"path": resolved, "name": os.path.basename(resolved), **report}
+
+
+def inspect_media_words(
+    media_path: str,
+    *,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    with_acoustics: bool = False,
+) -> dict[str, Any]:
+    """Đọc mốc thời gian gốc từng từ (MMS/Whisper) từ word_timing_store của tệp media."""
+    ensure_project_env()
+    from src.audio import acoustic_inspector, media_io
+    from src.services import word_timing_store
+
+    resolved = media_io.resolve_media_path(media_path)
+    if not resolved or not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Media file not found: {media_path}")
+    if start_ms is not None and end_ms is not None and end_ms <= start_ms:
+        raise ValueError(f"Khoảng không hợp lệ: Out ({end_ms}ms) phải lớn hơn In ({start_ms}ms).")
+
+    words, aligned_source, mms_ranges = word_timing_store.load_with_meta(resolved)
+    env = acoustic_inspector.load_envelope_for_file(resolved) if (with_acoustics and words) else None
+    payload = acoustic_inspector.format_raw_words(
+        words,
+        aligned_source,
+        mms_ranges,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        envelope=env,
+    )
+    out: dict[str, Any] = {"path": resolved, "name": os.path.basename(resolved), **payload}
+    if not payload["cached"]:
+        out["hint"] = (
+            "Chưa có cache mốc từng từ cho tệp này. "
+            "Chạy 'transcribe run <audio>' hoặc 'subtitle align --audio <audio>' để tạo."
+        )
+    return out
+
+
 def cut_media(media_path: str, start_ms: int, end_ms: int, output_path: str) -> dict[str, Any]:
     """Extract a WAV segment or perform a lossless container cut."""
     ensure_project_env()

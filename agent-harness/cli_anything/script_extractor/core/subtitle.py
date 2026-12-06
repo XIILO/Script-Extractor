@@ -288,6 +288,48 @@ def align_blocks(
     }
 
 
+def inspect_acoustics(
+    session: Session,
+    audio_path: str | None = None,
+    *,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    include_words: bool = True,
+) -> dict[str, Any]:
+    """Đối chiếu phụ đề hiện tại với sóng âm (năng lượng + đạo hàm) và mốc từng từ gốc MMS."""
+    from src.audio import acoustic_inspector, media_io
+    from src.services import word_timing_store
+
+    candidate = audio_path
+    if not candidate:
+        clips = list(getattr(getattr(session.sequence, "audio_main", None), "clips", []) or [])
+        candidate = next((c["path"] for c in clips if c.get("path") and not c.get("disabled", False)), None)
+    if not candidate:
+        raise ValueError("Cần --audio <file audio/video gốc> (hoặc --project có clip A1) để đối chiếu sóng âm.")
+
+    resolved = media_io.resolve_media_path(candidate)
+    if not resolved or not os.path.isfile(resolved):
+        raise FileNotFoundError(f"Audio/video file not found: {candidate}")
+
+    env = acoustic_inspector.load_envelope_for_file(resolved)
+    raw_words, raw_src, raw_ranges = word_timing_store.load_with_meta(resolved)
+    report = acoustic_inspector.inspect_subtitles_with_acoustics(
+        session.subtitle_blocks,
+        env,
+        raw_words=raw_words,
+        raw_words_source=raw_src,
+        raw_mms_ranges=raw_ranges,
+        start_ms=start_ms,
+        end_ms=end_ms,
+        include_words=include_words,
+    )
+    return {
+        "audio": resolved,
+        "subtitle_path": session.subtitle_path,
+        **report,
+    }
+
+
 def snap_blocks(session: Session, gap_ms: int = 800, mode: str = "out",
                 target_indices: set[int] | None = None) -> dict[str, Any]:
     """Nối khối liền nhau theo kiểu 'out' (kéo đuôi trước), 'in' (kéo đầu sau) hoặc 'center' (chia đôi)."""
