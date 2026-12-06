@@ -207,9 +207,45 @@ class AssetTreeWidget(QTreeWidget):
     def notify_structure_changed(self):
         self.tree_structure_changed.emit(self._export_tree_state())
 
+    def _visual_order_map(self) -> dict[int, int]:
+        """Ánh xạ id(item) -> vị trí hiển thị từ trên xuống dưới theo thứ tự cây hiện tại."""
+        order: dict[int, int] = {}
+        idx = 0
+
+        def _walk(item: QTreeWidgetItem):
+            nonlocal idx
+            order[id(item)] = idx
+            idx += 1
+            for c in range(item.childCount()):
+                _walk(item.child(c))
+
+        for i in range(self.topLevelItemCount()):
+            _walk(self.topLevelItem(i))
+        return order
+
+    def order_items_visually(self, items: List[QTreeWidgetItem]) -> List[QTreeWidgetItem]:
+        """Sắp xếp danh sách mục theo đúng thứ tự hiển thị từ trên xuống dưới trên Media Pool."""
+        if len(items) <= 1:
+            return list(items)
+        order = self._visual_order_map()
+        seen: set[int] = set()
+        unique: List[QTreeWidgetItem] = []
+        for it in items:
+            key = id(it)
+            if key not in seen:
+                seen.add(key)
+                unique.append(it)
+        fallback = len(order)
+        unique.sort(key=lambda it: order.get(id(it), fallback))
+        return unique
+
+    def ordered_selected_items(self) -> List[QTreeWidgetItem]:
+        """Các mục đang chọn theo đúng thứ tự hiển thị (không phụ thuộc thứ tự click / quét chuột)."""
+        return self.order_items_visually(self.selectedItems())
+
     def get_target_action_items(self) -> List[QTreeWidgetItem]:
-        """Các clip đang chọn (Media Pool không còn checkbox: thao tác áp lên vùng chọn như Premiere)."""
-        return [it for it in self.selectedItems() if it.data(0, Qt.UserRole) is not None]
+        """Các clip đang chọn theo đúng thứ tự hiển thị (Media Pool không còn checkbox: thao tác áp lên vùng chọn như Premiere)."""
+        return [it for it in self.ordered_selected_items() if it.data(0, Qt.UserRole) is not None]
 
     def mousePressEvent(self, event):
         if event.button() == Qt.RightButton:
@@ -231,8 +267,10 @@ class AssetTreeWidget(QTreeWidget):
         super().startDrag(supported_actions)
 
     def mimeData(self, items):
+        # Luôn sắp xếp theo đúng thứ tự hiển thị trên Media Pool (Qt truyền items theo thứ tự chọn/quét chuột)
+        ordered_items = self.order_items_visually(list(items))
         # Kèm đường dẫn file (media, phụ đề, hoặc toàn bộ mục con khi kéo cả Bin) để Timeline / Preview nhận kéo thả
-        mime = super().mimeData(items)
+        mime = super().mimeData(ordered_items)
         urls = []
         seen: set[str] = set()
 
@@ -253,9 +291,11 @@ class AssetTreeWidget(QTreeWidget):
                         urls.append(QUrl.fromLocalFile(ref[0]))
                 return
             for c in range(it.childCount()):
-                _collect(it.child(c))
+                ch = it.child(c)
+                if not ch.isHidden():
+                    _collect(ch)
 
-        for it in items:
+        for it in ordered_items:
             _collect(it)
         mime.setUrls(urls)
         return mime
@@ -871,20 +911,25 @@ class AssetTreeWidget(QTreeWidget):
             return AssetService.get_sort_value(text, meta, sort_mode)
         self.setUpdatesEnabled(False)
         try:
-            expanded_states = {self.topLevelItem(i): self.topLevelItem(i).isExpanded() for i in range(self.topLevelItemCount())}
-            selected_items = set(self.selectedItems())
+            expanded_states = {id(self.topLevelItem(i)): self.topLevelItem(i).isExpanded() for i in range(self.topLevelItemCount())}
+            selected_ids = {id(it) for it in self.selectedItems()}
             for i in range(self.topLevelItemCount()):
                 p = self.topLevelItem(i)
                 if not p.data(0, Qt.UserRole) and not self.is_special(p) and p.childCount() > 1:
                     children = [p.takeChild(0) for _ in range(p.childCount())]
                     children.sort(key=item_sort_key, reverse=reverse)
                     p.addChildren(children)
+                    for ch in children:
+                        if id(ch) in selected_ids:
+                            ch.setSelected(True)
             top_items = [self.takeTopLevelItem(0) for _ in range(self.topLevelItemCount())]
             top_items.sort(key=item_sort_key, reverse=reverse)
             for it in top_items:
                 self.addTopLevelItem(it)
-                if it in expanded_states: it.setExpanded(expanded_states[it])
-                if it in selected_items: it.setSelected(True)
+                if id(it) in expanded_states:
+                    it.setExpanded(expanded_states[id(it)])
+                if id(it) in selected_ids:
+                    it.setSelected(True)
         finally:
             self.setUpdatesEnabled(True)
         self.notify_structure_changed()

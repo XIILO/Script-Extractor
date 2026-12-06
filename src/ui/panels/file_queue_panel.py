@@ -362,7 +362,7 @@ class FileQueuePanel(QWidget):
 
     def group_selected_items(self):
         if self._is_running: return
-        selected = self.tree_widget.selectedItems()
+        selected = self.tree_widget.ordered_selected_items()
         valid_items = [it for it in selected if it.data(0, Qt.UserRole)]
         if self.vm.validate_group_creation(len(valid_items), "Bin mới"):
             group = self.tree_widget.create_group("Bin mới", valid_items)
@@ -371,7 +371,7 @@ class FileQueuePanel(QWidget):
 
     def _action_ungroup_selected(self):
         if self._is_running: return
-        selected = self.tree_widget.selectedItems()
+        selected = self.tree_widget.ordered_selected_items()
         group_items = [it for it in selected if not it.data(0, Qt.UserRole) and not self.tree_widget.is_special(it)]
         if group_items:
             self.tree_widget.ungroup_items(group_items)
@@ -384,7 +384,7 @@ class FileQueuePanel(QWidget):
         """
         from src.ui.components.asset_tree_widget import ROLE_KIND, ROLE_REF, KIND_CAP
         paths, standalone, sidecars = [], [], []
-        for it in self.tree_widget.selectedItems():
+        for it in self.tree_widget.ordered_selected_items():
             if it.data(0, ROLE_KIND) == KIND_CAP:
                 ref = it.data(0, ROLE_REF)
                 if isinstance(ref, (tuple, list)) and ref:
@@ -425,7 +425,7 @@ class FileQueuePanel(QWidget):
 
     def _action_merge_selected_audio(self):
         if self._is_running: return
-        selected = self.tree_widget.selectedItems()
+        selected = self.tree_widget.ordered_selected_items()
         file_items = [it for it in selected if it.data(0, Qt.UserRole)]
         paths = [it.data(0, Qt.UserRole) for it in file_items]
         if len(paths) < 2:
@@ -460,7 +460,7 @@ class FileQueuePanel(QWidget):
         run_in_background(merge, done, lambda e: QMessageBox.critical(self, "Lỗi gộp clip", f"Không thể gộp:\n{e}"))
 
     def _action_relink_selected(self):
-        selected = self.tree_widget.selectedItems()
+        selected = self.tree_widget.ordered_selected_items()
         file_items = [it for it in selected if it.data(0, Qt.UserRole)]
         paths = [it.data(0, Qt.UserRole) for it in file_items]
         if not paths:
@@ -482,7 +482,7 @@ class FileQueuePanel(QWidget):
             QMessageBox.warning(self, "Không tìm thấy", "Không tìm thấy tệp trùng tên trong thư mục được chọn.")
 
     def _open_batch_rename_dialog(self):
-        selected = self.tree_widget.selectedItems()
+        selected = self.tree_widget.ordered_selected_items()
         file_items = [it for it in selected if it.data(0, Qt.UserRole)]
         if not file_items:
             event_bus.notify.emit("warning", "Vui lòng chọn ít nhất 1 clip để đổi tên hàng loạt.", 2000)
@@ -599,7 +599,7 @@ class FileQueuePanel(QWidget):
             self.tree_widget.clearSelection()
             item_at_pos.setSelected(True)
             self.tree_widget.setCurrentItem(item_at_pos)
-        items = self.tree_widget.selectedItems()
+        items = self.tree_widget.ordered_selected_items()
         if not items:
             return
 

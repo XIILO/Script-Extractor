@@ -70,8 +70,8 @@ class _ProjectThumbView(QWidget):
         if self._compact:
             self.setFixedSize(96, 54)
         else:
-            self.setFixedHeight(162)
-            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            self.setMinimumHeight(162)
+            self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def set_pixmap(self, pixmap: QPixmap | None):
         self._pixmap = pixmap if (pixmap is not None and not pixmap.isNull()) else None
@@ -85,6 +85,12 @@ class _ProjectThumbView(QWidget):
         if self._clip_count > 0 or self._preview_media:
             return "music", "Âm thanh"
         return "layout", "Dự án trống"
+
+    @staticmethod
+    def _rect_path(rect: QRectF) -> QPainterPath:
+        path = QPainterPath()
+        path.addRect(rect)
+        return path
 
     def paintEvent(self, event):
         w, h = self.width(), self.height()
@@ -100,14 +106,12 @@ class _ProjectThumbView(QWidget):
             if self._compact:
                 clip_path.addRoundedRect(r, 7.0, 7.0)
             else:
-                rad = 11.0
-                clip_path.moveTo(0, rad)
-                clip_path.quadTo(0, 0, rad, 0)
-                clip_path.lineTo(w - rad, 0)
-                clip_path.quadTo(w, 0, w, rad)
-                clip_path.lineTo(w, h)
-                clip_path.lineTo(0, h)
-                clip_path.closeSubpath()
+                # Khớp đúng cung tròn border-radius: 12px của QFrame#dashboardProjectBlock trừ độ dày viền
+                inset = float(max(1, self.x()))
+                rad = max(0.0, 12.0 - inset)
+                # Dùng addRoundedRect (cung tròn chuẩn thay cho quadTo) và mở rộng 0.5px để không lộ khe khử răng cưa sát viền
+                clip_path.addRoundedRect(QRectF(-0.5, -0.5, w + 1.0, h + rad + 0.5), rad, rad)
+                clip_path = clip_path.intersected(self._rect_path(r))
             p.setClipPath(clip_path)
 
             icon_name, fallback_label = self._placeholder_spec()
@@ -426,19 +430,22 @@ class _ProjectBlockCard(_ProjectCardBase):
         lay.setSpacing(0)
 
         self.thumb_view = _ProjectThumbView(item, is_active=is_active, compact=False, parent=self)
-        lay.addWidget(self.thumb_view)
+        lay.addWidget(self.thumb_view, 1)
 
-        body = QVBoxLayout()
+        body_host = QWidget(self)
+        body_host.setAttribute(Qt.WA_TranslucentBackground, True)
+        body_host.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        body = QVBoxLayout(body_host)
         body.setContentsMargins(14, 10, 12, 10)
         body.setSpacing(6)
 
-        body.addWidget(self._build_title_editor(self, compact_label=False))
+        body.addWidget(self._build_title_editor(body_host, compact_label=False))
 
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
         footer.setSpacing(4)
 
-        lbl_meta = QLabel(item["modified"], self)
+        lbl_meta = QLabel(item["modified"], body_host)
         lbl_meta.setObjectName("dashboardRowMeta")
         lbl_meta.setToolTip(f"{_build_content_summary(item)}\n{self.path}")
         footer.addWidget(lbl_meta, 1)
@@ -447,7 +454,7 @@ class _ProjectBlockCard(_ProjectCardBase):
             footer.addWidget(btn)
         body.addLayout(footer)
 
-        lay.addLayout(body, 1)
+        lay.addWidget(body_host, 0)
         self.refresh_icons()
 
 

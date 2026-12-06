@@ -132,6 +132,28 @@ def test_single_source_rechunk_settings_page_and_compact_card():
         ws = {c.width() for c in ctrls}
         assert len(xs) == 1
         assert len(ws) == 1
+
+        # Đổi qua lại giữa Nhịp thở / Hiển thị / Ngữ nghĩa: stack đứng đúng trục Y, không nhảy bề rộng, chiều cao co gọn
+        from PySide6.QtCore import QEventLoop, QTimer
+        scroll = sys_dlg.pages.widget(RECHUNK_PAGE_INDEX)
+        body = scroll.widget()
+        snapshots = {}
+        for mode_idx in (0, 1, 2):
+            sys_dlg.rc_mode_group.button(mode_idx).setChecked(True)
+            loop = QEventLoop()
+            QTimer.singleShot(230, loop.quit)
+            loop.exec()
+            app.processEvents()
+            snapshots[mode_idx] = (
+                body.height(),
+                sys_dlg._rc_mode_stack.geometry().y(),
+                sys_dlg._rc_mode_stack.geometry().height(),
+                sys_dlg._rc_mode_stack.width(),
+            )
+        assert snapshots[0][1] == snapshots[1][1] == snapshots[2][1]
+        assert snapshots[0][3] == snapshots[1][3] == snapshots[2][3]
+        assert snapshots[0][0] > snapshots[1][0] > snapshots[2][0]
+        assert snapshots[0][2] > snapshots[1][2] > snapshots[2][2]
     finally:
         sys_dlg.close()
         sys_dlg.deleteLater()

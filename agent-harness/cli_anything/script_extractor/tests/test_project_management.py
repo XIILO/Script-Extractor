@@ -464,3 +464,79 @@ def test_subtitle_overlay_syncs_with_transition_opacity():
     assert vp._sub_overlay.isVisible()
     assert abs(vp._sub_overlay.windowOpacity() - 1.0) < 0.05
     host.close()
+
+
+def test_block_card_thumbnail_docks_flush_with_frame():
+    """Đảm bảo thumbnail trên thẻ dự án dạng Block khít sát viền trên/trái/phải ở cả trạng thái thường lẫn sửa tên."""
+    from src.ui.components.welcome_dashboard import _ProjectBlockCard
+
+    _app = _get_app()
+    item = {
+        "path": "D:/demo/demo.sesproj",
+        "name": "Demo Block",
+        "modified": "06/12/2026 11:00",
+        "clip_count": 1,
+        "has_video": False,
+        "preview_media": "",
+    }
+    card = _ProjectBlockCard(item, is_active=True)
+    card.resize(320, 254)
+    card.show()
+    _app.processEvents()
+    try:
+        cr = card.contentsRect()
+        tg = card.thumb_view.geometry()
+        assert tg.top() == cr.top()
+        assert tg.left() == cr.left()
+        assert tg.right() == cr.right()
+
+        card.start_inline_rename()
+        _app.processEvents()
+        cr2 = card.contentsRect()
+        tg2 = card.thumb_view.geometry()
+        assert tg2.top() == cr2.top()
+        assert tg2.left() == cr2.left()
+        assert tg2.right() == cr2.right()
+    finally:
+        card.close()
+
+
+def test_media_pool_drag_preserves_visual_sorted_order(tmp_path):
+    """Đảm bảo bôi đen và kéo thả từ Media Pool sang Timeline/Preview giữ đúng thứ tự đã sắp xếp."""
+    from src.ui.components.asset_tree_widget import AssetTreeWidget
+
+    _app = _get_app()
+    sizes = {"clip_1.wav": 100, "clip_2.wav": 400, "clip_10.wav": 200, "clip_3.wav": 300}
+    paths = []
+    for name, sz in sizes.items():
+        fp = tmp_path / name
+        fp.write_bytes(b"\x00" * sz)
+        paths.append(str(fp))
+
+    tree = AssetTreeWidget()
+    for p in paths:
+        tree.add_file_item(p, os.path.basename(p))
+
+    # 1. Sắp xếp Z -> A rồi chọn lộn xộn ngược/chéo: mimeData phải giữ đúng thứ tự hiển thị Z -> A
+    tree.sort_tree("Tên Z → A")
+    expected_za = ["clip_10.wav", "clip_3.wav", "clip_2.wav", "clip_1.wav"]
+    assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == expected_za
+
+    tree.clearSelection()
+    for row in (3, 1, 0, 2):
+        tree.topLevelItem(row).setSelected(True)
+    mime = tree.model().mimeData(tree.selectedIndexes())
+    dragged = [os.path.basename(u.toLocalFile()) for u in mime.urls()]
+    assert dragged == expected_za
+
+    # 2. Sắp xếp theo Dung lượng lớn -> nhỏ rồi chọn ngược: vẫn đúng thứ tự hiển thị
+    tree.sort_tree("Dung lượng: Lớn → Nhỏ")
+    expected_sz = ["clip_2.wav", "clip_3.wav", "clip_10.wav", "clip_1.wav"]
+    assert [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())] == expected_sz
+    tree.clearSelection()
+    for row in (3, 2, 0):
+        tree.topLevelItem(row).setSelected(True)
+    mime2 = tree.model().mimeData(tree.selectedIndexes())
+    dragged2 = [os.path.basename(u.toLocalFile()) for u in mime2.urls()]
+    assert dragged2 == ["clip_2.wav", "clip_10.wav", "clip_1.wav"]
+    tree.close()

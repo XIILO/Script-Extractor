@@ -3,9 +3,10 @@ from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
     QSpinBox, QLineEdit, QFileDialog, QMessageBox, QFrame, QComboBox,
     QKeySequenceEdit, QListWidget, QListWidgetItem, QStackedWidget, QScrollArea,
+    QSizePolicy,
 )
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import Qt, QSize, QVariantAnimation, QEasingCurve
+from PySide6.QtGui import QKeySequence, QPainter, QPixmap
 from src.ui import design_tokens as T
 from src.ui.icons import get_icon
 from src.ui.shortcut_engine import PowerToysKeySequenceEdit
@@ -129,6 +130,222 @@ SHORTCUT_LABELS = {key: label for _group, items in SHORTCUT_GROUPS for key, labe
 RESTART_HINT = "Cần khởi động lại ứng dụng để áp dụng."
 
 
+class _ModeFadeOverlay(QWidget):
+    """Lớp ảnh chụp cũ mờ dần khi đổi nhóm phương pháp, tránh nháy trắng hay giật vị trí."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+        self._pixmap: QPixmap | None = None
+        self._opacity: float = 0.0
+        self.hide()
+
+    def set_snapshot(self, pixmap: QPixmap, opacity: float = 1.0) -> None:
+        self._pixmap = pixmap
+        self._opacity = max(0.0, min(1.0, float(opacity)))
+        self.update()
+
+    def set_opacity(self, opacity: float) -> None:
+        self._opacity = max(0.0, min(1.0, float(opacity)))
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        if self._pixmap is None or self._pixmap.isNull() or self._opacity <= 0.005:
+            return
+        p = QPainter(self)
+        try:
+            p.setOpacity(self._opacity)
+            p.drawPixmap(0, 0, self._pixmap)
+        finally:
+            p.end()
+
+
+class _SmoothModeStack(QWidget):
+    """
+    Khung chuyển đổi nhóm thông số theo phương pháp chia câu (không gắn QLayout trực tiếp để Qt đọc đúng
+    heightForWidth / sizeHint theo trang đang mở, tránh QStackedLayout cộng chiều cao trang ẩn).
+    Khoá vẽ khi hoán đổi + nội suy chiều cao (OutCubic) và mờ dần ảnh cũ -> mượt, không nháy, không lệch trục.
+    """
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._pages: list[QWidget] = []
+        self._current_idx: int = -1
+
+        self._overlay = _ModeFadeOverlay(self)
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(165)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim_step)
+        self._anim.finished.connect(self._on_anim_finished)
+        self._start_h = 0
+        self._end_h = 0
+
+    def add_page(self, widget: QWidget) -> int:
+        widget.setParent(self)
+        widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        idx = len(self._pages)
+        self._pages.append(widget)
+        if self._current_idx < 0:
+            self._current_idx = 0
+            widget.show()
+        else:
+            widget.hide()
+        return idx
+
+    def current_index(self) -> int:
+        return self._current_idx
+
+    def count(self) -> int:
+        return len(self._pages)
+
+    def _current_page(self) -> QWidget | None:
+        if 0 <= self._current_idx < len(self._pages):
+            return self._pages[self._current_idx]
+        return None
+
+    def _measure_page_height(self, widget: QWidget | None, width: int | None = None) -> int:
+        if widget is None:
+            return 0
+        w = self.width() if width is None else width
+        lay = widget.layout()
+        if w > 20 and lay is not None:
+            if lay.hasHeightForWidth():
+                h = lay.heightForWidth(w)
+                if h > 0:
+                    return h
+            lay.activate()
+        return max(0, widget.sizeHint().height())
+
+    def _layout_active_page(self) -> None:
+        cur = self._current_page()
+        if cur is None:
+            return
+        w = max(1, self.width())
+        h = max(1, self._measure_page_height(cur, width=w))
+        cur.setGeometry(0, 0, w, h)
+        if cur.layout() is not None:
+            cur.layout().activate()
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        if self._anim.state() == QVariantAnimation.Running and self.maximumHeight() < 16777215:
+            return max(1, self.maximumHeight())
+        return self._measure_page_height(self._current_page(), width=width)
+
+    def sizeHint(self) -> QSize:
+        if self._anim.state() == QVariantAnimation.Running and self.maximumHeight() < 16777215:
+            return QSize(max(1, self.width()), max(1, self.maximumHeight()))
+        cur = self._current_page()
+        if cur is None:
+            return super().sizeHint()
+        return QSize(max(1, cur.sizeHint().width()), self._measure_page_height(cur))
+
+    def minimumSizeHint(self) -> QSize:
+        if self._anim.state() == QVariantAnimation.Running and self.maximumHeight() < 16777215:
+            return QSize(0, max(1, self.maximumHeight()))
+        cur = self._current_page()
+        if cur is None:
+            return super().minimumSizeHint()
+        return QSize(0, self._measure_page_height(cur))
+
+    def _find_scroll_viewport(self) -> QWidget | None:
+        p = self.parentWidget()
+        while p is not None:
+            if isinstance(p, QScrollArea):
+                return p.viewport()
+            p = p.parentWidget()
+        return self.parentWidget()
+
+    def set_current_index(self, idx: int, *, animate: bool = True) -> None:
+        if not (0 <= idx < len(self._pages)):
+            return
+        if idx == self._current_idx and self._anim.state() != QVariantAnimation.Running:
+            return
+
+        if self._anim.state() == QVariantAnimation.Running:
+            self._anim.stop()
+            self._overlay.hide()
+
+        vp = self._find_scroll_viewport()
+        can_animate = bool(animate and self.isVisible() and self.width() > 20 and self.height() > 0)
+
+        if not can_animate:
+            if vp is not None:
+                vp.setUpdatesEnabled(False)
+            try:
+                self._overlay.hide()
+                self.setMinimumHeight(0)
+                self.setMaximumHeight(16777215)
+                self._current_idx = idx
+                for i, page in enumerate(self._pages):
+                    page.setVisible(i == idx)
+                self._layout_active_page()
+                self.updateGeometry()
+            finally:
+                if vp is not None:
+                    vp.setUpdatesEnabled(True)
+            return
+
+        old_pix = self.grab()
+        start_h = max(1, self.height())
+        if vp is not None:
+            vp.setUpdatesEnabled(False)
+        try:
+            self._current_idx = idx
+            target = self._pages[idx]
+            end_h = max(1, self._measure_page_height(target, width=self.width()))
+            target.setGeometry(0, 0, self.width(), end_h)
+            if target.layout() is not None:
+                target.layout().activate()
+            for i, page in enumerate(self._pages):
+                page.setVisible(i == idx)
+            self._start_h = start_h
+            self._end_h = end_h
+            self.setFixedHeight(start_h)
+            self._overlay.setGeometry(0, 0, self.width(), start_h)
+            self._overlay.set_snapshot(old_pix, 1.0)
+            self._overlay.raise_()
+            self._overlay.show()
+        finally:
+            if vp is not None:
+                vp.setUpdatesEnabled(True)
+
+        self._anim.setDuration(135 if start_h == end_h else 165)
+        self._anim.setStartValue(0.0)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+
+    def _on_anim_step(self, progress) -> None:
+        t = float(progress)
+        cur_h = max(1, int(round(self._start_h + (self._end_h - self._start_h) * t)))
+        if self.height() != cur_h:
+            self.setFixedHeight(cur_h)
+        fade = max(0.0, 1.0 - t * 1.65)
+        if fade > 0.01:
+            self._overlay.setGeometry(0, 0, self.width(), cur_h)
+            self._overlay.set_opacity(fade)
+        elif self._overlay.isVisible():
+            self._overlay.hide()
+
+    def _on_anim_finished(self) -> None:
+        self._overlay.hide()
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(16777215)
+        self._layout_active_page()
+        self.updateGeometry()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._layout_active_page()
+        if self._overlay.isVisible():
+            self._overlay.setGeometry(self.rect())
+
+
 class SystemSettingsDialog(QDialog):
     """
     Cài đặt hệ thống theo mẫu Settings của pyqt6-ui-designer: điều hướng dọc bên trái, mỗi trang là các khối
@@ -244,14 +461,18 @@ class SystemSettingsDialog(QDialog):
     def _ensure_page_built(self, idx: int) -> None:
         if not (0 <= idx < len(SETTINGS_PAGES)) or self._page_built[idx]:
             return
-        widget = self._page_builders[idx]()
-        old = self.pages.widget(idx)
-        self.pages.insertWidget(idx, widget)
-        if old is not None:
-            self.pages.removeWidget(old)
-            old.deleteLater()
-        self._page_built[idx] = True
-        self._load_page_values(idx)
+        self.pages.setUpdatesEnabled(False)
+        try:
+            widget = self._page_builders[idx]()
+            old = self.pages.widget(idx)
+            self.pages.insertWidget(idx, widget)
+            if old is not None:
+                self.pages.removeWidget(old)
+                old.deleteLater()
+            self._page_built[idx] = True
+            self._load_page_values(idx)
+        finally:
+            self.pages.setUpdatesEnabled(True)
 
     def _on_nav_changed(self, idx: int) -> None:
         if not (0 <= idx < len(SETTINGS_PAGES)):
@@ -438,10 +659,13 @@ class SystemSettingsDialog(QDialog):
             "Rechunk",
             "Nơi cấu hình duy nhất cho chia lại câu, căn mốc từ (MMS), dời mốc và nối khối (Snap).",
         )
+        # Giữ rãnh thanh cuộn 5px ổn định để bề ngang các card không giật trái/phải khi đổi nhóm cao/thấp
+        page.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+
         self.chk_rc_auto_after_gen = AppleSwitch()
         self.seg_rc_mode = SegmentedControl(["Nhịp thở", "Hiển thị", "Ngữ nghĩa"])
         self.rc_mode_group = self.seg_rc_mode.group
-        self.rc_mode_group.idToggled.connect(lambda idx, chk: self._sync_rechunk_mode_cards(idx) if chk else None)
+        self.rc_mode_group.idToggled.connect(lambda idx, chk: self._sync_rechunk_mode_cards(idx, animate=True) if chk else None)
 
         self._add_group(lay, "Tự động & Phương pháp", [
             self._row(
@@ -455,6 +679,18 @@ class SystemSettingsDialog(QDialog):
                 self.seg_rc_mode,
             ),
         ])
+
+        self._rc_mode_stack = _SmoothModeStack(page)
+        lay.addWidget(self._rc_mode_stack)
+
+        def _make_mode_subpage(title: str, rows: list[QWidget]) -> tuple[QLabel | None, QFrame]:
+            sub = QWidget(self._rc_mode_stack)
+            sub_lay = QVBoxLayout(sub)
+            sub_lay.setContentsMargins(0, 0, 0, 0)
+            sub_lay.setSpacing(T.SPACING_SM)
+            grp = self._add_group(sub_lay, title, rows)
+            self._rc_mode_stack.add_page(sub)
+            return grp
 
         # --- Nhóm thông số Nhịp thở ---
         self.seg_rc_way = SegmentedControl(["Chỉ chẻ thêm", "Gộp rồi ngắt"])
@@ -486,7 +722,7 @@ class SystemSettingsDialog(QDialog):
         )
         self.chk_rc_protect = AppleSwitch()
 
-        self._rc_smart_group = self._add_group(lay, "Thông số nhịp thở", [
+        self._rc_smart_group = _make_mode_subpage("Thông số nhịp thở", [
             self._row("Cách ngắt khối", "Chỉ chẻ thêm giữ biên cũ; Gộp rồi ngắt gom cụm liền nhau rồi chia lại.", self.seg_rc_way),
             self._row("Khoảng nghỉ tối thiểu", "Thời lượng tối thiểu của khoảng lặng giữa các cụm từ.", self.spin_rc_dwell),
             self._row("Độ sụt năng lượng", "Độ sâu sụt giảm so với đỉnh phát âm liền trước.", self.spin_rc_drop),
@@ -501,7 +737,7 @@ class SystemSettingsDialog(QDialog):
         self.spin_rc_text_cpl = self._rechunk_spin(0, 80, 2, " ký tự", special="Tự do")
         self.spin_rc_text_lines = self._rechunk_spin(1, 3, 1, " dòng")
         self.chk_rc_text_punct = AppleSwitch()
-        self._rc_text_group = self._add_group(lay, "Thông số hiển thị", [
+        self._rc_text_group = _make_mode_subpage("Thông số hiển thị", [
             self._row("Số từ tối đa / khối", "Giới hạn số từ trong một khối phụ đề.", self.spin_rc_text_words),
             self._row("Ký tự tối đa / dòng (CPL)", "Giới hạn độ dài mỗi dòng (0 = tự do).", self.spin_rc_text_cpl),
             self._row("Số dòng tối đa", "Số dòng hiển thị tối đa trên một khối.", self.spin_rc_text_lines),
@@ -512,7 +748,7 @@ class SystemSettingsDialog(QDialog):
         self.spin_rc_llm_words = self._rechunk_spin(4, 25, 1, " từ")
         self.spin_rc_llm_cpl = self._rechunk_spin(16, 60, 2, " ký tự")
         self.spin_rc_llm_lines = self._rechunk_spin(1, 2, 1, " dòng")
-        self._rc_llm_group = self._add_group(lay, "Thông số ngữ nghĩa AI", [
+        self._rc_llm_group = _make_mode_subpage("Thông số ngữ nghĩa AI", [
             self._row("Số từ tối đa / khối", "Dùng cấu hình API của AI Chat, giữ nguyên chữ và mốc gốc.", self.spin_rc_llm_words),
             self._row("Ký tự tối đa / dòng (CPL)", "Độ dài mỗi dòng mục tiêu cho LLM chia câu.", self.spin_rc_llm_cpl),
             self._row("Số dòng tối đa", "Số dòng tối đa trên một khối phụ đề.", self.spin_rc_llm_lines),
@@ -543,13 +779,8 @@ class SystemSettingsDialog(QDialog):
         lay.addStretch(1)
         return page
 
-    def _sync_rechunk_mode_cards(self, mode_idx: int) -> None:
-        groups = (self._rc_smart_group, self._rc_text_group, self._rc_llm_group)
-        for i, (lbl, card) in enumerate(groups):
-            vis = (i == mode_idx)
-            if lbl is not None:
-                lbl.setVisible(vis)
-            card.setVisible(vis)
+    def _sync_rechunk_mode_cards(self, mode_idx: int, *, animate: bool = False) -> None:
+        self._rc_mode_stack.set_current_index(mode_idx, animate=animate)
 
     def _sync_rechunk_snap_controls(self, enabled: bool) -> None:
         self.cmb_rc_snap_mode.setEnabled(bool(enabled))
@@ -679,8 +910,10 @@ class SystemSettingsDialog(QDialog):
             )
             self.chk_rc_auto_after_gen.setChecked(bool(rc.get("auto_rechunk_after_generate", True)))
             mode_idx = {"smart": 0, "text": 1, "llm": 2}.get(str(rc.get("mode", "smart")), 0)
+            self.rc_mode_group.blockSignals(True)
             self.rc_mode_group.button(mode_idx).setChecked(True)
-            self._sync_rechunk_mode_cards(mode_idx)
+            self.rc_mode_group.blockSignals(False)
+            self._sync_rechunk_mode_cards(mode_idx, animate=False)
 
             self.rc_way_group.button(1 if rc.get("merge_runs", True) else 0).setChecked(True)
             self.spin_rc_dwell.setValue(int(rc.get("dwell_ms", 50)))

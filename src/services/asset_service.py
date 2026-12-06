@@ -123,7 +123,7 @@ class AssetService:
         elif mode in ("Sửa đổi: Mới nhất", "Sửa đổi: Cũ nhất"):
             return meta.get("mtime", 0.0)
         elif mode in ("Dung lượng: Lớn → Nhỏ", "Dung lượng: Nhỏ → Lớn"):
-            return meta.get("size", 0)
+            return meta.get("size", meta.get("size_bytes", 0))
         elif mode == "Thứ tự nạp gốc":
             return meta.get("insert_order", 0)
         return text.lower()
