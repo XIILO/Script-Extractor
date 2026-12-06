@@ -130,7 +130,6 @@ class VisualTimelineCanvas(QWidget):
         # Quét khung chọn (bấm-kéo trên chỗ trống của vùng track): gốc, khung hiện tại, vùng chọn có sẵn khi Ctrl/Shift
         self._marquee_origin: QPointF | None = None
         self._marquee_rect: QRectF | None = None
-        self._marquee_mode: str = "tracks"
         self._marquee_press_selection: tuple[list, set] = ([], set())
         self._marquee_press_markers: list[tuple[dict, dict | None]] = []
         # Phím bổ trợ đọc lại liên tục khi đang kéo (nhấn trước hay sau khi bấm chuột đều như nhau):
@@ -1411,8 +1410,9 @@ class VisualTimelineCanvas(QWidget):
             self._pending_caption_in = None
             self._pending_marker_in = None
             self.update()
-        if self.selected_marker is not None:
+        if self.selected_marker is not None or self.selected_markers:
             self.selected_marker = None
+            self.selected_markers = []
             self.update()
         if self.selected_edge is not None:
             self.selected_edge = None
@@ -1654,16 +1654,17 @@ class VisualTimelineCanvas(QWidget):
         if self._guard_edit_lock():
             return False
         sel_markers = list(self.selected_markers) if self.selected_markers else ([self.selected_marker] if self.selected_marker is not None else [])
+        deleted_markers = False
         if sel_markers:
-            return self._delete_markers_batch(sel_markers) > 0
+            deleted_markers = self._delete_markers_batch(sel_markers) > 0
         clips, blocks = list(self.selected_clips), sorted(self.selected_blocks)
         if not clips and not blocks:
-            return False
+            return deleted_markers
         enabled_clips = [c for c in clips if not self._is_clip_disabled(c)]
         enabled_blocks = [i for i in blocks if not self._is_block_disabled(i)]
         if not enabled_clips and not enabled_blocks:
             self._warn_item_disabled()
-            return False
+            return deleted_markers
         if len(enabled_clips) < len(clips) or len(enabled_blocks) < len(blocks):
             self._warn_item_disabled("Đã bỏ qua mục hoặc track đang bị tắt (Disable).")
         unlocked_clips = [c for c in enabled_clips if not self._is_clip_locked(c)]
@@ -1671,7 +1672,7 @@ class VisualTimelineCanvas(QWidget):
         if len(unlocked_clips) < len(enabled_clips) or len(unlocked_blocks) < len(enabled_blocks):
             self._warn_item_locked("Đã bỏ qua mục hoặc track đang bị khoá.")
         if not unlocked_clips and not unlocked_blocks:
-            return False
+            return deleted_markers
         clips, blocks = unlocked_clips, unlocked_blocks
         block_set = set(blocks)
         self.edit_begin.emit()
@@ -2822,18 +2823,27 @@ class VisualTimelineCanvas(QWidget):
     def _is_selected(self, clip: dict) -> bool:
         return any(c is clip for c in self.selected_clips)
 
-    def _set_selection(self, clips: list[dict], blocks: set[int]):
+    def _set_selection(
+        self,
+        clips: list[dict],
+        blocks: set[int],
+        markers: list[tuple[dict, dict | None]] | None = None,
+    ):
         new_clips = list(clips)
         new_blocks = set(blocks)
+        new_markers = list(markers) if markers is not None else []
         same_clips = len(new_clips) == len(self.selected_clips) and all(
             a is b for a, b in zip(new_clips, self.selected_clips)
         )
-        if same_clips and new_blocks == self.selected_blocks and self.selected_marker is None and not self.selected_markers:
+        same_markers = len(new_markers) == len(self.selected_markers) and all(
+            a[0] is b[0] and a[1] is b[1] for a, b in zip(new_markers, self.selected_markers)
+        )
+        if same_clips and new_blocks == self.selected_blocks and same_markers:
             if self._marquee_rect is not None:
                 self.update()
             return
-        self.selected_marker = None  # Chọn marker và chọn clip/câu loại trừ nhau, Delete mới biết xoá gì
-        self.selected_markers = []
+        self.selected_markers = new_markers
+        self.selected_marker = new_markers[-1] if new_markers else None
         self.selected_clips = new_clips
         self.selected_blocks = new_blocks
         self.update()
@@ -3148,65 +3158,27 @@ class VisualTimelineCanvas(QWidget):
         return True
 
     def _begin_marquee(self, pos: QPointF, additive: bool):
+        """Bắt đầu kéo bôi vùng chọn (marquee) thống nhất trên mọi track kể cả dải Marker."""
+        clamped = QPointF(pos.x(), max(self.RULER_HEIGHT + 1.0, pos.y()))
         self._interaction_target = "marquee"
-        self._marquee_mode = "tracks"
-        self._marquee_origin = QPointF(pos)
-        self._marquee_rect = QRectF(pos, pos)
+        self._marquee_origin = clamped
+        self._marquee_rect = QRectF(clamped, clamped)
         self._marquee_press_selection = (list(self.selected_clips), set(self.selected_blocks))
-        self._marquee_press_markers = []
+        self._marquee_press_markers = list(self.selected_markers)
         if not additive:
             self.clear_selection()
-
-    def _begin_marker_marquee(self, pos: QPointF, additive: bool):
-        """Bắt đầu kéo bôi vùng chọn (marquee) trên dải Marker của sequence."""
-        lane_top, lane_h = self.RULER_HEIGHT + 1.0, self.MARKER_LANE_HEIGHT
-        self._interaction_target = "marquee"
-        self._marquee_mode = "markers"
-        self._marquee_origin = QPointF(pos)
-        self._marquee_rect = QRectF(pos.x(), lane_top, 0.0, lane_h)
-        self._marquee_press_markers = list(self.selected_markers)
-        self._marquee_press_selection = ([], set())
-        self.selected_clips = []
-        self.selected_blocks = set()
-        self.selected_edge = None
-        if not additive:
-            self._set_selected_markers([])
         self.update()
 
     def _update_marquee(self, pos: QPointF, additive: bool):
-        """Chọn mọi clip/câu hoặc marker chạm khung quét; giữ Ctrl/Shift thì cộng thêm vùng chọn lúc bấm."""
+        """Chọn mọi marker, phụ đề và clip chạm khung quét; giữ Ctrl/Shift thì cộng thêm vùng chọn lúc bấm."""
         if self._marquee_origin is None:
             return
         w = max(1.0, float(self.width()))
         v_start, v_dur = self.view_start_ms, self.view_duration_ms
         to_x = lambda ms: (ms - v_start) / v_dur * w
 
-        if self._marquee_mode == "markers":
-            lane_top, lane_h = self.RULER_HEIGHT + 1.0, self.MARKER_LANE_HEIGHT
-            x_lo = min(self._marquee_origin.x(), pos.x())
-            x_hi = max(self._marquee_origin.x(), pos.x())
-            self._marquee_rect = QRectF(x_lo, lane_top, max(1.0, x_hi - x_lo), lane_h)
-            chosen: list[tuple[dict, dict | None]] = list(self._marquee_press_markers) if additive else []
-            seen_ids = {id(m) for m, _c in chosen}
-            if getattr(self.sequence, "markers_enabled", True) and v_dur > 0:
-                for m in self.sequence.markers:
-                    if id(m) in seen_ids:
-                        continue
-                    g1, g2 = float(m["start"]), float(m["end"])
-                    if g2 > g1:
-                        mx1 = to_x(g1)
-                        mx2 = max(mx1 + 4.0, to_x(g2))
-                    else:
-                        cx = to_x(g1)
-                        mx1, mx2 = cx - 4.5, cx + 4.5
-                    if mx2 >= x_lo and mx1 <= x_hi:
-                        chosen.append((m, None))
-                        seen_ids.add(id(m))
-            self._set_selected_markers(chosen)
-            self.update()
-            return
-
-        rect = QRectF(self._marquee_origin, pos).normalized()
+        clamped_pos = QPointF(pos.x(), max(self.RULER_HEIGHT + 1.0, pos.y()))
+        rect = QRectF(self._marquee_origin, clamped_pos).normalized()
         self._marquee_rect = rect
         t_left = v_start + (rect.left() / w) * v_dur
         t_right = v_start + (rect.right() / w) * v_dur
@@ -3214,6 +3186,30 @@ class VisualTimelineCanvas(QWidget):
         clips = list(base_clips)
         seen_clip_ids = {id(c) for c in clips}
         blocks = set(base_blocks)
+
+        markers: list[tuple[dict, dict | None]] = list(self._marquee_press_markers) if additive else []
+        seen_marker_ids = {id(m) for m, _c in markers}
+        lane_top, lane_bottom = self.RULER_HEIGHT + 1.0, float(self.HEADER_HEIGHT)
+        if (
+            getattr(self.sequence, "markers_enabled", True)
+            and v_dur > 0
+            and lane_bottom >= rect.top()
+            and lane_top <= rect.bottom()
+        ):
+            for m in self.sequence.markers:
+                if id(m) in seen_marker_ids:
+                    continue
+                g1, g2 = float(m["start"]), float(m["end"])
+                if g2 > g1:
+                    mx1 = to_x(g1)
+                    mx2 = max(mx1 + 4.0, to_x(g2))
+                else:
+                    cx = to_x(g1)
+                    mx1, mx2 = cx - 4.5, cx + 4.5
+                if mx2 >= rect.left() and mx1 <= rect.right():
+                    markers.append((m, None))
+                    seen_marker_ids.add(id(m))
+
         for track, top, bottom in self._rows:
             if bottom < rect.top() or top > rect.bottom():
                 continue
@@ -3228,7 +3224,7 @@ class VisualTimelineCanvas(QWidget):
                     if cid not in seen_clip_ids and to_x(c["end_ms"]) >= rect.left() and to_x(c["start_ms"]) <= rect.right():
                         clips.append(c)
                         seen_clip_ids.add(cid)
-        self._set_selection(clips, blocks)
+        self._set_selection(clips, blocks, markers=markers)
 
     # ---------------- In/Out + vùng ngôn ngữ ----------------
     def set_mark_in(self, ms: int | None = None):
@@ -4425,7 +4421,7 @@ class VisualTimelineCanvas(QWidget):
                     self._guard_edit_lock()
                     event.accept()
                     return
-                self._begin_marker_marquee(event.position(), additive)
+                self._begin_marquee(event.position(), additive)
                 event.accept()
                 return
 
@@ -4643,7 +4639,6 @@ class VisualTimelineCanvas(QWidget):
 
             if target_mode == "marquee":
                 self._marquee_origin = self._marquee_rect = None
-                self._marquee_mode = "tracks"
                 self._marquee_press_markers = []
                 self.update()
                 event.accept()
@@ -5535,16 +5530,9 @@ class VisualTimelineCanvas(QWidget):
             self._paint_in_out(painter, float(w), v_start, v_dur, h)
 
             if self._marquee_rect is not None:
-                if self._marquee_mode == "markers":
-                    mk_fill = QColor(self._selected_pen.color())
-                    mk_fill.setAlpha(60)
-                    painter.fillRect(self._marquee_rect, mk_fill)
-                    painter.setPen(QPen(self._selected_pen.color(), 1.25))
-                    painter.drawRect(self._marquee_rect)
-                else:
-                    painter.fillRect(self._marquee_rect, self._highlight_track_color)
-                    painter.setPen(QPen(self._selected_pen.color(), 1, Qt.DashLine))
-                    painter.drawRect(self._marquee_rect)
+                painter.fillRect(self._marquee_rect, self._highlight_track_color)
+                painter.setPen(QPen(self._selected_pen.color(), 1, Qt.DashLine))
+                painter.drawRect(self._marquee_rect)
 
             # Đường gióng khi hít nam châm (Snap)
             if self._snap_guide_ms is not None and v_dur > 0 and v_start <= self._snap_guide_ms <= (v_start + v_dur):

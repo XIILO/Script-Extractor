@@ -1128,19 +1128,34 @@ def test_marker_track_marquee_select_drag_copy_paste_and_batch_delete():
     c.sequence.markers = [m1, m2, m3, m4]
 
     lane_y = c.RULER_HEIGHT + 6.0
-    # 1. Kéo bôi vùng chọn trên track Marker từ 500ms (x=50) đến 6500ms (x=650) -> chọn M1, M2, M3 (bỏ qua M4)
-    c._begin_marker_marquee(QPointF(50.0, lane_y), additive=False)
+    # 1. Kéo bôi vùng chọn thống nhất trên track Marker từ 500ms (x=50) đến 6500ms (x=650) -> chọn M1, M2, M3 (bỏ qua M4)
+    c._begin_marquee(QPointF(50.0, lane_y), additive=False)
     c._update_marquee(QPointF(650.0, lane_y), additive=False)
     sel_objs = [m for m, _cl in c.selected_markers]
     assert sel_objs == [m1, m2, m3]
-    assert c._marquee_mode == "markers"
     assert c._marquee_rect is not None
 
     # 2. Kéo bôi thêm (additive=True) phủ M4 -> tổng 4 marker được chọn
-    c._begin_marker_marquee(QPointF(800.0, lane_y), additive=True)
+    c._begin_marquee(QPointF(800.0, lane_y), additive=True)
     c._update_marquee(QPointF(900.0, lane_y), additive=True)
     assert len(c.selected_markers) == 4
     c._marquee_origin = c._marquee_rect = None
+
+    # 2b. Kéo 1 khung bôi đen xuyên từ track Caption lên track Marker -> chọn đồng thời cả phụ đề lẫn marker
+    c.sub_blocks = [(800, 1800), (7000, 8000)]
+    c.sub_texts = ["Cau 1", "Cau 2"]
+    c._rebuild_sub_index()
+    c._relayout()
+    cap_top, cap_bottom = c._row(c._active_caption_track())
+    cap_y = (cap_top + cap_bottom) * 0.5
+    c._begin_marquee(QPointF(50.0, cap_y), additive=False)
+    c._update_marquee(QPointF(450.0, lane_y), additive=False)
+    assert [m for m, _cl in c.selected_markers] == [m1, m2]
+    assert c.selected_blocks == {0}
+    c._marquee_origin = c._marquee_rect = None
+    c.clear_selection()
+    assert c.selected_markers == [] and c.selected_blocks == set()
+    c._set_selected_markers([(m1, None), (m2, None), (m3, None), (m4, None)])
 
     # 3. Kéo nhóm các marker đang chọn (M1, M2, M4 không khoá dịch +500ms; M3 khoá đứng yên)
     c._select_marker_for_interaction((m1, None, 1000.0, 1000.0, "body"), 100.0)
