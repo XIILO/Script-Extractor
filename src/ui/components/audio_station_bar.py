@@ -30,16 +30,27 @@ class _PlaybackWorkerSignals(QObject):
 
 
 class _PeaksWorker(QRunnable):
-    def __init__(self, gen: int, jobs: list[tuple[str, int]], signals: _PlaybackWorkerSignals):
+    def __init__(self, gen: int, jobs: list[tuple[str, int]], signals: _PlaybackWorkerSignals, is_stale=None):
         super().__init__()
         self.gen = gen
         self.jobs = jobs
         self.signals = signals
+        self._is_stale = is_stale
+
+    def _stale(self) -> bool:
+        try:
+            return bool(self._is_stale and self._is_stale())
+        except Exception:
+            return False
 
     def run(self):
         peaks_map: dict = {}
         for p, n in self.jobs:
+            if self._stale():
+                return
             peaks_map[p] = media_io.extract_waveform_peaks(p, num_peaks=n, as_numpy=True)
+        if self._stale():
+            return
         try:
             self.signals.peaks_ready.emit(self.gen, peaks_map)
         except RuntimeError:
@@ -55,6 +66,7 @@ class _MixdownWorker(QRunnable):
         seek_pos: int,
         was_playing: bool,
         signals: _PlaybackWorkerSignals,
+        is_stale=None,
     ):
         super().__init__()
         self.gen = gen
@@ -63,16 +75,34 @@ class _MixdownWorker(QRunnable):
         self.seek_pos = seek_pos
         self.was_playing = was_playing
         self.signals = signals
+        self._is_stale = is_stale
+
+    def _stale(self) -> bool:
+        try:
+            return bool(self._is_stale and self._is_stale())
+        except Exception:
+            return False
 
     def run(self):
+        if self._stale():
+            return
         wav = media_io.render_timeline_clips_to_wav(self.meta)
+        if self._stale():
+            media_io.safe_remove(wav)
+            return
         peaks_map: dict = {}
         for p, n in self.peak_jobs:
+            if self._stale():
+                media_io.safe_remove(wav)
+                return
             peaks_map[p] = media_io.extract_waveform_peaks(p, num_peaks=n, as_numpy=True)
+        if self._stale():
+            media_io.safe_remove(wav)
+            return
         try:
             self.signals.mixdown_ready.emit(self.gen, wav, peaks_map, self.seek_pos, self.was_playing)
         except RuntimeError:
-            pass
+            media_io.safe_remove(wav)
 
 
 class AudioStationBar(QFrame):
@@ -644,17 +674,20 @@ class AudioStationBar(QFrame):
             if was_playing:
                 self.toggle_play()
             if peak_jobs:
-                self._bg_pool.start(_PeaksWorker(gen, peak_jobs, self._bg_signals))
+                self._bg_pool.start(_PeaksWorker(gen, peak_jobs, self._bg_signals, is_stale=lambda g=gen: self._playback_gen != g))
             return
 
         # Nhánh bất đồng bộ cho timeline đa clip / có offset / đã trim / tắt tiếng / hoặc đổi tốc độ
+        # Giữ trạng thái has_video dự kiến trước khi mixdown xong để Video Preview không chớp báo "chỉ có âm thanh"
+        self.audio_engine.has_video = any(bool(c.get("has_video")) for c in clips)
         self.audio_loaded.emit(c0["path"], total)
         meta = [{"mediaPath": c["path"], "startSec": c["start_ms"] / 1000.0,
                  "inSec": int(c.get("in_ms", 0) or 0) / 1000.0,
                  "durationSec": int(c.get("src_dur_ms", c["end_ms"] - c["start_ms"])) / 1000.0,
                  "speed": c.get("speed", 1.0),
                  "gain": 0.0 if (seq.track_of(c, "audio").muted or c.get("disabled", False)) else 1.0} for c in clips]
-        self._bg_pool.start(_MixdownWorker(gen, meta, peak_jobs, min(pos, total), was_playing, self._bg_signals))
+        self._bg_pool.start(_MixdownWorker(gen, meta, peak_jobs, min(pos, total), was_playing, self._bg_signals,
+                                           is_stale=lambda g=gen: self._playback_gen != g))
 
     @staticmethod
     def _engine_segments(seq) -> list[dict]:
@@ -774,6 +807,10 @@ class AudioStationBar(QFrame):
             return
 
         seq = self.timeline_canvas.sequence
+        # Khi timeline đang hoàn toàn trống (dự án mới), đặt clip đầu tiên sát 00:00 để nạp thẳng tức thì
+        # (tránh lệch vài giây theo tọa độ thả chuột khiến hệ thống phải mixdown toàn bộ file dài)
+        if not seq.all_clips():
+            at_ms = 0
         # Như Premiere: thả lên V2 thì tiếng vào A2 (B-roll không chen vào A1 lời thoại), thả lên A2 thì hình vào V2
         a_track = seq.paired_track(track, "audio")
         added = []

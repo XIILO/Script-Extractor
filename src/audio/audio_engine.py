@@ -307,15 +307,25 @@ class _FrameRelay(QObject):
 class _PcmDecodeWorker(QRunnable):
     """Giải mã nền audio sang PCM Int16 mono (nhánh siêu tốc <2ms cho WAV mixdown) để Play/Pause phản hồi tức thì."""
 
-    def __init__(self, gen: int, file_path: str, signals: _PcmSignals):
+    def __init__(self, gen: int, file_path: str, signals: _PcmSignals, is_stale=None):
         super().__init__()
         self.gen = gen
         self.file_path = file_path
         self.signals = signals
+        self._is_stale = is_stale
+
+    def _stale(self) -> bool:
+        try:
+            return bool(self._is_stale and self._is_stale())
+        except Exception:
+            return False
 
     def run(self):
         emitted = False
         try:
+            if self._stale():
+                emitted = True
+                return
             if self.file_path.lower().endswith(".wav"):
                 try:
                     import wave
@@ -325,6 +335,9 @@ class _PcmDecodeWorker(QRunnable):
                         n_ch = w.getnchannels()
                         if w.getsampwidth() == 2 and rate > 0 and n_ch >= 1:
                             raw = w.readframes(w.getnframes())
+                            if self._stale():
+                                emitted = True
+                                return
                             if n_ch > 1:
                                 arr = np.frombuffer(raw, dtype=np.int16)
                                 raw = arr.reshape(-1, n_ch).mean(axis=1).astype(np.int16).tobytes()
@@ -337,20 +350,26 @@ class _PcmDecodeWorker(QRunnable):
                     pass
 
             import av
-            chunks = []
+            buf = bytearray()
             with av.open(self.file_path) as container:
                 if not container.streams.audio:
                     return
                 stream = container.streams.audio[0]
                 stream.thread_type = "AUTO"
                 resampler = av.AudioResampler(format="s16", layout="mono", rate=PCM_SAMPLE_RATE)
-                for frame in container.decode(stream):
+                for frame_idx, frame in enumerate(container.decode(stream)):
+                    if (frame_idx & 63) == 0 and self._stale():
+                        emitted = True
+                        return
                     for resampled in resampler.resample(frame):
-                        chunks.append(resampled.to_ndarray().tobytes())
+                        buf.extend(resampled.to_ndarray().tobytes())
+                if self._stale():
+                    emitted = True
+                    return
                 for resampled in resampler.resample(None):
-                    chunks.append(resampled.to_ndarray().tobytes())
-            pcm_bytes = b"".join(chunks)
-            if pcm_bytes:
+                    buf.extend(resampled.to_ndarray().tobytes())
+            if buf:
+                pcm_bytes = bytes(buf)
                 dur_ms = int(len(pcm_bytes) / (2.0 * PCM_SAMPLE_RATE) * 1000.0)
                 emitted = True
                 self.signals.pcm_ready.emit(self.gen, pcm_bytes, dur_ms, PCM_SAMPLE_RATE)
@@ -359,7 +378,7 @@ class _PcmDecodeWorker(QRunnable):
         except Exception as ex:
             logger.debug(f"[AudioEngine] Bỏ qua PCM pre-decode '{self.file_path}': {ex}")
         finally:
-            if not emitted:
+            if not emitted and not self._stale():
                 try:
                     self.signals.pcm_ready.emit(self.gen, b"", 0, PCM_SAMPLE_RATE)
                 except RuntimeError:
@@ -435,6 +454,7 @@ class AudioEngine:
             if not self._pcm_loaded:
                 self._attach_player_audio(True)
                 self.audio_output.setMuted(self._user_muted)
+                self.audio_output.setVolume(self._user_volume)
             return
         was_playing = (self.player.playbackState() == _PLAYING) or self._want_playing
         cur_ms = self.get_position_ms()
@@ -442,11 +462,23 @@ class AudioEngine:
             cur_ms = self._last_seek_ms
         elif cur_ms < 50 and self._last_seek_ms > 200:
             cur_ms = self._last_seek_ms
-        if not self._pcm_player.load_pcm(pcm_bytes, sample_rate, start_ms=cur_ms, auto_play=was_playing and abs(self._playback_rate - 1.0) < 1e-3):
+        # Nếu người dùng đã bấm Play trước khi PCM xong và QMediaPlayer đang phát tiếng bình thường:
+        # nạp sẵn PCM ở trạng thái tạm dừng, KHÔNG gọi setAudioOutput(None) giữa lúc đang phát để tránh khựng/deadlock.
+        # Lần Pause hoặc Seek kế tiếp sẽ tự chuyển sang PCM trễ thấp.
+        playing_via_qt = bool(was_playing and self.player.audioOutput() is not None)
+        auto_play_pcm = bool(was_playing and not playing_via_qt and abs(self._playback_rate - 1.0) < 1e-3)
+        if not self._pcm_player.load_pcm(pcm_bytes, sample_rate, start_ms=cur_ms, auto_play=auto_play_pcm):
+            # Fallback bắt buộc: nếu WASAPI/QAudioSink không nạp được PCM thì phải trả QAudioOutput lại cho self.player
+            self._attach_player_audio(True)
+            self.audio_output.setMuted(self._user_muted)
+            self.audio_output.setVolume(self._user_volume)
             return
         self._pcm_loaded = True
         self._pcm_player.set_volume(self._user_volume)
         self._pcm_player.set_muted(self._user_muted)
+        if playing_via_qt:
+            self._use_pcm = False
+            return
         if abs(self._playback_rate - 1.0) >= 1e-3:
             self._use_pcm = False
             self._attach_player_audio(True)
@@ -457,6 +489,18 @@ class AudioEngine:
         self._attach_player_audio(False)
         if not (self.has_video and not self._multi_clip_video):
             self.player.pause()
+        self._use_pcm = True
+
+    def _promote_to_pcm_if_ready(self, pos_ms: int | None = None) -> None:
+        """Chuyển an toàn sang PCM trễ thấp khi đang dừng ở tốc độ 1x (tránh chuyển giữa lúc đang phát)."""
+        if not (self.is_loaded and self._pcm_loaded and not self._use_pcm and not self._want_playing):
+            return
+        if abs(self._playback_rate - 1.0) >= 1e-3:
+            return
+        target = self._last_seek_ms if pos_ms is None else max(0, min(int(pos_ms), self.real_duration_ms))
+        self.audio_output.setMuted(True)
+        self._attach_player_audio(False)
+        self._pcm_player.seek(target)
         self._use_pcm = True
 
     def _attach_player_audio(self, on: bool) -> None:
@@ -649,7 +693,10 @@ class AudioEngine:
         # Tiếng luôn giải mã nền sang PCM (kể cả 1 clip video): xong thì PCM làm đồng hồ, self.player chỉ phát hình.
         # Trước đây 1 clip video giữ A/V của QMediaPlayer, nhưng audio output của Qt khởi động chậm ~450ms sau mỗi lần
         # tua và kéo hình chạy ~0.88x nhiều giây (xem _attach_player_audio).
-        QThreadPool.globalInstance().start(_PcmDecodeWorker(self._load_gen, file_path, self._pcm_signals))
+        gen = self._load_gen
+        QThreadPool.globalInstance().start(
+            _PcmDecodeWorker(gen, file_path, self._pcm_signals, is_stale=lambda g=gen: self._load_gen != g)
+        )
         return True
 
     def _reset_audio_only(self):
@@ -883,16 +930,29 @@ class AudioEngine:
             if self.has_video:
                 self.sync_video_frame(self._pcm_player.position_ms(), True)
             return
+        # Người dùng bấm Play trước khi PCM nền giải mã xong (đặc biệt trên file dài 15–60 phút):
+        # gắn lại QAudioOutput cho self.player ngay lập tức để nghe được tiếng cùng lúc với hình!
+        reattached_audio = False
+        if self.player.audioOutput() is None:
+            self.player.stop()
+            self.player.setAudioOutput(self.audio_output)
+            self.audio_output.setMuted(self._user_muted)
+            self.audio_output.setVolume(self._user_volume)
+            reattached_audio = True
         if abs(self.player.playbackRate() - self._playback_rate) > 1e-3:
             self.player.setPlaybackRate(self._playback_rate)
-        if start_real_ms is not None or at_end:
-            target = max(0, min(int(start_real_ms or 0), self.real_duration_ms))
+        if start_real_ms is not None or at_end or reattached_audio:
+            target = max(0, min(int(start_real_ms if start_real_ms is not None else self._last_seek_ms), self.real_duration_ms))
             self._seek_guard_target_ms = target
             self._seek_guard_until = time.perf_counter() + 1.2
-            if at_end and self._is_windows_media_backend():
+            if at_end and not reattached_audio and self._is_windows_media_backend():
                 # Windows Media Foundation plugin hay treo ở EndOfMedia: stop() trước để reset topology
                 self.player.stop()
-            if at_end or abs(self.player.position() - target) > 20:
+            if reattached_audio and target > 0:
+                status = self.player.mediaStatus()
+                if status not in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
+                    self._pending_audio_seek_ms = target
+            if at_end or reattached_audio or abs(self.player.position() - target) > 20:
                 self.player.setPosition(target)
         self.player.play()
         if self._multi_clip_video:
@@ -901,10 +961,13 @@ class AudioEngine:
     def pause(self):
         if not self.is_loaded:
             return
+        cur_pos = self.get_position_ms()
         self._want_playing = False
         self._pcm_player.pause()
         self.player.pause()
         self.video_player.pause()
+        self._last_seek_ms = cur_pos
+        self._promote_to_pcm_if_ready(cur_pos)
 
     def stop(self):
         if not self.is_loaded:
@@ -924,6 +987,8 @@ class AudioEngine:
         safe_pos = max(0, min(position_real_ms, self.real_duration_ms))
         self._last_seek_ms = safe_pos
         self._reached_end = False
+        if not self._want_playing:
+            self._promote_to_pcm_if_ready(safe_pos)
         if self._use_pcm:
             self._pcm_player.seek(safe_pos)
             if sync_video and self.has_video:

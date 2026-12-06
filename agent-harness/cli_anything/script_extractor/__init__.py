@@ -10,7 +10,7 @@ def _detect_version() -> str:
         from src.core.version import APP_VERSION
         return str(APP_VERSION)
     except Exception:
-        return "2.1.59"
+        return "2.1.60"
 
 
 __version__ = _detect_version()

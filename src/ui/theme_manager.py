@@ -268,10 +268,20 @@ def _check_icon_path(mode: str) -> str:
     return path.replace("\\", "/")
 
 
+_PLACEHOLDER_ALIASES = {
+    "border": "outline_variant",
+}
+
+
 def _resolve_placeholder(palette: T.Palette, mode: str, name: str) -> str:
     if name == "check_icon":
         return _check_icon_path(mode)
-    return getattr(palette, name)
+    target = _PLACEHOLDER_ALIASES.get(name, name)
+    val = getattr(palette, target, None)
+    if val is not None:
+        return val
+    logger.warning(f"[Theme] Placeholder QSS không tồn tại '@{{{name}}}' — dùng fallback outline_variant.")
+    return palette.outline_variant
 
 
 @lru_cache(maxsize=4096)
