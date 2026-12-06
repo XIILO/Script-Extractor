@@ -450,9 +450,19 @@ class WhisperPanel(BaseConfigPanel):
             "vad_threshold": self.spin_vad_threshold.value(),
             "vad_silence_ms": self.spin_vad_silence.value(),
             "speech_pad_ms": self.spin_vad_pad.value(),
-            "forced_alignment": False,
+            "forced_alignment": bool(
+                getattr(self, "_mms_default_enabled", None)
+                if getattr(self, "_mms_default_enabled", None) is not None
+                else self._read_mms_setting()
+            ),
             "initial_prompt": self.entry_prompt.text()
         }
+
+    @staticmethod
+    def _read_mms_setting() -> bool:
+        from src.core.system_settings import SystemSettingsManager
+        rc = getattr(SystemSettingsManager().settings, "rechunk_config", None) or {}
+        return bool(rc.get("use_mms_align", True))
 
     def get_config(self) -> dict:
         return self.vm.build_processing_config(self._collect_raw_ui_values())

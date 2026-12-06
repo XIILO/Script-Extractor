@@ -159,6 +159,7 @@ def rechunk_by_llm(
                     text=raw_text,
                     words=chunk_words,
                 )
+                out_w_src = "mms" if any(getattr(b, "words_source", "") == "mms" for b in blocks) else ""
                 for c in cb.build(
                     segments=[seg],
                     max_words=max_words,
@@ -168,11 +169,15 @@ def rechunk_by_llm(
                     time_offset=0.0,
                     use_punctuation_break=True,
                     max_chars_per_line=max_chars_per_line,
+                    is_forced_aligned=(out_w_src == "mms"),
                 ):
                     result_blocks.append(
-                        SubtitleBlock.from_seconds(c["start"], c["end"], c["text"], words=c.get("words"))
+                        SubtitleBlock.from_seconds(
+                            c["start"], c["end"], c["text"], words=c.get("words"), words_source=out_w_src
+                        )
                     )
             else:
+                out_w_src = "mms" if any(getattr(b, "words_source", "") == "mms" for b in blocks) else ""
                 formatted = ChunkBuilder._format_chunk_lines(
                     chunk_words=chunk_words,
                     max_lines=max_lines,
@@ -185,6 +190,7 @@ def rechunk_by_llm(
                         max(chunk_words[0].start + 0.08, chunk_words[-1].end),
                         formatted,
                         words=list(chunk_words),
+                        words_source=out_w_src,
                     )
                 )
 

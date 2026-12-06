@@ -452,7 +452,12 @@ class CTCForcedAligner:
             words = word_map.get(i)
             if words:
                 nb = SubtitleBlock.from_seconds(
-                    words[0].start, words[-1].end, clean_texts[i], words=words, source=b.source
+                    words[0].start,
+                    words[-1].end,
+                    clean_texts[i],
+                    words=words,
+                    source=b.source,
+                    words_source="mms",
                 )
                 nb.disabled = b.disabled
                 nb.locked = b.locked

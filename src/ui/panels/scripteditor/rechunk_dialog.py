@@ -44,6 +44,8 @@ def build_rechunk_runtime_config(
     )
     mode = str(cfg.get("mode", "smart"))
     cfg["scope"] = scope
+    # Sau Generate đã chạy MMS (nếu bật): chỉ căn thêm khối còn thiếu/chưa chuẩn MMS, tránh chạy lặp 2 lần
+    cfg["mms_only_missing_words"] = bool(auto_after_generate)
     if mode == "llm":
         cfg["max_words"] = int(cfg.get("llm_max_words", 12))
         cfg["max_chars_per_line"] = int(cfg.get("llm_max_chars_per_line", 42))
@@ -55,8 +57,6 @@ def build_rechunk_runtime_config(
         cfg["label"] = "Hiển thị"
     else:
         cfg["label"] = "Nhịp thở AI" + (" (gộp rồi ngắt)" if cfg.get("merge_runs", True) else "")
-        # Sau Generate ASR vừa có mốc từ rồi: tránh chạy lặp MMS-300M trên các khối đã có mốc khớp
-        cfg["mms_only_missing_words"] = bool(auto_after_generate)
     return cfg
 
 
@@ -91,8 +91,9 @@ def format_rechunk_summary(cfg: Dict[str, Any]) -> tuple[str, str]:
             parts.append(f"Hybrid ≤ {cap} từ")
         if cfg.get("use_vad_pacing"):
             parts.append("FireRedVAD")
-        if cfg.get("use_mms_align"):
-            parts.append("MMS-300M")
+
+    if cfg.get("use_mms_align"):
+        parts.append("MMS-300M")
 
     off_s = int(cfg.get("offset_start_ms", 0))
     off_e = int(cfg.get("offset_end_ms", 0))

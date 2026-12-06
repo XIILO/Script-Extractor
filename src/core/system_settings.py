@@ -94,7 +94,7 @@ DEFAULT_RECHUNK_CONFIG: Dict[str, Any] = {
     "protect_connectors": True,
     "merge_runs": True,
     "use_vad_pacing": True,
-    "use_mms_align": False,
+    "use_mms_align": True,
     "mms_only_missing_words": True,
     "hybrid_max_words": 8,
     # Chuẩn hiển thị

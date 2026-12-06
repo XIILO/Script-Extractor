@@ -669,11 +669,30 @@ class SystemSettingsDialog(QDialog):
         self.rc_mode_group = self.seg_rc_mode.group
         self.rc_mode_group.idToggled.connect(lambda idx, chk: self._sync_rechunk_mode_cards(idx, animate=True) if chk else None)
 
+        try:
+            from src.core.types import RuntimePaths
+            from src.engines.ctc_aligner import CTCForcedAligner
+            mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
+        except Exception:
+            mms_ok = False
+        self.chk_rc_mms = AppleSwitch()
+        self.chk_rc_mms.setEnabled(mms_ok)
+        mms_desc = (
+            "Whisper chỉ nhả chữ thuần, MMS-300M căn mốc từng từ (~15–25ms) 1 lần và lưu cache cho mọi thao tác."
+            if mms_ok
+            else "Chưa có model MMS-300M tại models/aligner/mms_fa (tự dùng Whisper DTW dự phòng)."
+        )
+
         self._add_group(lay, "Tự động & Phương pháp", [
             self._row(
                 "Tự chạy sau khi tạo phụ đề",
                 "Tự động chia lại câu bằng cấu hình dưới đây ngay khi trích xuất AI xong.",
                 self.chk_rc_auto_after_gen,
+            ),
+            self._row(
+                "Forced Alignment (MMS-300M)",
+                mms_desc,
+                self.chk_rc_mms,
             ),
             self._row(
                 "Phương pháp chia câu",
@@ -709,19 +728,6 @@ class SystemSettingsDialog(QDialog):
         self.chk_rc_vad = AppleSwitch()
         self.chk_rc_vad.setEnabled(vad_ok)
 
-        try:
-            from src.core.types import RuntimePaths
-            from src.engines.ctc_aligner import CTCForcedAligner
-            mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
-        except Exception:
-            mms_ok = False
-        self.chk_rc_mms = AppleSwitch()
-        self.chk_rc_mms.setEnabled(mms_ok)
-        mms_desc = (
-            "Căn chỉnh mốc từng từ (~15–25ms) bằng MMS-300M ONNX; tắt để chạy nhanh dưới 1 giây."
-            if mms_ok
-            else "Chưa có model MMS-300M tại models/aligner/mms_fa."
-        )
         self.chk_rc_protect = AppleSwitch()
 
         self._rc_smart_group = _make_mode_subpage("Thông số nhịp thở", [
@@ -730,7 +736,6 @@ class SystemSettingsDialog(QDialog):
             self._row("Độ sụt năng lượng", "Độ sâu sụt giảm so với đỉnh phát âm liền trước.", self.spin_rc_drop),
             self._row("Trần độ dài (Hybrid)", "Câu vượt quá số từ này sẽ tự động chẻ mềm.", self.spin_rc_cap),
             self._row("Lọc nhạc nền (FireRedVAD)", "Bắt khoảng nghỉ giọng nói kể cả khi có nhạc nền.", self.chk_rc_vad),
-            self._row("Forced Alignment (MMS-300M)", mms_desc, self.chk_rc_mms),
             self._row("Bảo vệ từ nối tiếng Việt", "Tránh ngắt câu giữa từ ghép hoặc ngay sau từ nối.", self.chk_rc_protect),
         ])
 

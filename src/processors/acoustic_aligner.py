@@ -327,7 +327,8 @@ class AcousticAligner:
     # ------------------------------------------------------------------
     @staticmethod
     def _slice_block(start_sec: float, end_sec: float, tokens: List[str], words: Optional[List[Word]],
-                     cut_indices: List[int], cut_times: List[float], joiner: str = " ") -> List[SubtitleBlock]:
+                     cut_indices: List[int], cut_times: List[float], joiner: str = " ",
+                     words_source: str = "") -> List[SubtitleBlock]:
         """
         Cắt khối tại cut_indices (token cuối của mỗi khúc).
         Khi có `words` khớp 1-1: neo start/end từng khúc theo đúng mốc từ nói thật (`words[lo].start` / `words[hi-1].end`)
@@ -356,7 +357,10 @@ class AcousticAligner:
                 s_t, e_t = bounds_t[k], bounds_t[k + 1]
             if e_t <= s_t:
                 e_t = s_t + MIN_SUB_BLOCK_SEC
-            result.append(SubtitleBlock.from_seconds(s_t, e_t, sub_text, words=words[lo:hi] if words else None))
+            result.append(SubtitleBlock.from_seconds(
+                s_t, e_t, sub_text, words=words[lo:hi] if words else None,
+                words_source=words_source if words else "",
+            ))
         return result
 
     @staticmethod
@@ -368,8 +372,10 @@ class AcousticAligner:
                            or len(block_tokens(healed[-1].text)[0]) < min_words):
                 prev = healed[-1]
                 merged_words = prev.words + rb.words if (prev.words and rb.words) else None
+                w_src = prev.words_source if (merged_words and prev.words_source == rb.words_source) else ""
                 healed[-1] = SubtitleBlock.from_seconds(prev.start_ms / 1000.0, rb.end_ms / 1000.0,
-                                                        prev.text + joiner + rb.text, words=merged_words)
+                                                        prev.text + joiner + rb.text, words=merged_words,
+                                                        words_source=w_src)
             else:
                 healed.append(rb)
         return healed
@@ -381,7 +387,8 @@ class AcousticAligner:
         if not cut_indices:
             return [block]
         pieces = cls._slice_block(block.start_ms / 1000.0, block.end_ms / 1000.0, tokens, words,
-                                  cut_indices, cut_times, joiner)
+                                  cut_indices, cut_times, joiner,
+                                  words_source=getattr(block, "words_source", ""))
         if len(pieces) > 1:
             pieces = cls._heal_orphans(pieces, min_words, joiner)
         return pieces if len(pieces) > 1 else [block]
@@ -964,5 +971,7 @@ class AcousticAligner:
         joiner = block_tokens(run[0].text, run[0].words)[1]
         tokens = [t for b in run for t in block_tokens(b.text, b.words)[0]]
         words = [w for b in run for w in b.words]
+        srcs = {getattr(b, "words_source", "") for b in run}
+        w_src = srcs.pop() if len(srcs) == 1 else ""
         return SubtitleBlock.from_seconds(run[0].start_ms / 1000.0, run[-1].end_ms / 1000.0,
-                                          joiner.join(tokens), words=words)
+                                          joiner.join(tokens), words=words, words_source=w_src)

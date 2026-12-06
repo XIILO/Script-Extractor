@@ -13,5 +13,6 @@ huggingface_hub==2.3.0
 jinja2==3.1.6
 numpy==1.26.4
 nvidia-cublas-cu12==12.9.2.10
-onnxruntime==1.23.2
+# 1 gói duy nhất chạy được cả GPU NVIDIA (CUDAExecutionProvider) lẫn CPU fallback (CPUExecutionProvider)
+onnxruntime-gpu==1.23.2
 psutil==7.2.2

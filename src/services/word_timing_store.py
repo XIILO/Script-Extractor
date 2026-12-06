@@ -35,8 +35,46 @@ def _norm(token: str) -> str:
     return "".join(ch for ch in token if ch.isalnum()).lower()
 
 
-def save(audio_path: str, chunks: List[dict]) -> None:
-    """Ghi toàn bộ từ của 1 clip (giờ tính trong chính tệp audio). Lỗi chỉ ghi log: không được làm hỏng bước xuất SRT."""
+def _merge_ranges(ranges: List[List[float]]) -> List[List[float]]:
+    if not ranges:
+        return []
+    ordered = sorted((float(a), float(b)) for a, b in ranges if float(b) > float(a))
+    if not ordered:
+        return []
+    merged: List[List[float]] = [[ordered[0][0], ordered[0][1]]]
+    for s, e in ordered[1:]:
+        if s <= merged[-1][1] + 0.15:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    return merged
+
+
+def _range_covered(start_s: float, end_s: float, mms_ranges: List[List[float]], aligned_source: str) -> bool:
+    if aligned_source == "mms":
+        return True
+    if not mms_ranges:
+        return False
+    mid = (start_s + end_s) / 2.0
+    return any(rs - 0.15 <= start_s and end_s <= re_ + 0.15 or (rs <= mid <= re_) for rs, re_ in mms_ranges)
+
+
+def _load_payload(audio_path: str) -> Optional[dict]:
+    path = _store_path(audio_path)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if payload.get("version") != STORE_VERSION or payload.get("signature") != file_signature(audio_path):
+        return None
+    return payload
+
+
+def save(audio_path: str, chunks: List[dict], source: str = "whisper") -> None:
+    """Ghi toàn bộ từ của 1 clip (giờ tính trong chính tệp audio) kèm nguồn căn chỉnh ('mms' | 'whisper')."""
     words = [
         [round(w.start, 3), round(w.end, 3), w.word.strip()]
         for ch in chunks if not ch.get("metadata_block")
@@ -45,30 +83,111 @@ def save(audio_path: str, chunks: List[dict]) -> None:
     signature = file_signature(audio_path)
     if not words or signature is None:
         return
-    payload = {"version": STORE_VERSION, "audio": canon_path(audio_path), "signature": signature, "words": words}
+    src = "mms" if source == "mms" else "whisper"
+    mms_ranges = [[words[0][0], words[-1][1]]] if src == "mms" else []
+    payload = {
+        "version": STORE_VERSION,
+        "audio": canon_path(audio_path),
+        "signature": signature,
+        "aligned_source": src,
+        "mms_ranges": mms_ranges,
+        "words": words,
+    }
     err = write_json_atomic(_store_path(audio_path), payload)
     if err:
         logger.warning(f"[WordTimings] Không lưu được mốc từng từ cho '{audio_path}': {err}")
 
 
+def update_range(
+    audio_path: str,
+    blocks: List[SubtitleBlock],
+    *,
+    source: str = "mms",
+    offset_sec: float = 0.0,
+    speed: float = 1.0,
+) -> bool:
+    """
+    Ghi đè / nâng cấp mốc từng từ cho một đoạn hoặc toàn bộ clip vào cache (quy về giờ cục bộ của tệp audio).
+    Dùng sau khi chạy MMS Forced Alignment để mọi thao tác tách/gộp/rechunk về sau dùng lại ngay mốc chuẩn.
+    """
+    signature = file_signature(audio_path)
+    if not blocks or signature is None:
+        return False
+    sp = max(0.25, float(speed or 1.0))
+    new_words: List[List] = []
+    span_min: Optional[float] = None
+    span_max: Optional[float] = None
+    for b in blocks:
+        if getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False):
+            continue
+        if not b.words:
+            continue
+        for w in b.words:
+            tok = (w.word or "").strip()
+            if not tok:
+                continue
+            ws = max(0.0, (float(w.start) - offset_sec) * sp)
+            we = max(ws, (float(w.end) - offset_sec) * sp)
+            new_words.append([round(ws, 3), round(we, 3), tok])
+            span_min = ws if span_min is None else min(span_min, ws)
+            span_max = we if span_max is None else max(span_max, we)
+    if not new_words or span_min is None or span_max is None:
+        return False
+
+    existing = _load_payload(audio_path)
+    old_words = list(existing.get("words", [])) if existing else []
+    old_source = str(existing.get("aligned_source", "whisper")) if existing else "whisper"
+    old_ranges = list(existing.get("mms_ranges", [])) if existing else []
+
+    # Thay thế đúng vùng [span_min, span_max] trong pool hiện có, giữ nguyên các từ ngoài vùng
+    kept = [
+        row for row in old_words
+        if float(row[1]) <= span_min + 0.01 or float(row[0]) >= span_max - 0.01
+    ]
+    merged_words = kept + new_words
+    merged_words.sort(key=lambda r: (float(r[0]), float(r[1])))
+
+    src = "mms" if source == "mms" else old_source
+    mms_ranges = _merge_ranges(old_ranges + ([[round(span_min, 3), round(span_max, 3)]] if source == "mms" else []))
+    full_mms = (
+        src == "mms"
+        and (not kept or old_source == "mms" or (len(mms_ranges) == 1 and mms_ranges[0][0] <= merged_words[0][0] + 0.2 and mms_ranges[0][1] >= merged_words[-1][1] - 0.2))
+    )
+    payload = {
+        "version": STORE_VERSION,
+        "audio": canon_path(audio_path),
+        "signature": signature,
+        "aligned_source": "mms" if full_mms else ("whisper" if old_source != "mms" else "mms"),
+        "mms_ranges": mms_ranges,
+        "words": merged_words,
+    }
+    err = write_json_atomic(_store_path(audio_path), payload)
+    if err:
+        logger.warning(f"[WordTimings] Không cập nhật được mốc từng từ cho '{audio_path}': {err}")
+        return False
+    return True
+
+
+def load_with_meta(audio_path: str) -> tuple[List[Word], str, List[List[float]]]:
+    """Trả về (words, aligned_source, mms_ranges) trong giờ cục bộ của clip."""
+    payload = _load_payload(audio_path)
+    if payload is None:
+        return [], "", []
+    words = [Word(start=float(s), end=float(e), word=str(t)) for s, e, t in payload.get("words", [])]
+    src = str(payload.get("aligned_source", "whisper") or "whisper")
+    ranges = [[float(a), float(b)] for a, b in (payload.get("mms_ranges") or []) if float(b) > float(a)]
+    return words, src, ranges
+
+
 def load(audio_path: str) -> List[Word]:
     """Mốc từng từ đã lưu của clip; rỗng nếu chưa có hoặc audio đã đổi (kích thước / thời điểm sửa khác)."""
-    path = _store_path(audio_path)
-    if not os.path.isfile(path):
-        return []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            payload = json.load(f)
-    except (OSError, ValueError):
-        return []
-    if payload.get("version") != STORE_VERSION or payload.get("signature") != file_signature(audio_path):
-        return []
-    return [Word(start=float(s), end=float(e), word=str(t)) for s, e, t in payload.get("words", [])]
+    words, _src, _ranges = load_with_meta(audio_path)
+    return words
 
 
 def align_block(block: SubtitleBlock, pool: List[Word]) -> Optional[List[Word]]:
     """
-    Mốc cho từng chữ của khối, lấy từ pool (giờ cùng hệ với khối). Chữ còn khớp lấy đúng mốc Whisper; chữ thêm/sửa
+    Mốc cho từng chữ của khối, lấy từ pool (giờ cùng hệ với khối). Chữ còn khớp lấy đúng mốc gốc; chữ thêm/sửa
     tay thì nội suy giữa 2 chữ khớp gần nhất. Chữ trả về luôn là chữ hiện tại của khối (giữ dấu câu, hoa/thường).
     """
     tokens, joiner = block_tokens(block.text)
@@ -117,22 +236,30 @@ def attach_words(blocks: List[SubtitleBlock], audio_path: str, offset_sec: float
                  speed: float = 1.0) -> List[SubtitleBlock]:
     """
     Gắn mốc từng từ đã lưu vào các khối (giờ của khối = giờ trong audio / speed + offset_sec).
-    Khối đã có mốc khớp số chữ thì giữ nguyên; khối không dò khớp được thì để trống như cũ.
+    Nếu cache đã được nâng cấp MMS cho vùng này thì tự động nâng cấp luôn khối đang chỉ mang mốc Whisper DTW.
     """
-    pool = load(audio_path)
+    pool, aligned_source, mms_ranges = load_with_meta(audio_path)
     if not pool:
         return blocks
-    if offset_sec or speed != 1.0:
-        pool = shift_words(pool, offset_sec, speed)
+    sp = max(0.25, float(speed or 1.0))
+    shifted_pool = shift_words(pool, offset_sec, sp) if (offset_sec or sp != 1.0) else pool
     result = []
     for b in blocks:
-        if AcousticAligner.words_matching_tokens(b) is not None:
+        loc_s = max(0.0, (b.start_ms / 1000.0 - offset_sec) * sp)
+        loc_e = max(loc_s, (b.end_ms / 1000.0 - offset_sec) * sp)
+        cache_is_mms = _range_covered(loc_s, loc_e, mms_ranges, aligned_source)
+        has_valid = AcousticAligner.words_matching_tokens(b) is not None
+        if has_valid and (b.words_source == "mms" or not cache_is_mms):
             result.append(b)
             continue
-        words = align_block(b, pool)
-        result.append(SubtitleBlock(
-            start=b.start, end=b.end, text=b.text, is_metadata=b.is_metadata,
-            words=words, source=b.source, locked=b.locked, disabled=b.disabled,
-        )
-                      if words else b)
+        words = align_block(b, shifted_pool)
+        if words:
+            result.append(SubtitleBlock(
+                start=b.start, end=b.end, text=b.text, is_metadata=b.is_metadata,
+                words=words,
+                words_source="mms" if cache_is_mms else (aligned_source or "whisper"),
+                source=b.source, locked=b.locked, disabled=b.disabled,
+            ))
+        else:
+            result.append(b)
     return result

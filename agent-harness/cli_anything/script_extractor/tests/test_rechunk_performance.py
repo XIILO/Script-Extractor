@@ -34,7 +34,7 @@ def test_unified_rechunk_config_defaults_and_persistence(tmp_path):
     cfg = mgr.get_rechunk_config(has_audio=True, vad_available=True, mms_available=True)
     assert cfg["mode"] == "smart"
     assert cfg["auto_rechunk_after_generate"] is True
-    assert cfg["use_mms_align"] is False
+    assert cfg["use_mms_align"] is True
     assert cfg["offset_start_ms"] == 0
     assert cfg["offset_end_ms"] == 0
     assert cfg["snap_mode"] == "out"
@@ -311,3 +311,191 @@ def test_viterbi_align_single_pass_and_grouped_windows():
     assert len(out[1].words) == 2
     assert 0.2 <= out[0].words[0].start <= out[0].words[-1].end <= 2.35
     assert 2.0 <= out[1].words[0].start <= out[1].words[-1].end <= 4.35
+
+
+def test_word_timing_store_upgrades_to_mms_and_attaches(tmp_path, monkeypatch):
+    from src.services import word_timing_store
+
+    audio = tmp_path / "clip.wav"
+    audio.write_bytes(b"RIFF" + b"\x00" * 2048)
+    cache_root = tmp_path / "cache"
+    monkeypatch.setattr(word_timing_store, "cache_dir", lambda name: str(cache_root / name))
+
+    # 1. Lưu mốc ban đầu từ Whisper DTW
+    whisper_chunks = [{
+        "start": 1.0,
+        "end": 3.0,
+        "text": "Vâng hôm nay đi",
+        "words": [
+            Word(start=1.0, end=1.4, word="Vâng"),
+            Word(start=1.4, end=1.9, word="hôm"),
+            Word(start=1.9, end=2.4, word="nay"),
+            Word(start=2.4, end=3.0, word="đi"),
+        ],
+    }]
+    word_timing_store.save(str(audio), whisper_chunks, source="whisper")
+    _, src1, _ = word_timing_store.load_with_meta(str(audio))
+    assert src1 == "whisper"
+
+    # 2. Nâng cấp bằng MMS vào đúng vùng đó -> cache chuyển sang 'mms' và tự nâng cấp khối đang mang mốc 'whisper'
+    mms_blk = SubtitleBlock.from_seconds(
+        1.1, 2.85, "Vâng hôm nay đi",
+        words=[
+            Word(start=1.10, end=1.35, word="Vâng"),
+            Word(start=1.55, end=1.82, word="hôm"),
+            Word(start=1.85, end=2.25, word="nay"),
+            Word(start=2.40, end=2.85, word="đi"),
+        ],
+        words_source="mms",
+    )
+    assert word_timing_store.update_range(str(audio), [mms_blk], source="mms") is True
+    _, src2, ranges2 = word_timing_store.load_with_meta(str(audio))
+    assert src2 == "mms" and len(ranges2) == 1
+
+    old_whisper_blk = SubtitleBlock.from_seconds(
+        1.0, 3.0, "Vâng hôm nay đi",
+        words=whisper_chunks[0]["words"],
+        words_source="whisper",
+    )
+    upgraded = word_timing_store.attach_words([old_whisper_blk], str(audio))
+    assert upgraded[0].words_source == "mms"
+    assert abs(upgraded[0].words[1].start - 1.55) < 1e-3
+
+
+def test_split_merge_and_live_text_trim_preserve_exact_word_timestamps():
+    from src.ui.viewmodels.script_editor_vm import ScriptEditorViewModel
+
+    _app = QApplication.instance() or QApplication([])
+    words = [
+        Word(start=1.00, end=1.40, word="Vâng,"),
+        Word(start=2.20, end=2.60, word="hôm"),
+        Word(start=2.65, end=3.00, word="nay"),
+        Word(start=3.10, end=3.50, word="chúng"),
+        Word(start=3.55, end=4.00, word="ta"),
+        Word(start=4.10, end=4.60, word="đi"),
+    ]
+    blk = SubtitleBlock.from_seconds(1.00, 4.60, "Vâng, hôm nay chúng ta đi", words=words, words_source="mms")
+
+    # 1. Tách tại con trỏ trước chữ "hôm" (không phải tỷ lệ ký tự!): khối 1 end=1400ms, khối 2 start=2200ms
+    split_pos = blk.text.index("hôm")
+    parts = SubtitleDocumentService.split_block([blk], 0, cursor_position=split_pos)
+    assert len(parts) == 2
+    assert parts[0].end_ms == 1400
+    assert parts[1].start_ms == 2200
+    assert parts[0].words_source == "mms" and len(parts[0].words) == 1
+    assert parts[1].words_source == "mms" and len(parts[1].words) == 5
+
+    # 2. Gộp lại bằng Ctrl+J -> giữ nguyên toàn bộ 6 mốc từ + words_source="mms"
+    merged_list, focus_idx = SubtitleDocumentService.merge_blocks(parts, {0, 1})
+    assert focus_idx == 0 and len(merged_list) == 1
+    m = merged_list[0]
+    assert m.words is not None and len(m.words) == 6
+    assert m.words_source == "mms"
+    assert abs(m.words[1].start - 2.20) < 1e-3
+
+    # 3. Sửa tay trên UI: xoá chữ đầu "Vâng," -> start tự dời đúng tới 2200ms (start của "hôm") và phát signal
+    vm = ScriptEditorViewModel()
+    vm._blocks = [SubtitleBlock.from_dict(m.to_dict())]
+    timing_events = []
+    vm.single_block_timing_updated.connect(lambda idx, s, e: timing_events.append((idx, s, e)))
+
+    vm.update_block_content_from_ui(0, m.start, m.end, "hôm nay chúng ta đi")
+    assert vm.blocks[0].start_ms == 2200
+    assert vm.blocks[0].end_ms == 4600
+    assert len(vm.blocks[0].words) == 5
+    assert timing_events == [(0, 2200, 4600)]
+
+    # 4. Xoá chữ cuối "đi" -> end tự co về 4000ms (end của "ta")
+    cur_s, cur_e = vm.blocks[0].start, vm.blocks[0].end
+    vm.update_block_content_from_ui(0, cur_s, cur_e, "hôm nay chúng ta")
+    assert vm.blocks[0].start_ms == 2200
+    assert vm.blocks[0].end_ms == 4000
+    assert len(vm.blocks[0].words) == 4
+
+    # 5. Sửa chính tả chữ đầu ("hôm" -> "Hôm") -> KHÔNG bị dời mốc, vẫn giữ đủ 4 mốc từ
+    cur_s2, cur_e2 = vm.blocks[0].start, vm.blocks[0].end
+    vm.update_block_content_from_ui(0, cur_s2, cur_e2, "Hôm nay chúng ta")
+    assert vm.blocks[0].start_ms == 2200
+    assert vm.blocks[0].end_ms == 4000
+    assert len(vm.blocks[0].words) == 4
+
+
+def test_rechunk_text_mode_runs_mms_and_persists_to_cache(tmp_path, monkeypatch):
+    from src.services import word_timing_store
+
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"RIFF" + b"\x00" * 4096)
+    cache_root = tmp_path / "cache"
+    monkeypatch.setattr(word_timing_store, "cache_dir", lambda name: str(cache_root / name))
+
+    samples = np.zeros(16000 * 6, dtype=np.float32)
+    b_mms = SubtitleBlock.from_seconds(
+        0.5, 2.0, "Mot hai ba",
+        words=[
+            Word(start=0.5, end=0.9, word="Mot"),
+            Word(start=0.95, end=1.4, word="hai"),
+            Word(start=1.45, end=2.0, word="ba"),
+        ],
+        words_source="mms",
+    )
+    b_whisper = SubtitleBlock.from_seconds(
+        2.5, 4.5, "Bon nam sau bay",
+        words=[
+            Word(start=2.5, end=3.0, word="Bon"),
+            Word(start=3.0, end=3.5, word="nam"),
+            Word(start=3.5, end=4.0, word="sau"),
+            Word(start=4.0, end=4.5, word="bay"),
+        ],
+        words_source="whisper",
+    )
+
+    called_texts = []
+
+    class _FakeAligner:
+        def __init__(self, *a, **kw):
+            pass
+
+        @classmethod
+        def is_available(cls, *_a, **_kw):
+            return True
+
+        @classmethod
+        def default_model_dir(cls, *_a, **_kw):
+            return str(tmp_path)
+
+        def align_blocks(self, _audio, subset, **_kw):
+            called_texts.extend(b.text for b in subset)
+            return [
+                SubtitleBlock.from_seconds(
+                    2.6, 4.3, "Bon nam sau bay",
+                    words=[
+                        Word(start=2.60, end=2.95, word="Bon"),
+                        Word(start=3.05, end=3.40, word="nam"),
+                        Word(start=3.50, end=3.85, word="sau"),
+                        Word(start=3.95, end=4.30, word="bay"),
+                    ],
+                    words_source="mms",
+                )
+            ]
+
+    with patch("src.audio.media_io.decode_pcm16_range", return_value=samples), \
+         patch("src.engines.ctc_aligner.CTCForcedAligner", _FakeAligner):
+        out, old_n, new_n = SubtitleDocumentService.rechunk_blocks(
+            [b_mms, b_whisper],
+            [str(audio)],
+            method="text",
+            max_words=10,
+            use_mms_align=True,
+            mms_only_missing_words=True,
+            auto_snap=False,
+        )
+
+    # Khối đã chuẩn MMS bị bỏ qua, khối còn mốc whisper được nâng cấp MMS và lưu ngược vào cache
+    assert called_texts == ["Bon nam sau bay"]
+    assert old_n == 2 and new_n >= 1
+    assert all(b.words_source == "mms" for b in out)
+    cached_words, src, ranges = word_timing_store.load_with_meta(str(audio))
+    assert src == "mms" and len(ranges) >= 1
+    assert any(abs(w.start - 2.60) < 1e-3 and w.word == "Bon" for w in cached_words)
+
+

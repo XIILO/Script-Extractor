@@ -459,7 +459,11 @@ class SubtitleService:
         elif auto_lang and asr_samples is not None:
             p_lang, mixed = self._probe_language(asr_samples, asr_opts, name, on_progress, cancel_event, path=path)
             if p_lang:
-                groups, duration = self._transcribe_whole(asr_samples, asr_opts, p_lang, on_progress, cancel_event)
+                whole_opts = asr_opts
+                if p_lang.lower() in _NON_LATIN_LANGS:
+                    whole_opts = dataclasses.replace(asr_opts, word_timestamps=True)
+                    aligner = None
+                groups, duration = self._transcribe_whole(asr_samples, whole_opts, p_lang, on_progress, cancel_event)
             elif mixed:
                 groups, duration = self._transcribe_auto_regions(asr_samples, asr_opts, name, on_progress, cancel_event)
             else:
@@ -473,7 +477,11 @@ class SubtitleService:
             # chỉ thấy 'en' thì vẫn dò kỹ, vì sót một đoạn tiếng Việt sẽ bị dịch mất.
             p_lang, _ = self._probe_language(asr_samples, asr_opts, name, on_progress, cancel_event, path=path)
             if p_lang in EN_TOLERANT_HOSTS:
-                groups, duration = self._transcribe_whole(asr_samples, asr_opts, p_lang, on_progress, cancel_event)
+                whole_opts = asr_opts
+                if (p_lang or "").lower() in _NON_LATIN_LANGS:
+                    whole_opts = dataclasses.replace(asr_opts, word_timestamps=True)
+                    aligner = None
+                groups, duration = self._transcribe_whole(asr_samples, whole_opts, p_lang, on_progress, cancel_event)
             else:
                 groups, duration = self._transcribe_auto_regions(asr_samples, asr_opts, name, on_progress, cancel_event)
         else:
@@ -502,7 +510,12 @@ class SubtitleService:
         # Cắt câu riêng từng vùng theo đúng ngôn ngữ của vùng (khoảng trắng/dấu câu tiếng Trung, Nhật khác tiếng Việt)
         chunks = []
         for segments, language in groups:
-            chunks += self._build_chunks(segments, language, options, pause_sec, envelope, is_forced_aligned=was_forced_aligned)
+            built = list(self._build_chunks(segments, language, options, pause_sec, envelope, is_forced_aligned=was_forced_aligned))
+            w_src = "mms" if (was_forced_aligned and (language or "").lower() not in _NON_LATIN_LANGS) else "whisper"
+            for ch in built:
+                if ch.get("words"):
+                    ch["words_source"] = w_src
+            chunks += built
         chunks = [ch for ch in chunks if ch.get("text", "").strip()]
         # Offset đuôi (mặc định 2000ms / 2s) có thể đẩy cue cuối vượt độ dài media: kẹp lại để SRT không dài hơn video
         if duration > 0:
@@ -570,8 +583,9 @@ class SubtitleService:
                 logger.info(f"  💾 [EXPORT] '{out_path}' ({os.path.getsize(out_path)} bytes, {len(file_chunks)} blocks)")
                 saved.append(out_path)
         if saved:
-            # SRT không chứa mốc từng từ: lưu riêng vào cache để rechunk theo nhịp thở tách đúng chữ về sau
-            word_timing_store.save(path, chunks)
+            # SRT không chứa mốc từng từ: lưu riêng vào cache (kèm nguồn 'mms'/'whisper') để mọi thao tác về sau dùng ngay
+            aligned_src = "mms" if any(ch.get("words_source") == "mms" for ch in chunks) else "whisper"
+            word_timing_store.save(path, chunks, source=aligned_src)
             for out_path in saved:
                 script_source_registry.remember(out_path, [path])
         return saved

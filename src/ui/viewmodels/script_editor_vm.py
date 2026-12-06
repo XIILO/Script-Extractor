@@ -9,7 +9,7 @@ import bisect
 import copy
 import tempfile
 import unicodedata
-from typing import Any, List, Optional, Set, Tuple
+from typing import Any, Iterable, List, Optional, Set, Tuple
 
 from PySide6.QtCore import QObject, Signal, QTimer, QThreadPool
 
@@ -119,6 +119,22 @@ class ScriptEditorViewModel(QObject):
     def get_timeline_markers(self) -> List[Tuple[int, int]]:
         return list(self._cached_markers)
 
+    def _ensure_block_words(self, indices: Iterable[int]) -> None:
+        """Tự động nạp lại mốc từ từ word_timing_store (nếu có) cho các khối bị thiếu trước khi tách/gộp/sửa."""
+        audio_list = [p for p in (self.active_audio_files or []) if p and os.path.exists(p)]
+        if not audio_list:
+            return
+        targets = [i for i in indices if 0 <= i < len(self._blocks)]
+        if not targets:
+            return
+        from src.services import word_timing_store
+        from src.services.asset_service import AssetService
+        sub = [self._blocks[i] for i in targets]
+        for a_path, start_ms, _dur, speed in AssetService.clip_windows(audio_list):
+            sub = word_timing_store.attach_words(sub, a_path, offset_sec=start_ms / 1000.0, speed=speed)
+        for i, updated in zip(targets, sub):
+            self._blocks[i] = updated
+
     def update_block_content_from_ui(self, index: int, start: str, end: str, text: str):
         if 0 <= index < len(self._blocks):
             text = unicodedata.normalize("NFC", text) if text else ""
@@ -129,11 +145,24 @@ class ScriptEditorViewModel(QObject):
                     self.save_snapshot()
                 self._last_ui_edit_idx = index
                 self._last_ui_edit_ts = now
-                blk.start = start
-                blk.end = end
+                text_only_edit = (blk.start == start and blk.end == end and blk.text != text)
+                timing_auto_adjusted = False
+                if text_only_edit:
+                    if not blk.words:
+                        self._ensure_block_words([index])
+                        blk = self._blocks[index]
+                    _w_upd, timing_auto_adjusted = SubtitleDocumentService.reconcile_block_text_edit(blk, text)
+                    if not timing_auto_adjusted:
+                        blk.start = start
+                        blk.end = end
+                else:
+                    blk.start = start
+                    blk.end = end
                 blk.text = text
                 self._blocks_version += 1
                 self._rebuild_markers_cache()
+                if timing_auto_adjusted:
+                    self.single_block_timing_updated.emit(index, blk.start_ms, blk.end_ms)
                 self.timeline_updated.emit(self._cached_markers)
                 if not getattr(blk, "is_metadata", False) and not getattr(blk, "is_header_metadata", False):
                     clean_idx = sum(
@@ -343,6 +372,7 @@ class ScriptEditorViewModel(QObject):
     def split_block(self, target_index: int, cursor_position: int = -1) -> bool:
         if not (0 <= target_index < len(self._blocks)):
             return False
+        self._ensure_block_words([target_index])
         self.save_snapshot()
         new_blocks = SubtitleDocumentService.split_block(
             self._blocks, target_index=target_index, cursor_position=cursor_position
@@ -367,6 +397,8 @@ class ScriptEditorViewModel(QObject):
     def merge_blocks(self, selected_indices: Set[int]) -> int:
         if len(selected_indices) < 2:
             return -1
+        lo, hi = min(selected_indices), max(selected_indices)
+        self._ensure_block_words(range(lo, hi + 1))
         self.save_snapshot()
         new_blocks, new_focus_idx = SubtitleDocumentService.merge_blocks(self._blocks, selected_indices)
         self._apply_blocks(new_blocks)

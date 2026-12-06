@@ -240,6 +240,8 @@ class SubtitleBlock:
     text: str
     is_metadata: bool = False
     words: list[Word] | None = None
+    # Nguồn mốc từ: "mms" (Forced Alignment ~15-25ms), "whisper" (DTW), hoặc "" (chưa rõ)
+    words_source: str = ""
     # Media nguồn của câu (timeline nhiều clip): lưu kịch bản trả câu về đúng file phụ đề của clip này kể cả khi
     # clip đã huỷ liên kết và bị dời đi. Rỗng = suy theo vị trí trên timeline như trước. Không ghi ra SRT.
     source: str = ""
@@ -252,12 +254,13 @@ class SubtitleBlock:
 
     @classmethod
     def from_seconds(cls, start_sec: float, end_sec: float, text: str, words: list[Word] | None = None,
-                     source: str = "") -> "SubtitleBlock":
+                     source: str = "", words_source: str = "") -> "SubtitleBlock":
         return cls(
             start=cls.seconds_to_srt_time(start_sec),
             end=cls.seconds_to_srt_time(end_sec),
             text=text.strip(),
             words=words,
+            words_source=words_source,
             source=source
         )
 
@@ -291,6 +294,7 @@ class SubtitleBlock:
             text=data.get("text", "").strip(),
             is_metadata=bool(data.get("metadata_block", False)),
             words=parsed_words,
+            words_source=str(data.get("words_source", "") or ""),
             source=str(data.get("source", "") or ""),
             locked=bool(data.get("locked", False)),
             disabled=bool(data.get("disabled", False)),
@@ -305,6 +309,8 @@ class SubtitleBlock:
         }
         if self.words:
             res["words"] = [{"start": w.start, "end": w.end, "word": w.word} for w in self.words]
+        if self.words_source:
+            res["words_source"] = self.words_source
         if self.source:
             res["source"] = self.source  # Cho Undo/Redo giữ nguồn; bộ ghi SRT bỏ qua khoá lạ
         if self.locked:

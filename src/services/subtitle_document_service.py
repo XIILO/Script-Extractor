@@ -18,7 +18,10 @@ class RechunkAudioError(Exception):
 def _same_blocks(a: List[SubtitleBlock], b: List[SubtitleBlock]) -> bool:
     # Dung sai 2ms: đường đa clip quy đổi giờ cục bộ <-> giờ chung qua float nên mốc có thể lệch 1ms dù không tách gì
     return len(a) == len(b) and all(
-        x.text == y.text and abs(x.start_ms - y.start_ms) <= 2 and abs(x.end_ms - y.end_ms) <= 2
+        x.text == y.text
+        and abs(x.start_ms - y.start_ms) <= 2
+        and abs(x.end_ms - y.end_ms) <= 2
+        and getattr(x, "words_source", "") == getattr(y, "words_source", "")
         for x, y in zip(a, b))
 
 
@@ -66,31 +69,57 @@ class SubtitleDocumentService:
         end_ms = target.end_ms
         total_dur = max(0, end_ms - start_ms)
 
-        min_dur = 100
-        if total_dur < (2 * min_dur):
-            mid_ms = start_ms + min_dur
-            final_end_ms = max(end_ms, mid_ms + min_dur)
+        words = AcousticAligner.words_matching_tokens(target)
+        t1 = block_tokens(part1)[0]
+        t2 = block_tokens(part2)[0]
+        w1: Optional[List[Word]] = None
+        w2: Optional[List[Word]] = None
+        w_src = getattr(target, "words_source", "")
+
+        if words is not None and t1 and t2 and (len(t1) + len(t2) == len(words)):
+            n1 = len(t1)
+            w1 = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(words[:n1], t1)]
+            w2 = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(words[n1:], t2)]
+            end1_ms = max(start_ms + 50, min(end_ms - 50, int(round(w1[-1].end * 1000))))
+            start2_ms = max(start_ms + 50, min(end_ms - 50, int(round(w2[0].start * 1000))))
+            if start2_ms < end1_ms:
+                mid_ms = max(start_ms + 50, min(end_ms - 50, (end1_ms + start2_ms) // 2))
+                end1_ms = mid_ms
+                start2_ms = mid_ms
+            final_end_ms = max(end_ms, start2_ms + 50)
         else:
-            total_len = len(part1) + len(part2)
-            ratio = len(part1) / total_len if total_len > 0 else 0.5
-            calc_mid = start_ms + int(total_dur * ratio)
-            mid_ms = max(start_ms + min_dur, min(end_ms - min_dur, calc_mid))
-            final_end_ms = end_ms
+            min_dur = 100
+            if total_dur < (2 * min_dur):
+                end1_ms = start_ms + min_dur
+                start2_ms = end1_ms
+                final_end_ms = max(end_ms, start2_ms + min_dur)
+            else:
+                total_len = len(part1) + len(part2)
+                ratio = len(part1) / total_len if total_len > 0 else 0.5
+                calc_mid = start_ms + int(total_dur * ratio)
+                end1_ms = max(start_ms + min_dur, min(end_ms - min_dur, calc_mid))
+                start2_ms = end1_ms
+                final_end_ms = end_ms
+            w_src = ""
 
         block1 = SubtitleBlock(
             start=target.start,
-            end=SubtitleBlock.ms_to_srt_time(mid_ms),
+            end=SubtitleBlock.ms_to_srt_time(end1_ms),
             text=part1,
             is_metadata=target.is_metadata,
+            words=w1,
+            words_source=w_src if w1 else "",
             source=target.source,
             locked=target.locked,
             disabled=target.disabled,
         )
         block2 = SubtitleBlock(
-            start=SubtitleBlock.ms_to_srt_time(mid_ms),
+            start=SubtitleBlock.ms_to_srt_time(start2_ms),
             end=SubtitleBlock.ms_to_srt_time(final_end_ms),
             text=part2,
             is_metadata=target.is_metadata,
+            words=w2,
+            words_source=w_src if w2 else "",
             source=target.source,
             locked=target.locked,
             disabled=target.disabled,
@@ -217,12 +246,14 @@ class SubtitleDocumentService:
         target_idx, _char_pos, part1, part2, w1, w2 = resolved
         target = blocks[target_idx]
 
+        w_src = getattr(target, "words_source", "")
         block1 = SubtitleBlock(
             start=target.start,
             end=SubtitleBlock.ms_to_srt_time(cut_time_ms),
             text=part1,
             is_metadata=target.is_metadata,
             words=w1,
+            words_source=w_src if w1 else "",
             source=target.source,
             locked=target.locked,
             disabled=target.disabled,
@@ -233,6 +264,7 @@ class SubtitleDocumentService:
             text=part2,
             is_metadata=target.is_metadata,
             words=w2,
+            words_source=w_src if w2 else "",
             source=target.source,
             locked=target.locked,
             disabled=target.disabled,
@@ -286,6 +318,19 @@ class SubtitleDocumentService:
         joiner = "" if is_cjk else " "
         merged_text = joiner.join(processed_parts)
 
+        # Bảo toàn mốc từng từ khi gộp khối để các bước tách / sửa / rechunk về sau vẫn chính xác tới từng từ
+        merged_words: Optional[List[Word]] = None
+        merged_w_src = ""
+        non_empty_blocks = [blocks[i] for i in range(first_idx, last_idx + 1) if blocks[i].text.strip()]
+        per_block_words = [AcousticAligner.words_matching_tokens(b) for b in non_empty_blocks]
+        if non_empty_blocks and all(w is not None for w in per_block_words):
+            flat_words = [w for wl in per_block_words for w in wl]
+            merged_tokens = block_tokens(merged_text)[0]
+            if len(flat_words) == len(merged_tokens):
+                merged_words = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(flat_words, merged_tokens)]
+                srcs = {getattr(b, "words_source", "") for b in non_empty_blocks}
+                merged_w_src = srcs.pop() if len(srcs) == 1 else ""
+
         # Gộp câu của hai clip khác nhau thì không còn một nguồn rõ ràng: để trống, lúc lưu suy theo vị trí
         sources = {blocks[i].source for i in range(first_idx, last_idx + 1)}
         merged_block = SubtitleBlock(
@@ -293,6 +338,8 @@ class SubtitleDocumentService:
             end=merged_end,
             text=merged_text,
             is_metadata=blocks[first_idx].is_metadata,
+            words=merged_words,
+            words_source=merged_w_src,
             source=sources.pop() if len(sources) == 1 else "",
             locked=all(blocks[i].locked for i in range(first_idx, last_idx + 1)),
             disabled=all(blocks[i].disabled for i in range(first_idx, last_idx + 1)),
@@ -300,6 +347,92 @@ class SubtitleDocumentService:
 
         new_blocks = blocks[:first_idx] + [merged_block] + blocks[last_idx + 1:]
         return new_blocks, first_idx
+
+    @staticmethod
+    def reconcile_block_text_edit(block: SubtitleBlock, new_text: str) -> Tuple[bool, bool]:
+        """
+        Đồng bộ `block.words` theo văn bản người dùng vừa sửa tay:
+        - Nếu cắt/xoá từ ở ĐẦU khối -> tự động dời `block.start` tới đúng `start` của từ đầu tiên còn lại.
+        - Nếu cắt/xoá từ ở CUỐI khối -> tự động co `block.end` về đúng `end` của từ cuối cùng còn lại.
+        - Nếu chỉ sửa chính tả (replace) -> giữ nguyên mốc khối và bảo toàn mốc từng từ.
+        Trả về `(words_updated, timing_updated)`.
+        """
+        import difflib
+
+        old_words = AcousticAligner.words_matching_tokens(block)
+        if not old_words:
+            return False, False
+        new_tokens = block_tokens(new_text)[0]
+        if not new_tokens:
+            block.words = None
+            return True, False
+
+        def _norm_tok(t: str) -> str:
+            return "".join(ch for ch in t if ch.isalnum()).lower()
+
+        old_norm = [_norm_tok(w.word) for w in old_words]
+        new_norm = [_norm_tok(t) for t in new_tokens]
+        matcher = difflib.SequenceMatcher(a=old_norm, b=new_norm, autojunk=False)
+        opcodes = matcher.get_opcodes()
+        if not any(tag == "equal" for tag, *_ in opcodes):
+            # Văn bản bị viết lại hoàn toàn -> giữ nguyên mốc khối, bỏ mốc từ cũ không còn khớp
+            block.words = None
+            return True, False
+
+        b_start_s = block.start_ms / 1000.0
+        b_end_s = block.end_ms / 1000.0
+        rebuilt: List[Word] = []
+        for tag, i1, i2, j1, j2 in opcodes:
+            if tag == "equal":
+                for k in range(i2 - i1):
+                    src = old_words[i1 + k]
+                    rebuilt.append(Word(start=src.start, end=src.end, word=new_tokens[j1 + k]))
+            elif tag == "replace":
+                span_s = old_words[i1].start
+                span_e = old_words[i2 - 1].end
+                cnt = max(1, j2 - j1)
+                step = max(0.0, span_e - span_s) / cnt
+                for k in range(cnt):
+                    ws = span_s + k * step
+                    rebuilt.append(Word(start=ws, end=max(ws, ws + step), word=new_tokens[j1 + k]))
+            elif tag == "insert":
+                left = old_words[i1 - 1].end if i1 > 0 else b_start_s
+                right = old_words[i1].start if i1 < len(old_words) else b_end_s
+                cnt = max(1, j2 - j1)
+                step = max(0.0, right - left) / cnt
+                for k in range(cnt):
+                    ws = left + k * step
+                    rebuilt.append(Word(start=ws, end=max(ws, ws + step), word=new_tokens[j1 + k]))
+
+        if len(rebuilt) != len(new_tokens):
+            block.words = None
+            return True, False
+
+        timing_updated = False
+        cur_s_ms = block.start_ms
+        cur_e_ms = block.end_ms
+
+        # Xoá thuần ở đầu khối -> dời start tới đúng start của từ đầu tiên còn lại
+        first_op = opcodes[0]
+        if first_op[0] == "delete" and first_op[1] == 0 and first_op[3] == 0 and first_op[2] < len(old_words):
+            cand_s = max(0, int(round(rebuilt[0].start * 1000)))
+            if cand_s <= cur_e_ms - 50 and cand_s != cur_s_ms:
+                cur_s_ms = cand_s
+                timing_updated = True
+
+        # Xoá thuần ở cuối khối -> co end về đúng end của từ cuối cùng còn lại
+        last_op = opcodes[-1]
+        if last_op[0] == "delete" and last_op[2] == len(old_words) and last_op[4] == len(new_tokens) and last_op[1] > 0:
+            cand_e = max(cur_s_ms + 50, int(round(rebuilt[-1].end * 1000)))
+            if cand_e != cur_e_ms:
+                cur_e_ms = cand_e
+                timing_updated = True
+
+        block.words = rebuilt
+        if timing_updated:
+            block.start = SubtitleBlock.ms_to_srt_time(cur_s_ms)
+            block.end = SubtitleBlock.ms_to_srt_time(cur_e_ms)
+        return True, timing_updated
 
     @staticmethod
     def delete_blocks(
@@ -684,13 +817,14 @@ class SubtitleDocumentService:
             f"scope={len(scope)}, runs={len(runs)}, window=[{scope_min_s:.1f}s..{scope_max_s:.1f}s], "
             f"vad={use_vad_pacing}, merge={merge_runs}, hybrid={hybrid_max_words}, scene_cut={scene_cut_aware}"
         )
+        partial_win = (scope_min_s, scope_max_s)
+        envelopes: dict = {}
+
         if active_method == "smart":
             # Trước đây thiếu audio thì rơi xuống nhánh dựng lại theo số từ nhưng mang theo max_words=999 của chế độ
             # nhịp thở -> gộp cả kịch bản thành vài khối khổng lồ mà không báo gì
             if not audio_list:
                 raise RechunkAudioError("Không có tệp âm thanh để phân tích nhịp thở.")
-            envelopes: dict = {}
-            partial_win = (scope_min_s, scope_max_s)
 
             def rebuild(run_blocks: List[SubtitleBlock]) -> List[SubtitleBlock]:
                 return SubtitleDocumentService._rechunk_by_pacing(
@@ -704,16 +838,34 @@ class SubtitleDocumentService:
             cpl = int(max_chars_per_line) if max_chars_per_line else 42
 
             def rebuild(run_blocks: List[SubtitleBlock]) -> List[SubtitleBlock]:
+                aligned_in = (
+                    SubtitleDocumentService._align_blocks_with_mms(
+                        run_blocks, audio_list, envelopes,
+                        partial_window=partial_win,
+                        mms_only_missing_words=mms_only_missing_words,
+                    )
+                    if (use_mms_align and audio_list)
+                    else run_blocks
+                )
                 return rechunk_by_llm(
-                    run_blocks, max_words=max_words, max_chars_per_line=cpl, max_lines=max_lines
+                    aligned_in, max_words=max_words, max_chars_per_line=cpl, max_lines=max_lines
                 )
         else:
             def rebuild(run_blocks: List[SubtitleBlock]) -> List[SubtitleBlock]:
+                aligned_in = (
+                    SubtitleDocumentService._align_blocks_with_mms(
+                        run_blocks, audio_list, envelopes,
+                        partial_window=partial_win,
+                        mms_only_missing_words=mms_only_missing_words,
+                    )
+                    if (use_mms_align and audio_list)
+                    else run_blocks
+                )
                 return SubtitleDocumentService._rechunk_by_text(
-                    run_blocks, audio_list, max_words, max_lines, use_punctuation,
+                    aligned_in, audio_list, max_words, max_lines, use_punctuation,
                     max_chars_per_line=max_chars_per_line, max_cps=max_cps,
                     min_duration_sec=min_duration_sec, max_duration_sec=max_duration_sec,
-                    min_gap_sec=min_gap_sec)
+                    min_gap_sec=min_gap_sec, is_forced_aligned=use_mms_align)
 
         result: List[SubtitleBlock] = []
         changed_ranges: List[Tuple[int, int]] = []
@@ -803,7 +955,8 @@ class SubtitleDocumentService:
                             new_e = min(new_e, nxt_s)
                 if new_s != b.start_ms or new_e != b.end_ms:
                     nb = SubtitleBlock.from_seconds(
-                        new_s / 1000.0, new_e / 1000.0, b.text, words=b.words, source=b.source
+                        new_s / 1000.0, new_e / 1000.0, b.text, words=b.words,
+                        source=b.source, words_source=getattr(b, "words_source", ""),
                     )
                     nb.disabled = b.disabled
                     nb.locked = b.locked
@@ -841,6 +994,126 @@ class SubtitleDocumentService:
         return (result, old_n, new_n) if changed else (blocks, 0, 0)
 
     @staticmethod
+    def _needs_mms_alignment(block: SubtitleBlock, *, only_missing_or_whisper: bool) -> bool:
+        if not only_missing_or_whisper:
+            return True
+        if AcousticAligner.words_matching_tokens(block) is None:
+            return True
+        # Nếu khối mới chỉ có mốc Whisper DTW thì vẫn cần nâng cấp lên MMS; đã có mốc MMS (hoặc đã căn) thì bỏ qua
+        return getattr(block, "words_source", "") == "whisper"
+
+    @staticmethod
+    def _align_blocks_with_mms(
+        blocks: List[SubtitleBlock],
+        audio_list: List[str],
+        envelopes: dict,
+        *,
+        partial_window: Optional[Tuple[float, float]] = None,
+        mms_only_missing_words: bool = False,
+    ) -> List[SubtitleBlock]:
+        """Căn chỉnh mốc từng từ bằng MMS-300M (dùng chung cho cả Hiển thị / Ngữ nghĩa AI) và lưu cập nhật vào cache."""
+        from src.audio import media_io
+        from src.core.types import RuntimePaths
+        from src.engines.ctc_aligner import CTCForcedAligner
+
+        if not blocks or not audio_list:
+            return blocks
+        models_root = RuntimePaths.detect().model_dir
+        if not CTCForcedAligner.is_available(models_root):
+            return blocks
+
+        windows = AssetService.clip_windows([AssetService.clean_unicode_path(p) for p in audio_list])
+        if len(audio_list) == 1 and AssetService.is_identity_window(windows[0]):
+            clips = [(audio_list[0], blocks, 0.0, 1.0)]
+        else:
+            clips = [
+                (a_path, clip_blocks, start_ms / 1000.0, speed)
+                for (a_path, clip_blocks), (_p, start_ms, _d, speed)
+                in zip(AssetService.split_continuous_blocks_by_audio_clips(blocks, audio_list), windows)
+            ]
+
+        result: List[SubtitleBlock] = []
+        aligner = None
+        for a_path, clip_blocks, offset, speed in clips:
+            if not clip_blocks:
+                continue
+            work = list(word_timing_store.attach_words(clip_blocks, a_path))
+            need_idxs = [
+                idx for idx, b in enumerate(work)
+                if SubtitleDocumentService._needs_mms_alignment(b, only_missing_or_whisper=mms_only_missing_words)
+            ]
+            if need_idxs:
+                sp = max(0.25, speed)
+                if partial_window is not None:
+                    pad_s = max(0.0, (partial_window[0] - offset) * sp)
+                    pad_e = max(pad_s + 1.0, (partial_window[1] - offset) * sp)
+                    pcm_slice = media_io.decode_pcm16_range(a_path, pad_s, pad_e)
+                    samples_f32 = (pcm_slice.astype("float32") / media_io.PCM_SCALE) if (pcm_slice is not None and len(pcm_slice) > 0) else None
+                    local_shift = pad_s
+                else:
+                    samples_f32 = AcousticAligner.load_audio_samples(a_path)
+                    local_shift = 0.0
+                if samples_f32 is not None and len(samples_f32) > 0:
+                    try:
+                        if aligner is None:
+                            aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root))
+                        subset_local = []
+                        for idx in need_idxs:
+                            b = work[idx]
+                            if local_shift > 0.0:
+                                nb = SubtitleBlock.from_seconds(
+                                    max(0.0, b.start_ms / 1000.0 - local_shift),
+                                    max(0.05, b.end_ms / 1000.0 - local_shift),
+                                    b.text,
+                                    words=shift_words(b.words, -local_shift, 1.0),
+                                    source=b.source,
+                                    words_source=b.words_source,
+                                )
+                                nb.locked = b.locked
+                                nb.disabled = b.disabled
+                                subset_local.append(nb)
+                            else:
+                                subset_local.append(b)
+                        aligned_sub = aligner.align_blocks(samples_f32, subset_local)
+                        updated_clip_local: List[SubtitleBlock] = []
+                        for idx_pos, ab in zip(need_idxs, aligned_sub):
+                            if local_shift > 0.0:
+                                restored = SubtitleBlock.from_seconds(
+                                    ab.start_ms / 1000.0 + local_shift,
+                                    ab.end_ms / 1000.0 + local_shift,
+                                    ab.text,
+                                    words=shift_words(ab.words, local_shift, 1.0),
+                                    source=ab.source,
+                                    words_source=ab.words_source,
+                                )
+                                restored.locked = ab.locked
+                                restored.disabled = ab.disabled
+                                work[idx_pos] = restored
+                                updated_clip_local.append(restored)
+                            else:
+                                work[idx_pos] = ab
+                                updated_clip_local.append(ab)
+                        if updated_clip_local:
+                            word_timing_store.update_range(a_path, updated_clip_local, source="mms")
+                    except Exception as ex:
+                        logger.warning(f"[Rechunk] MMS Forced Align lỗi ({ex}), giữ mốc hiện có.")
+            if offset == 0.0 and speed == 1.0:
+                result.extend(work)
+            else:
+                result.extend(
+                    SubtitleBlock.from_seconds(
+                        b.start_ms / 1000.0 / speed + offset,
+                        b.end_ms / 1000.0 / speed + offset,
+                        b.text,
+                        words=shift_words(b.words, offset, speed),
+                        source=a_path,
+                        words_source=getattr(b, "words_source", ""),
+                    )
+                    for b in work
+                )
+        return result
+
+    @staticmethod
     def _rechunk_by_pacing(blocks: List[SubtitleBlock], audio_list: List[str], envelopes: dict,
                            min_dwell: float, drop_ratio: float, protect_connectors: bool,
                            merge_runs: bool, use_vad_pacing: bool = False,
@@ -863,7 +1136,7 @@ class SubtitleDocumentService:
         for a_path, clip_blocks, offset, speed in clips:
             if not clip_blocks:
                 continue
-            work_clip_blocks = word_timing_store.attach_words(clip_blocks, a_path)
+            work_clip_blocks = list(word_timing_store.attach_words(clip_blocks, a_path))
             if a_path not in envelopes:
                 t0 = time.perf_counter()
                 if partial_window is not None:
@@ -915,11 +1188,12 @@ class SubtitleDocumentService:
                         for b in work_clip_blocks
                     ]
                 if use_mms_align and samples_f32 is not None:
-                    missing_idxs = (
-                        [idx for idx, b in enumerate(work_clip_blocks) if AcousticAligner.words_matching_tokens(b) is None]
-                        if mms_only_missing_words
-                        else list(range(len(work_clip_blocks)))
-                    )
+                    missing_idxs = [
+                        idx for idx, b in enumerate(work_clip_blocks)
+                        if SubtitleDocumentService._needs_mms_alignment(
+                            b, only_missing_or_whisper=mms_only_missing_words
+                        )
+                    ]
                     if missing_idxs:
                         try:
                             from src.core.types import RuntimePaths
@@ -930,10 +1204,29 @@ class SubtitleDocumentService:
                                 aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root))
                                 if len(missing_idxs) == len(work_clip_blocks):
                                     work_clip_blocks = aligner.align_blocks(samples_f32, work_clip_blocks)
+                                    newly_aligned = list(work_clip_blocks)
                                 else:
                                     sub = aligner.align_blocks(samples_f32, [work_clip_blocks[i] for i in missing_idxs])
+                                    newly_aligned = list(sub)
                                     for idx_pos, aligned_b in zip(missing_idxs, sub):
                                         work_clip_blocks[idx_pos] = aligned_b
+                                # Lưu đè mốc chuẩn MMS vào word_timing_store (giờ cục bộ clip) để mọi thao tác về sau tái sử dụng
+                                cache_blocks = (
+                                    [
+                                        SubtitleBlock.from_seconds(
+                                            b.start_ms / 1000.0 + local_shift,
+                                            b.end_ms / 1000.0 + local_shift,
+                                            b.text,
+                                            words=shift_words(b.words, local_shift, 1.0),
+                                            source=b.source,
+                                            words_source="mms",
+                                        )
+                                        for b in newly_aligned
+                                    ]
+                                    if local_shift > 0.0
+                                    else newly_aligned
+                                )
+                                word_timing_store.update_range(a_path, cache_blocks, source="mms")
                                 logger.info(
                                     f"[Rechunk] MMS Forced Align '{os.path.basename(a_path)}' "
                                     f"({len(missing_idxs)}/{len(work_clip_blocks)} khối) trong {(time.perf_counter() - t_mms):.2f}s"
@@ -970,6 +1263,7 @@ class SubtitleDocumentService:
                             b.text,
                             words=shift_words(b.words, local_shift, 1.0),
                             source=b.source,
+                            words_source=getattr(b, "words_source", ""),
                         )
                         for b in clip_blocks
                     ]
@@ -978,7 +1272,8 @@ class SubtitleDocumentService:
             else:
                 result.extend(SubtitleBlock.from_seconds(
                     b.start_ms / 1000.0 / speed + offset, b.end_ms / 1000.0 / speed + offset, b.text,
-                    words=shift_words(b.words, offset, speed), source=a_path) for b in clip_blocks)
+                    words=shift_words(b.words, offset, speed), source=a_path,
+                    words_source=getattr(b, "words_source", "")) for b in clip_blocks)
         if not loaded_any:
             name = os.path.basename(audio_list[0]) if len(audio_list) == 1 else "clip nào"
             raise RechunkAudioError(f"Không đọc được âm thanh của {name}.")
@@ -1037,8 +1332,9 @@ class SubtitleDocumentService:
             audio_source=env, max_chars_per_line=max_chars_per_line, max_cps=max_cps,
             min_duration_sec=min_duration_sec, max_duration_sec=max_duration_sec, min_gap_sec=min_gap_sec,
             is_forced_aligned=is_forced_aligned)
+        out_w_src = "mms" if (is_forced_aligned or any(getattr(b, "words_source", "") == "mms" for b in blocks)) else ""
         return [
-            SubtitleBlock.from_seconds(c["start"], c["end"], c["text"], words=c.get("words"))
+            SubtitleBlock.from_seconds(c["start"], c["end"], c["text"], words=c.get("words"), words_source=out_w_src)
             for c in new_raw_chunks
             if c.get("text", "").strip() and (c["end"] - c["start"]) >= 0.08
         ]
