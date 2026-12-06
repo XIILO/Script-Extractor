@@ -92,6 +92,18 @@ _WAVEFORM_CACHE = _BoundedLruCache(
 )
 # Bản kéo giãn tốc độ theo (file, đoạn, tốc độ): kéo/thả clip dựng lại mixdown liên tục, không WSOLA lại mỗi lần
 _STRETCH_CACHE = _BoundedLruCache(max_bytes=128 * 1024 * 1024, size_of=lambda arr: arr.nbytes)
+# Đường bao năng lượng RMS (dùng chung cho Transcribe, Smart Rechunk, Text Rechunk, Acoustic Inspector)
+_ENVELOPE_CACHE = _BoundedLruCache(
+    max_entries=16,
+    max_bytes=32 * 1024 * 1024,
+    size_of=lambda env: int(env.rms.nbytes) if getattr(env, "rms", None) is not None else 0,
+)
+# Đường xác suất giọng nói FireRedVAD toàn file (10ms/frame ~ 1.4MB/giờ) dùng chung giữa các lần Rechunk
+_VAD_PROBS_CACHE = _BoundedLruCache(
+    max_entries=16,
+    max_bytes=32 * 1024 * 1024,
+    size_of=lambda arr: int(arr.nbytes) if arr is not None else 0,
+)
 _PEAK_CACHE_DIR = os.path.join(
     os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(),
     "ScriptExtractorStudio",
@@ -137,12 +149,10 @@ def seed_media_cache(file_path: Any, duration_ms: int | None = None) -> None:
 def prune_caches(keep_paths: set[str] | None = None) -> None:
     """Giải phóng RAM cache của các tệp ngoài dự án đang mở để tối ưu không gian bộ nhớ."""
     if keep_paths is None:
-        with _PCM_CACHE._lock:
-            _PCM_CACHE._data.clear()
-            _PCM_CACHE._bytes = 0
-        with _STRETCH_CACHE._lock:
-            _STRETCH_CACHE._data.clear()
-            _STRETCH_CACHE._bytes = 0
+        for cache in (_PCM_CACHE, _STRETCH_CACHE, _ENVELOPE_CACHE, _VAD_PROBS_CACHE):
+            with cache._lock:
+                cache._data.clear()
+                cache._bytes = 0
         return
 
     norm_keep = {
@@ -150,21 +160,23 @@ def prune_caches(keep_paths: set[str] | None = None) -> None:
         for p in keep_paths
         if p
     }
-    with _PCM_CACHE._lock:
-        stale_keys = [k for k in _PCM_CACHE._data if isinstance(k, tuple) and k and k[0] not in norm_keep]
-        for k in stale_keys:
-            evicted = _PCM_CACHE._data.pop(k, None)
-            if evicted is not None:
-                _PCM_CACHE._bytes = max(0, _PCM_CACHE._bytes - _PCM_CACHE._size_of(evicted))
-    with _STRETCH_CACHE._lock:
-        stale_s = [
-            k for k in _STRETCH_CACHE._data
-            if isinstance(k, tuple) and k and isinstance(k[0], tuple) and k[0] and k[0][0] not in norm_keep
-        ]
-        for k in stale_s:
-            evicted = _STRETCH_CACHE._data.pop(k, None)
-            if evicted is not None:
-                _STRETCH_CACHE._bytes = max(0, _STRETCH_CACHE._bytes - _STRETCH_CACHE._size_of(evicted))
+    for cache in (_PCM_CACHE, _VAD_PROBS_CACHE):
+        with cache._lock:
+            stale_keys = [k for k in cache._data if isinstance(k, tuple) and k and k[0] not in norm_keep]
+            for k in stale_keys:
+                evicted = cache._data.pop(k, None)
+                if evicted is not None:
+                    cache._bytes = max(0, cache._bytes - cache._size_of(evicted))
+    for cache in (_STRETCH_CACHE, _ENVELOPE_CACHE):
+        with cache._lock:
+            stale_s = [
+                k for k in cache._data
+                if isinstance(k, tuple) and k and isinstance(k[0], tuple) and k[0] and k[0][0] not in norm_keep
+            ]
+            for k in stale_s:
+                evicted = cache._data.pop(k, None)
+                if evicted is not None:
+                    cache._bytes = max(0, cache._bytes - cache._size_of(evicted))
 
 
 _TEMP_CLEANUP_ENABLED = True
@@ -291,6 +303,58 @@ def get_audio_samples_float32(file_path: Any) -> np.ndarray | None:
     if pcm is None or len(pcm) == 0:
         return None
     return pcm.astype(np.float32) / PCM_SCALE
+
+
+def get_envelope(file_path: Any, frame_size: int = 320, hop_size: int = 160):
+    """
+    Trả về AcousticEnvelope của file media (dùng chung LRU cache, tính trực tiếp từ PCM int16 không copy float32).
+    Trả về bản sao nhẹ (.clone()) chia sẻ mảng rms chỉ đọc để caller gắn vad_probs không làm bẩn cache.
+    """
+    from src.audio.envelope import create_envelope
+
+    resolved = resolve_media_path(file_path)
+    if resolved is None:
+        return None
+    key = _cache_key(resolved)
+    cache_key = (key, int(frame_size), int(hop_size)) if key else None
+    if cache_key is not None:
+        cached = _ENVELOPE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached.clone()
+
+    pcm = decode_pcm16(resolved)
+    if pcm is None or len(pcm) == 0:
+        return None
+    env = create_envelope(pcm, frame_size=frame_size, hop_size=hop_size)
+    if env is None:
+        return None
+    env.rms.flags.writeable = False
+    if cache_key is not None:
+        _ENVELOPE_CACHE.put(cache_key, env)
+    return env.clone()
+
+
+def get_cached_vad_probs(file_path: Any) -> np.ndarray | None:
+    """Tra cứu đường xác suất FireRedVAD toàn file đã tính trước đó trong phiên."""
+    resolved = resolve_media_path(file_path)
+    if resolved is None:
+        return None
+    key = _cache_key(resolved)
+    return _VAD_PROBS_CACHE.get(key) if key else None
+
+
+def put_cached_vad_probs(file_path: Any, probs: np.ndarray | None) -> None:
+    """Lưu đường xác suất FireRedVAD toàn file vào LRU cache dùng chung."""
+    if probs is None or len(probs) == 0:
+        return
+    resolved = resolve_media_path(file_path)
+    if resolved is None:
+        return
+    key = _cache_key(resolved)
+    if key:
+        arr = np.asarray(probs, dtype=np.float32).copy()
+        arr.flags.writeable = False
+        _VAD_PROBS_CACHE.put(key, arr)
 
 
 def decode_pcm16_range(file_path: Any, start_sec: float, end_sec: float) -> np.ndarray | None:
@@ -608,20 +672,6 @@ def get_cached_waveform_peaks(file_path: Any, num_peaks: int) -> np.ndarray | No
         _WAVEFORM_CACHE.put(cache_key, disk_cached)
         return disk_cached
     return None
-
-
-def cache_waveform_peaks_from_pcm(file_path: Any, pcm_int16: np.ndarray, num_peaks: int) -> np.ndarray:
-    """Tính và lưu cache RAM + đĩa (.npy) từ buffer PCM đã có sẵn (1 lượt giải mã duy nhất, không mở lại PyAV)."""
-    resolved = resolve_media_path(file_path)
-    if resolved is None or pcm_int16 is None or len(pcm_int16) == 0 or num_peaks <= 0:
-        return np.empty((0, 2), dtype=np.float32)
-    key = _cache_key(resolved)
-    cache_key = (key, num_peaks) if key else None
-    arr = compute_peaks_array(pcm_int16, num_peaks)
-    if cache_key and len(arr) > 0:
-        _WAVEFORM_CACHE.put(cache_key, arr)
-        _save_disk_peaks(cache_key, arr)
-    return arr
 
 
 def extract_waveform_peaks_progressive(

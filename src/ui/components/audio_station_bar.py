@@ -181,7 +181,6 @@ class AudioStationBar(QFrame):
         self._bg_signals.peaks_ready.connect(self._on_peaks_ready)
         self._bg_signals.mixdown_ready.connect(self._on_mixdown_ready)
         self._complete_peaks: set[str] = set()
-        self.audio_engine.set_peaks_callback(self._on_pcm_peaks_ready)
 
         self.setObjectName("audioStationFrame")
         self.setStyleSheet("""
@@ -575,14 +574,6 @@ class AudioStationBar(QFrame):
                 continue
             jobs.append((p, n))
         return jobs
-
-    def _on_pcm_peaks_ready(self, path: str, peaks):
-        from src.core.sequence import media_key
-        if peaks is not None and len(peaks) > 0:
-            self._complete_peaks.add(media_key(path))
-            self.timeline_canvas.set_clip_peaks(path, peaks)
-            self.timeline_canvas.refresh_layout()
-        self._set_wave_status("")
 
     def _on_peaks_progress(self, gen: int, path: str, partial_peaks, overall_ratio: float):
         from src.core.sequence import media_key

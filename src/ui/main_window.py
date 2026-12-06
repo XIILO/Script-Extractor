@@ -89,7 +89,26 @@ class AppWindow(QMainWindow):
         self.show_dashboard()
 
         QApplication.instance().installEventFilter(self)
-        QTimer.singleShot(3000, lambda: media_io.cleanup_stale_temp_wavs())
+        QTimer.singleShot(3000, self._schedule_deferred_housekeeping)
+
+    @staticmethod
+    def _schedule_deferred_housekeeping():
+        """Dọn tệp WAV tạm tồn đọng và cắt tỉa cache đĩa quá hạn/quá dung lượng trên luồng nền."""
+        import threading
+
+        def _work():
+            try:
+                from src.audio import media_io
+                media_io.cleanup_stale_temp_wavs()
+            except Exception:
+                pass
+            try:
+                from src.core import cache_store
+                cache_store.prune_all_disk_caches()
+            except Exception:
+                pass
+
+        threading.Thread(target=_work, name="deferred-housekeeping", daemon=True).start()
 
     def _create_api_server(self):
         """Local API cho extension Premiere; bật/tắt và cổng lấy từ System Settings (đổi xong cần khởi động lại app)."""
@@ -2377,44 +2396,6 @@ class AppWindow(QMainWindow):
             "⚡ Tối ưu: Zero VRAM Leakage & Sub-second Response"
         )
         QMessageBox.about(self, "Về Script Extractor Studio", about_text)
-
-    def _action_install_premiere_extension(self):
-        from src.services.premiere_installer import PremiereExtensionInstaller
-        msg_box = QMessageBox(self)
-        msg_box.setWindowTitle("Cài đặt Extension Premiere Pro")
-        msg_box.setText(
-            "<b>Cài đặt Auto Caption Studio Extension vào Adobe Premiere Pro</b><br><br>"
-            "Hệ thống sẽ tự động cấu hình Registry (PlayerDebugMode) và cài đặt Extension "
-            "vào thư mục User (%APPDATA%\\Adobe\\CEP\\extensions) - <i>hoàn toàn không cần quyền Quản trị viên (Admin)</i>.<br><br>"
-            "Chọn phương thức bạn muốn sử dụng:"
-        )
-        btn_dev = msg_box.addButton("Liên kết trực tiếp", QMessageBox.ActionRole)
-        btn_copy = msg_box.addButton("Sao chép độc lập", QMessageBox.ActionRole)
-        btn_cancel = msg_box.addButton("Hủy bỏ", QMessageBox.RejectRole)
-        msg_box.setDefaultButton(btn_dev)
-        msg_box.exec()
-
-        clicked = msg_box.clickedButton()
-        if clicked == btn_cancel:
-            return
-
-        mode = "symlink" if clicked == btn_dev else "copy"
-        success, message, installed_path = PremiereExtensionInstaller.install(mode=mode)
-        if success:
-            event_bus.notify.emit("success", f"Đã cài đặt Extension ({mode}) thành công!", 4000)
-            QMessageBox.information(
-                self,
-                "Cài đặt hoàn tất",
-                f"<b>Thành công!</b><br>{message}<br><br>"
-                f"<b>Đường dẫn:</b> <code>{installed_path}</code><br><br>"
-                "<b>Cách mở Extension trong Premiere Pro:</b><br>"
-                "1. Khởi động lại Adobe Premiere Pro.<br>"
-                "2. Mở Sequence trên Timeline.<br>"
-                "3. Chọn menu: <b>Window &gt; Extensions &gt; Auto Caption Studio Panel</b>."
-            )
-        else:
-            event_bus.notify.emit("error", f"Cài đặt thất bại: {message}", 4000)
-            QMessageBox.critical(self, "Lỗi cài đặt", f"Không thể cài đặt Extension:<br>{message}")
 
     def _action_add_and_sync_files(self):
         self.queue_panel._action_add_files()

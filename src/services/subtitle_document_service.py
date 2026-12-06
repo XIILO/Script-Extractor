@@ -2,7 +2,7 @@
 import os
 import re
 import time
-from typing import Tuple, List, Set, Optional
+from typing import Any, Tuple, List, Set, Optional
 from src.core.logger import logger
 from src.core.types import SubtitleBlock, TranscriptionSegment, Word, shift_words
 from src.processors.chunk_builder import _looks_like_cjk_text, ChunkBuilder
@@ -1261,6 +1261,101 @@ class SubtitleDocumentService:
         return getattr(block, "words_source", "") in ("whisper", "interpolated")
 
     @staticmethod
+    def _shift_block(
+        block: SubtitleBlock,
+        delta_sec: float,
+        *,
+        words_source: Optional[str] = None,
+    ) -> SubtitleBlock:
+        s_sec = block.start_ms / 1000.0 + delta_sec
+        e_sec = block.end_ms / 1000.0 + delta_sec
+        if delta_sec < 0.0:
+            s_sec = max(0.0, s_sec)
+            e_sec = max(0.05, e_sec)
+        nb = SubtitleBlock.from_seconds(
+            s_sec,
+            e_sec,
+            block.text,
+            words=shift_words(block.words, delta_sec, 1.0),
+            source=block.source,
+            words_source=block.words_source if words_source is None else words_source,
+        )
+        nb.locked = block.locked
+        nb.disabled = block.disabled
+        return nb
+
+    @staticmethod
+    def _align_clip_slice_mms(
+        a_path: str,
+        work_blocks: List[SubtitleBlock],
+        samples_f32,
+        *,
+        local_shift: float = 0.0,
+        blocks_already_shifted: bool = False,
+        only_missing_or_whisper: bool = False,
+        aligner=None,
+        models_root: Optional[str] = None,
+    ) -> Tuple[List[SubtitleBlock], Any]:
+        """
+        Single source of truth căn chỉnh mốc từng từ bằng MMS-300M cho 1 clip (toàn bộ hoặc lát cửa sổ)
+        và cập nhật `word_timing_store` ở giờ cục bộ clip. Dùng chung cho cả Rechunk Smart, Hiển thị & AI.
+        """
+        if not work_blocks or samples_f32 is None or len(samples_f32) == 0:
+            return work_blocks, aligner
+
+        need_idxs = [
+            idx for idx, b in enumerate(work_blocks)
+            if SubtitleDocumentService._needs_mms_alignment(b, only_missing_or_whisper=only_missing_or_whisper)
+        ]
+        if not need_idxs:
+            return work_blocks, aligner
+
+        try:
+            from src.core.types import RuntimePaths
+            from src.engines.ctc_aligner import CTCForcedAligner
+
+            root = models_root or RuntimePaths.detect().model_dir
+            if aligner is None:
+                if not CTCForcedAligner.is_available(root):
+                    CTCForcedAligner.ensure_downloaded(root)
+                if not CTCForcedAligner.is_available(root):
+                    logger.warning("[Rechunk] Chưa có model MMS-FA tại models/aligner/mms_fa, dùng mốc hiện có.")
+                    return work_blocks, None
+                aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(root))
+
+            t_mms = time.perf_counter()
+            if local_shift > 0.0 and not blocks_already_shifted:
+                subset_local = [
+                    SubtitleDocumentService._shift_block(work_blocks[idx], -local_shift)
+                    for idx in need_idxs
+                ]
+            else:
+                subset_local = [work_blocks[idx] for idx in need_idxs]
+
+            aligned_sub = aligner.align_blocks(samples_f32, subset_local)
+            out = list(work_blocks)
+            cache_blocks: List[SubtitleBlock] = []
+            for idx_pos, ab in zip(need_idxs, aligned_sub):
+                if local_shift > 0.0:
+                    restored = SubtitleDocumentService._shift_block(ab, local_shift, words_source="mms")
+                    cache_blocks.append(restored)
+                    out[idx_pos] = ab if blocks_already_shifted else restored
+                else:
+                    cache_blocks.append(ab)
+                    out[idx_pos] = ab
+
+            if cache_blocks:
+                word_timing_store.update_range(a_path, cache_blocks, source="mms")
+            logger.info(
+                f"[Rechunk] MMS Forced Align '{os.path.basename(a_path)}' "
+                f"({len(need_idxs)}/{len(work_blocks)} khối) trong {(time.perf_counter() - t_mms):.2f}s"
+            )
+            return out, aligner
+        except Exception as ex:
+            logger.warning(f"[Rechunk] MMS Forced Align lỗi ({ex}), giữ mốc hiện có.")
+            return work_blocks, aligner
+
+    @staticmethod
     def _align_blocks_with_mms(
         blocks: List[SubtitleBlock],
         audio_list: List[str],
@@ -1272,17 +1367,10 @@ class SubtitleDocumentService:
         """Căn chỉnh mốc từng từ bằng MMS-300M (dùng chung cho cả Hiển thị / Ngữ nghĩa AI) và lưu cập nhật vào cache."""
         from src.audio import media_io
         from src.core.types import RuntimePaths
-        from src.engines.ctc_aligner import CTCForcedAligner
 
         if not blocks or not audio_list:
             return blocks
         models_root = RuntimePaths.detect().model_dir
-        if not CTCForcedAligner.is_available(models_root):
-            try:
-                CTCForcedAligner.ensure_downloaded(models_root)
-            except Exception as ex:
-                logger.warning(f"[Rechunk] Không tải được model MMS-300M ({ex}), dùng mốc hiện có.")
-                return blocks
 
         windows = AssetService.clip_windows([AssetService.clean_unicode_path(p) for p in audio_list])
         if len(audio_list) == 1 and AssetService.is_identity_window(windows[0]):
@@ -1300,11 +1388,11 @@ class SubtitleDocumentService:
             if not clip_blocks:
                 continue
             work = list(word_timing_store.attach_words(clip_blocks, a_path))
-            need_idxs = [
-                idx for idx, b in enumerate(work)
-                if SubtitleDocumentService._needs_mms_alignment(b, only_missing_or_whisper=mms_only_missing_words)
-            ]
-            if need_idxs:
+            needs_any = any(
+                SubtitleDocumentService._needs_mms_alignment(b, only_missing_or_whisper=mms_only_missing_words)
+                for b in work
+            )
+            if needs_any:
                 sp = max(0.25, speed)
                 if partial_window is not None:
                     pad_s = max(0.0, (partial_window[0] - offset) * sp)
@@ -1315,50 +1403,16 @@ class SubtitleDocumentService:
                 else:
                     samples_f32 = AcousticAligner.load_audio_samples(a_path)
                     local_shift = 0.0
-                if samples_f32 is not None and len(samples_f32) > 0:
-                    try:
-                        if aligner is None:
-                            aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root))
-                        subset_local = []
-                        for idx in need_idxs:
-                            b = work[idx]
-                            if local_shift > 0.0:
-                                nb = SubtitleBlock.from_seconds(
-                                    max(0.0, b.start_ms / 1000.0 - local_shift),
-                                    max(0.05, b.end_ms / 1000.0 - local_shift),
-                                    b.text,
-                                    words=shift_words(b.words, -local_shift, 1.0),
-                                    source=b.source,
-                                    words_source=b.words_source,
-                                )
-                                nb.locked = b.locked
-                                nb.disabled = b.disabled
-                                subset_local.append(nb)
-                            else:
-                                subset_local.append(b)
-                        aligned_sub = aligner.align_blocks(samples_f32, subset_local)
-                        updated_clip_local: List[SubtitleBlock] = []
-                        for idx_pos, ab in zip(need_idxs, aligned_sub):
-                            if local_shift > 0.0:
-                                restored = SubtitleBlock.from_seconds(
-                                    ab.start_ms / 1000.0 + local_shift,
-                                    ab.end_ms / 1000.0 + local_shift,
-                                    ab.text,
-                                    words=shift_words(ab.words, local_shift, 1.0),
-                                    source=ab.source,
-                                    words_source=ab.words_source,
-                                )
-                                restored.locked = ab.locked
-                                restored.disabled = ab.disabled
-                                work[idx_pos] = restored
-                                updated_clip_local.append(restored)
-                            else:
-                                work[idx_pos] = ab
-                                updated_clip_local.append(ab)
-                        if updated_clip_local:
-                            word_timing_store.update_range(a_path, updated_clip_local, source="mms")
-                    except Exception as ex:
-                        logger.warning(f"[Rechunk] MMS Forced Align lỗi ({ex}), giữ mốc hiện có.")
+                work, aligner = SubtitleDocumentService._align_clip_slice_mms(
+                    a_path,
+                    work,
+                    samples_f32,
+                    local_shift=local_shift,
+                    blocks_already_shifted=False,
+                    only_missing_or_whisper=mms_only_missing_words,
+                    aligner=aligner,
+                    models_root=models_root,
+                )
             if offset == 0.0 and speed == 1.0:
                 result.extend(work)
             else:
@@ -1395,10 +1449,15 @@ class SubtitleDocumentService:
 
         result: List[SubtitleBlock] = []
         loaded_any = False
+        aligner = None
         for a_path, clip_blocks, offset, speed in clips:
             if not clip_blocks:
                 continue
             work_clip_blocks = list(word_timing_store.attach_words(clip_blocks, a_path))
+            needs_mms_clip = use_mms_align and any(
+                SubtitleDocumentService._needs_mms_alignment(b, only_missing_or_whisper=mms_only_missing_words)
+                for b in work_clip_blocks
+            )
             if a_path not in envelopes:
                 t0 = time.perf_counter()
                 if partial_window is not None:
@@ -1409,96 +1468,69 @@ class SubtitleDocumentService:
                     pcm_slice = media_io.decode_pcm16_range(a_path, pad_s, pad_e)
                     t1 = time.perf_counter()
                     if pcm_slice is not None and len(pcm_slice) > 0:
-                        sub_f32 = pcm_slice.astype("float32") / media_io.PCM_SCALE
-                        env = AcousticAligner.create_envelope(sub_f32)
+                        # Tính RMS trực tiếp trên int16 (zero-copy); chỉ cấp phát float32 nếu thật sự cần VAD/MMS
+                        env = AcousticAligner.create_envelope(pcm_slice)
                         t2 = time.perf_counter()
-                        if env is not None and use_vad_pacing:
+                        sub_f32 = (pcm_slice.astype("float32") / media_io.PCM_SCALE) if (use_vad_pacing or needs_mms_clip) else None
+                        if env is not None and use_vad_pacing and sub_f32 is not None:
                             AcousticAligner.attach_vad_probs(env, sub_f32, download_if_missing=False)
                         t3 = time.perf_counter()
                         logger.info(
                             f"[Rechunk] Window '{os.path.basename(a_path)}' [{pad_s:.1f}s..{pad_e:.1f}s]: "
                             f"decode={(t1 - t0) * 1000:.0f}ms, env={(t2 - t1) * 1000:.0f}ms, vad={(t3 - t2) * 1000:.0f}ms"
                         )
-                        envelopes[a_path] = (env, pad_s, sub_f32 if use_mms_align else None)
+                        envelopes[a_path] = (env, pad_s, sub_f32 if needs_mms_clip else None)
                     else:
                         envelopes[a_path] = (None, 0.0, None)
                 else:
-                    samples = AcousticAligner.load_audio_samples(a_path)
+                    env = media_io.get_envelope(a_path)
                     t1 = time.perf_counter()
-                    env = AcousticAligner.create_envelope(samples) if samples is not None else None
-                    t2 = time.perf_counter()
+                    samples = None
                     if env is not None and use_vad_pacing:
-                        AcousticAligner.attach_vad_probs(env, samples, download_if_missing=False)
-                    t3 = time.perf_counter()
+                        cached_vad = media_io.get_cached_vad_probs(a_path)
+                        if cached_vad is not None:
+                            env.vad_probs = cached_vad
+                            env.vad_hop_sec = 0.010
+                        else:
+                            samples = AcousticAligner.load_audio_samples(a_path)
+                            AcousticAligner.attach_vad_probs(env, samples, download_if_missing=False)
+                            if env.vad_probs is not None:
+                                media_io.put_cached_vad_probs(a_path, env.vad_probs)
+                    if needs_mms_clip and samples is None and env is not None:
+                        samples = AcousticAligner.load_audio_samples(a_path)
+                    t2 = time.perf_counter()
                     logger.info(
                         f"[Rechunk] Full '{os.path.basename(a_path)}': "
-                        f"decode={(t1 - t0) * 1000:.0f}ms, env={(t2 - t1) * 1000:.0f}ms, vad={(t3 - t2) * 1000:.0f}ms"
+                        f"env={(t1 - t0) * 1000:.0f}ms, vad+f32={(t2 - t1) * 1000:.0f}ms"
                     )
-                    envelopes[a_path] = (env, 0.0, samples if use_mms_align else None)
+                    envelopes[a_path] = (env, 0.0, samples if needs_mms_clip else None)
             env, local_shift, samples_f32 = envelopes[a_path]
             if env is not None:
                 loaded_any = True
                 if local_shift > 0.0:
                     work_clip_blocks = [
-                        SubtitleBlock.from_seconds(
-                            max(0.0, b.start_ms / 1000.0 - local_shift),
-                            max(0.05, b.end_ms / 1000.0 - local_shift),
-                            b.text,
-                            words=shift_words(b.words, -local_shift, 1.0),
-                            source=b.source,
-                        )
+                        SubtitleDocumentService._shift_block(b, -local_shift)
                         for b in work_clip_blocks
                     ]
-                if use_mms_align and samples_f32 is not None:
-                    missing_idxs = [
-                        idx for idx, b in enumerate(work_clip_blocks)
-                        if SubtitleDocumentService._needs_mms_alignment(
-                            b, only_missing_or_whisper=mms_only_missing_words
-                        )
-                    ]
-                    if missing_idxs:
-                        try:
-                            from src.core.types import RuntimePaths
-                            from src.engines.ctc_aligner import CTCForcedAligner
-                            models_root = RuntimePaths.detect().model_dir
-                            if not CTCForcedAligner.is_available(models_root):
-                                CTCForcedAligner.ensure_downloaded(models_root)
-                            if CTCForcedAligner.is_available(models_root):
-                                t_mms = time.perf_counter()
-                                aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root))
-                                if len(missing_idxs) == len(work_clip_blocks):
-                                    work_clip_blocks = aligner.align_blocks(samples_f32, work_clip_blocks)
-                                    newly_aligned = list(work_clip_blocks)
-                                else:
-                                    sub = aligner.align_blocks(samples_f32, [work_clip_blocks[i] for i in missing_idxs])
-                                    newly_aligned = list(sub)
-                                    for idx_pos, aligned_b in zip(missing_idxs, sub):
-                                        work_clip_blocks[idx_pos] = aligned_b
-                                # Lưu đè mốc chuẩn MMS vào word_timing_store (giờ cục bộ clip) để mọi thao tác về sau tái sử dụng
-                                cache_blocks = (
-                                    [
-                                        SubtitleBlock.from_seconds(
-                                            b.start_ms / 1000.0 + local_shift,
-                                            b.end_ms / 1000.0 + local_shift,
-                                            b.text,
-                                            words=shift_words(b.words, local_shift, 1.0),
-                                            source=b.source,
-                                            words_source="mms",
-                                        )
-                                        for b in newly_aligned
-                                    ]
-                                    if local_shift > 0.0
-                                    else newly_aligned
-                                )
-                                word_timing_store.update_range(a_path, cache_blocks, source="mms")
-                                logger.info(
-                                    f"[Rechunk] MMS Forced Align '{os.path.basename(a_path)}' "
-                                    f"({len(missing_idxs)}/{len(work_clip_blocks)} khối) trong {(time.perf_counter() - t_mms):.2f}s"
-                                )
-                            else:
-                                logger.warning("[Rechunk] Chưa có model MMS-FA tại models/aligner/mms_fa, dùng mốc hiện có.")
-                        except Exception as ex:
-                            logger.warning(f"[Rechunk] MMS Forced Align lỗi ({ex}), giữ mốc hiện có.")
+                if needs_mms_clip:
+                    if samples_f32 is None:
+                        if local_shift > 0.0 and partial_window is not None:
+                            clip_off_s = offset or 0.0
+                            clip_sp = max(0.25, speed)
+                            pad_e = max(local_shift + 1.0, (partial_window[1] - clip_off_s) * clip_sp)
+                            pcm_s = media_io.decode_pcm16_range(a_path, local_shift, pad_e)
+                            samples_f32 = (pcm_s.astype("float32") / media_io.PCM_SCALE) if (pcm_s is not None and len(pcm_s) > 0) else None
+                        else:
+                            samples_f32 = AcousticAligner.load_audio_samples(a_path)
+                    work_clip_blocks, aligner = SubtitleDocumentService._align_clip_slice_mms(
+                        a_path,
+                        work_clip_blocks,
+                        samples_f32,
+                        local_shift=local_shift,
+                        blocks_already_shifted=True,
+                        only_missing_or_whisper=mms_only_missing_words,
+                        aligner=aligner,
+                    )
                 clip_blocks = AcousticAligner.rechunk_by_smart_pacing(
                     work_clip_blocks, env, min_dwell_sec=min_dwell,
                     drop_ratio_thresh=drop_ratio, protect_connectors=protect_connectors,
@@ -1521,14 +1553,7 @@ class SubtitleDocumentService:
                     clip_blocks = refined
                 if local_shift > 0.0:
                     clip_blocks = [
-                        SubtitleBlock.from_seconds(
-                            b.start_ms / 1000.0 + local_shift,
-                            b.end_ms / 1000.0 + local_shift,
-                            b.text,
-                            words=shift_words(b.words, local_shift, 1.0),
-                            source=b.source,
-                            words_source=getattr(b, "words_source", ""),
-                        )
+                        SubtitleDocumentService._shift_block(b, local_shift)
                         for b in clip_blocks
                     ]
             if offset is None:
@@ -1585,8 +1610,8 @@ class SubtitleDocumentService:
         if env is None and len(audio_list) == 1:
             windows = AssetService.clip_windows([AssetService.clean_unicode_path(audio_list[0])])
             if windows and AssetService.is_identity_window(windows[0]):
-                samples = AcousticAligner.load_audio_samples(audio_list[0])
-                env = AcousticAligner.create_envelope(samples) if samples is not None else None
+                from src.audio import media_io
+                env = media_io.get_envelope(audio_list[0])
 
         non_empty_blocks = [b for b in blocks if b.text and b.text.strip()]
         has_existing_mms = bool(non_empty_blocks) and all(

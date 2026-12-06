@@ -3,8 +3,8 @@
 import os
 import sys
 import time
-from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices, QAudioFormat, QAudioSink, QAudio
-from PySide6.QtCore import Qt, QUrl, QIODevice, QBuffer, QByteArray, QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices
+from PySide6.QtCore import Qt, QUrl, QObject, QTimer, Slot
 
 from src.core.logger import logger
 from src.audio.media_io import VIDEO_EXTENSIONS, probe_media_file, probe_media_streams, get_accurate_audio_duration_ms
@@ -14,288 +14,11 @@ from src.audio.streaming_audio import StreamingWasapiPlayer
 VIDEO_DRIFT_PLAYING_MS = 280
 VIDEO_DRIFT_PAUSED_MS = 60
 VIDEO_DRIFT_RESYNC_INTERVAL_SEC = 1.5
-PCM_SAMPLE_RATE = 44100
-PCM_SINK_BUFFER_SEC = 0.25
-# Chỉ pre-decode PCM toàn file vào RAM cho clip ngắn/vừa (<=10 phút, ~52MB) để Play/Pause đạt ~20ms.
-# Video dài (>10 phút, VD 34 phút - 2 giờ) phát streaming trực tiếp qua QMediaPlayer: 0s chờ, 0MB RAM thừa!
-PCM_MAX_DURATION_MS = 600_000
-PCM_WAV_MAX_DURATION_MS = 1_800_000
 # Scrub preview: chỉ gửi lệnh seek kế tiếp khi frame của lệnh trước đã lên hình (latest-wins, không dồn hàng đợi
 # giải mã). Quá hạn này mà chưa có frame (GOP dài / HEVC) thì vẫn gửi để hình không đứng im.
 SCRUB_SEEK_TIMEOUT_SEC = 0.25
 
 _PLAYING = QMediaPlayer.PlaybackState.PlayingState
-
-
-class _LowLatencyPcmPlayer:
-    """
-    Bộ phát PCM thuần C++ (QBuffer + QByteArray + QAudioSink WASAPI):
-    - QAudioSink đọc thẳng từ QBuffer bằng C++, nhưng việc nạp chạy trên event loop của thread UI:
-      buffer phải đủ lớn (PCM_SINK_BUFFER_SEC) để UI khựng không làm cạn tiếng.
-    - Seek khi đang dừng chỉ đánh dấu _seek_dirty (0ms, không reset WASAPI liên tục khi scrub).
-    """
-
-    def __init__(self):
-        self._ba: QByteArray | None = None
-        self._buffer: QBuffer | None = None
-        self.sink: QAudioSink | None = None
-        self.duration_ms: int = 0
-        self._volume: float = 1.0
-        self._muted: bool = False
-        self._is_playing: bool = False
-        self._seek_dirty: bool = False
-        self._anchor_ms: int = 0
-        self._anchor_perf: float = 0.0
-        self._sink_base_usec: int = 0
-        self._sample_rate: int = PCM_SAMPLE_RATE
-
-    def _build_format(self) -> QAudioFormat:
-        fmt = QAudioFormat()
-        fmt.setSampleRate(self._sample_rate)
-        fmt.setChannelCount(1)
-        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-        return fmt
-
-    def _byte_pos_for_ms(self, ms: int) -> int:
-        if self._ba is None:
-            return 0
-        byte_idx = int(max(0, ms) * self._sample_rate / 1000.0) * 2
-        byte_idx &= ~1
-        return min(len(self._ba), byte_idx)
-
-    def _create_sink(self, audio_dev=None) -> bool:
-        dev = audio_dev if (audio_dev is not None and not audio_dev.isNull()) else QMediaDevices.defaultAudioOutput()
-        if dev.isNull():
-            return False
-        self._dev = dev
-        fmt = self._build_format()
-        if not dev.isFormatSupported(fmt):
-            return False
-        self.sink = QAudioSink(dev, fmt)
-        # QAudioSink pull-mode được nạp dữ liệu trên thread UI: buffer 40ms cũ bị cạn mỗi khi UI khựng >40ms
-        # (vẽ timeline/sóng âm) -> tiếng giật. 250ms chịu được khựng ~200ms; processedUSecs vẫn tính theo
-        # mẫu đã phát nên kim không lệch thêm theo buffer.
-        buf_bytes = max(1280, int(self._sample_rate * 2 * PCM_SINK_BUFFER_SEC)) & ~1
-        self.sink.setBufferSize(buf_bytes)
-        self.sink.setVolume(0.0 if self._muted else self._volume)
-        return True
-
-    def _restart_at(self, ms: int) -> None:
-        """Phát lại từ ms bằng một QAudioSink MỚI.
-
-        Đo trên Windows (WASAPI, Qt 6.11): reset()+start() trên sink cũ mất 430-600ms mới ra tiếng (kim và hình phải
-        đứng chờ), còn tạo sink mới rồi start() chỉ ~20ms. Thiết bị đã mở sẵn từ lúc nạp nên không tốn lần mở đầu (~1s).
-        """
-        old = self.sink
-        self.sink = None
-        if old is not None:
-            old.stop()
-            old.deleteLater()
-        if not self._create_sink(getattr(self, "_dev", None)) and not self._create_sink():
-            return
-        self._buffer.seek(self._byte_pos_for_ms(ms))
-        self.sink.start(self._buffer)
-        self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
-        self._last_proc_usec = self._sink_base_usec
-        self._seek_dirty = False
-
-    def load_pcm(self, pcm_bytes: bytes, sample_rate: int = PCM_SAMPLE_RATE, start_ms: int = 0, auto_play: bool = False) -> bool:
-        self.close()
-        if not pcm_bytes:
-            return False
-        self._sample_rate = sample_rate
-        if not self._create_sink():
-            if sample_rate != PCM_SAMPLE_RATE:
-                try:
-                    import numpy as np
-                    src = np.frombuffer(pcm_bytes, dtype=np.int16)
-                    if len(src) > 1:
-                        new_len = max(1, int(round(len(src) * (PCM_SAMPLE_RATE / float(sample_rate)))))
-                        idx = np.linspace(0, len(src) - 1, new_len, dtype=np.float32)
-                        pcm_bytes = np.interp(idx, np.arange(len(src), dtype=np.float32), src).astype(np.int16).tobytes()
-                        sample_rate = PCM_SAMPLE_RATE
-                        self._sample_rate = PCM_SAMPLE_RATE
-                except Exception:
-                    return False
-                if not self._create_sink():
-                    return False
-            else:
-                return False
-        self.duration_ms = max(1, int(len(pcm_bytes) / (2.0 * sample_rate) * 1000.0))
-        self._ba = QByteArray(pcm_bytes)
-        self._buffer = QBuffer(self._ba)
-        self._buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-        clamped = max(0, min(int(start_ms), self.duration_ms))
-        self._anchor_ms = clamped
-        self._anchor_perf = time.perf_counter()
-        self._smooth_ms = float(clamped)
-        self._smooth_perf = self._anchor_perf
-        self._last_proc_usec = 0
-        self._last_proc_perf = self._anchor_perf
-        self._seek_dirty = False
-        self._buffer.seek(self._byte_pos_for_ms(clamped))
-        self.sink.start(self._buffer)
-        self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
-        self._last_proc_usec = self._sink_base_usec
-        if auto_play:
-            self._is_playing = True
-        else:
-            self.sink.suspend()
-            self._is_playing = False
-        return True
-
-    def play(self, start_ms: int | None = None):
-        if self.sink is None or self._buffer is None:
-            return
-        if start_ms is not None:
-            target = max(0, min(int(start_ms), self.duration_ms))
-            if abs(self._anchor_ms - target) > 5 or abs(self.position_ms() - target) > 15:
-                self._anchor_ms = target
-                self._seek_dirty = True
-        if self._anchor_ms >= self.duration_ms:
-            self._anchor_ms = 0
-            self._seek_dirty = True
-
-        state = self.sink.state()
-        now = time.perf_counter()
-        self._anchor_perf = now
-        self._last_proc_perf = now
-        self._smooth_ms = float(self._anchor_ms)
-        self._smooth_perf = now
-        self._is_playing = True
-        if not self._seek_dirty and state.value == QAudio.State.SuspendedState.value:
-            self._sink_base_usec = max(0, int(self.sink.processedUSecs()))
-            self._last_proc_usec = self._sink_base_usec
-            self.sink.resume()
-            return
-
-        self._restart_at(self._anchor_ms)
-
-    def pause(self):
-        if self.sink is None:
-            return
-        self._anchor_ms = self.position_ms()
-        self._smooth_ms = float(self._anchor_ms)
-        self._smooth_perf = time.perf_counter()
-        self._is_playing = False
-        if self.sink.state().value == QAudio.State.ActiveState.value:
-            self.sink.suspend()
-
-    def seek(self, ms: int):
-        if self.sink is None or self._buffer is None:
-            return
-        target = max(0, min(int(ms), self.duration_ms))
-        now = time.perf_counter()
-        self._anchor_ms = target
-        self._anchor_perf = now
-        self._last_proc_perf = now
-        self._smooth_ms = float(target)
-        self._smooth_perf = now
-        if not self._is_playing:
-            # Đang dừng / đang scrub: chỉ đánh dấu vị trí, tuyệt đối không reset WASAPI liên tục
-            self._seek_dirty = True
-            return
-        self._restart_at(target)
-
-    def position_ms_f(self) -> float:
-        if self.sink is None:
-            return 0.0
-        if not self._is_playing:
-            return float(self._anchor_ms)
-        now = time.perf_counter()
-        proc_usec = max(0, int(self.sink.processedUSecs()))
-        last_proc = int(getattr(self, "_last_proc_usec", self._sink_base_usec))
-        if proc_usec < last_proc:
-            # WASAPI reset bộ đếm sau reset()/start() (bất đồng bộ): nối tiếp mốc, không để kim giật về 0
-            self._sink_base_usec = proc_usec - max(0, last_proc - self._sink_base_usec)
-        self._last_proc_usec = proc_usec
-        hw_ms = float(self._anchor_ms) + max(0.0, (proc_usec - self._sink_base_usec) / 1000.0)
-        smooth_ms = float(getattr(self, "_smooth_ms", self._anchor_ms))
-        smooth_perf = float(getattr(self, "_smooth_perf", now))
-        # Đồng hồ tường thật (không kẹp 50ms như trước): UI khựng 100-300ms thì kim vẫn theo kịp tiếng,
-        # không tụt lại rồi kéo video lùi theo. Chỉ chặn trên 1s cho trường hợp máy ngủ/treo dài.
-        dt_ms = min(1000.0, max(0.0, (now - smooth_perf) * 1000.0))
-        self._smooth_perf = now
-
-        pred = smooth_ms + dt_ms
-        if proc_usec <= self._sink_base_usec:
-            # Sink chưa đẩy mẫu nào ra loa (vừa start/resume): giữ kim tại mốc để hình không chạy trước tiếng
-            smooth_ms = min(pred, float(self._anchor_ms) + 120.0)
-        else:
-            err = hw_ms - pred
-            if abs(err) > 250.0:
-                # Lệch lớn thật sự: đồng hồ phần cứng là chuẩn (tiếng đang phát ở đó)
-                smooth_ms = hw_ms
-            else:
-                # processedUSecs nhảy theo khối buffer ~40ms: hội tụ dần, đơn điệu tăng để kim không giật lùi
-                smooth_ms = max(smooth_ms, pred + err * 0.15)
-
-        pos_f = max(0.0, min(float(self.duration_ms), smooth_ms))
-        self._smooth_ms = pos_f
-        pos = int(round(pos_f))
-        if self._buffer is not None and self.sink.state().value == QAudio.State.IdleState.value and pos < self.duration_ms - 100:
-            # Tự phục hồi nếu WASAPI rơi vào IdleState do underrun thoáng qua
-            self._anchor_ms = pos
-            self._anchor_perf = now
-            self._last_proc_perf = now
-            self._smooth_ms = float(pos)
-            self._smooth_perf = now
-            self._restart_at(pos)
-        return pos_f
-
-    def position_ms(self) -> int:
-        return int(round(self.position_ms_f()))
-
-    def set_volume(self, volume: float):
-        self._volume = max(0.0, min(1.0, float(volume)))
-        if self.sink is not None and not self._muted:
-            self.sink.setVolume(self._volume)
-
-    def set_muted(self, muted: bool):
-        self._muted = bool(muted)
-        if self.sink is not None:
-            self.sink.setVolume(0.0 if self._muted else self._volume)
-
-    def rebuild_for_device(self, audio_dev):
-        if self.sink is None or self._buffer is None or self._ba is None:
-            return
-        pos = self.position_ms()
-        was_playing = self._is_playing
-        self.sink.stop()
-        self.sink.deleteLater()
-        self.sink = None
-        if not self._create_sink(audio_dev):
-            return
-        self._anchor_ms = pos
-        self._anchor_perf = time.perf_counter()
-        self._seek_dirty = False
-        self._buffer.seek(self._byte_pos_for_ms(pos))
-        self.sink.start(self._buffer)
-        self._sink_base_usec = 0
-        if not was_playing:
-            self.sink.suspend()
-
-    def close(self):
-        self._is_playing = False
-        self._seek_dirty = False
-        self._anchor_ms = 0
-        self._sink_base_usec = 0
-        if self.sink is not None:
-            self.sink.stop()
-            self.sink.deleteLater()
-            self.sink = None
-        if self._buffer is not None:
-            if self._buffer.isOpen():
-                self._buffer.close()
-            self._buffer.deleteLater()
-            self._buffer = None
-        self._ba = None
-        self.duration_ms = 0
-
-
-class _PcmSignals(QObject):
-    pcm_ready = Signal(int, bytes, int, int)
-    peaks_ready = Signal(int, str, object)
 
 
 class _FrameRelay(QObject):
@@ -308,114 +31,6 @@ class _FrameRelay(QObject):
     @Slot()
     def on_frame(self, *_):
         self._callback()
-
-
-class _PcmDecodeWorker(QRunnable):
-    """Giải mã nền audio sang PCM Int16 mono (nhánh siêu tốc <2ms cho WAV mixdown) và tính luôn peak sóng âm trong 1 lượt đọc."""
-
-    def __init__(
-        self,
-        gen: int,
-        file_path: str,
-        signals: _PcmSignals,
-        is_stale=None,
-        peak_target: tuple[str, int] | None = None,
-    ):
-        super().__init__()
-        self.gen = gen
-        self.file_path = file_path
-        self.signals = signals
-        self._is_stale = is_stale
-        self._peak_target = peak_target
-
-    def _stale(self) -> bool:
-        try:
-            return bool(self._is_stale and self._is_stale())
-        except Exception:
-            return False
-
-    def _emit_peaks_from_pcm(self, pcm_bytes: bytes) -> None:
-        if not self._peak_target or not pcm_bytes or self._stale():
-            return
-        try:
-            import numpy as np
-            from src.audio import media_io
-            target_path, num_peaks = self._peak_target
-            arr = media_io.cache_waveform_peaks_from_pcm(
-                target_path,
-                np.frombuffer(pcm_bytes, dtype=np.int16),
-                num_peaks,
-            )
-            if len(arr) > 0 and not self._stale():
-                self.signals.peaks_ready.emit(self.gen, target_path, arr)
-        except Exception:
-            pass
-
-    def run(self):
-        emitted = False
-        try:
-            if self._stale():
-                emitted = True
-                return
-            if self.file_path.lower().endswith(".wav"):
-                try:
-                    import wave
-                    import numpy as np
-                    with wave.open(self.file_path, "rb") as w:
-                        rate = w.getframerate()
-                        n_ch = w.getnchannels()
-                        if w.getsampwidth() == 2 and rate > 0 and n_ch >= 1:
-                            raw = w.readframes(w.getnframes())
-                            if self._stale():
-                                emitted = True
-                                return
-                            if n_ch > 1:
-                                arr = np.frombuffer(raw, dtype=np.int16)
-                                raw = arr.reshape(-1, n_ch).mean(axis=1).astype(np.int16).tobytes()
-                            if raw:
-                                dur_ms = int(len(raw) / (2.0 * rate) * 1000.0)
-                                emitted = True
-                                self._emit_peaks_from_pcm(raw)
-                                self.signals.pcm_ready.emit(self.gen, raw, dur_ms, rate)
-                                return
-                except Exception:
-                    pass
-
-            import av
-            buf = bytearray()
-            with av.open(self.file_path) as container:
-                if not container.streams.audio:
-                    return
-                stream = container.streams.audio[0]
-                stream.thread_type = "AUTO"
-                resampler = av.AudioResampler(format="s16", layout="mono", rate=PCM_SAMPLE_RATE)
-                for frame_idx, frame in enumerate(container.decode(stream)):
-                    if (frame_idx & 63) == 0 and self._stale():
-                        emitted = True
-                        return
-                    for resampled in resampler.resample(frame):
-                        buf.extend(resampled.to_ndarray().tobytes())
-                if self._stale():
-                    emitted = True
-                    return
-                for resampled in resampler.resample(None):
-                    buf.extend(resampled.to_ndarray().tobytes())
-            if buf:
-                pcm_bytes = bytes(buf)
-                dur_ms = int(len(pcm_bytes) / (2.0 * PCM_SAMPLE_RATE) * 1000.0)
-                emitted = True
-                self._emit_peaks_from_pcm(pcm_bytes)
-                self.signals.pcm_ready.emit(self.gen, pcm_bytes, dur_ms, PCM_SAMPLE_RATE)
-        except RuntimeError:
-            pass
-        except Exception as ex:
-            logger.debug(f"[AudioEngine] Bỏ qua PCM pre-decode '{self.file_path}': {ex}")
-        finally:
-            if not emitted and not self._stale():
-                try:
-                    self.signals.pcm_ready.emit(self.gen, b"", 0, PCM_SAMPLE_RATE)
-                except RuntimeError:
-                    pass
 
 
 class AudioEngine:
@@ -467,10 +82,6 @@ class AudioEngine:
         self._seek_guard_target_ms: int | None = None
         self._seek_guard_until: float = 0.0
         self._pcm_player = StreamingWasapiPlayer()
-        self._pcm_signals = _PcmSignals()
-        self._pcm_signals.pcm_ready.connect(self._on_pcm_ready)
-        self._pcm_signals.peaks_ready.connect(self._on_pcm_peaks_ready)
-        self._peaks_cb = None
         self._direct_start_ms: int = 0
         self._direct_in_ms: int = 0
         self._gap_playing: bool = False
@@ -488,18 +99,6 @@ class AudioEngine:
     def using_pcm(self) -> bool:
         return self._use_pcm
 
-    def set_peaks_callback(self, cb):
-        """Callback(path: str, peaks: np.ndarray) nhận peak sóng âm tính gộp trong _PcmDecodeWorker (1 lượt đọc)."""
-        self._peaks_cb = cb
-
-    def _on_pcm_peaks_ready(self, gen: int, path: str, peaks) -> None:
-        if gen != self._load_gen or not self.is_loaded or self._peaks_cb is None:
-            return
-        try:
-            self._peaks_cb(path, peaks)
-        except Exception:
-            pass
-
     def _tl_to_media_ms(self, tl_ms: int) -> int:
         return max(0, self._direct_in_ms + max(0, int(tl_ms) - self._direct_start_ms))
 
@@ -507,63 +106,6 @@ class AudioEngine:
         if self._direct_start_ms == 0 and self._direct_in_ms == 0:
             return max(0, int(media_ms))
         return max(0, min(self.real_duration_ms, self._direct_start_ms + (int(media_ms) - self._direct_in_ms)))
-
-    def _on_pcm_ready(self, gen: int, pcm_bytes: bytes, dur_ms: int, sample_rate: int = PCM_SAMPLE_RATE):
-        if gen != self._load_gen or not self.is_loaded:
-            return
-        if not pcm_bytes:
-            # Không có audio stream hoặc giải mã PCM thất bại: gắn lại QAudioOutput cho self.player để dự phòng
-            if not self._pcm_loaded:
-                self._attach_player_audio(True)
-                self.audio_output.setMuted(self._user_muted)
-                self.audio_output.setVolume(self._user_volume)
-            return
-        was_playing = (self.player.playbackState() == _PLAYING) or self._want_playing
-        cur_ms = self.get_position_ms()
-        if not was_playing:
-            cur_ms = self._last_seek_ms
-        elif cur_ms < 50 and self._last_seek_ms > 200:
-            cur_ms = self._last_seek_ms
-        # Nếu người dùng đã bấm Play trước khi PCM xong và QMediaPlayer đang phát tiếng bình thường:
-        # nạp sẵn PCM ở trạng thái tạm dừng, KHÔNG gọi setAudioOutput(None) giữa lúc đang phát để tránh khựng/deadlock.
-        # Lần Pause hoặc Seek kế tiếp sẽ tự chuyển sang PCM trễ thấp.
-        playing_via_qt = bool(was_playing and self.player.audioOutput() is not None)
-        auto_play_pcm = bool(was_playing and not playing_via_qt and abs(self._playback_rate - 1.0) < 1e-3)
-        if not self._pcm_player.load_pcm(pcm_bytes, sample_rate, start_ms=cur_ms, auto_play=auto_play_pcm):
-            # Fallback bắt buộc: nếu WASAPI/QAudioSink không nạp được PCM thì phải trả QAudioOutput lại cho self.player
-            self._attach_player_audio(True)
-            self.audio_output.setMuted(self._user_muted)
-            self.audio_output.setVolume(self._user_volume)
-            return
-        self._pcm_loaded = True
-        self._pcm_player.set_volume(self._user_volume)
-        self._pcm_player.set_muted(self._user_muted)
-        if playing_via_qt:
-            self._use_pcm = False
-            return
-        if abs(self._playback_rate - 1.0) >= 1e-3:
-            self._use_pcm = False
-            self._attach_player_audio(True)
-            self.audio_output.setMuted(self._user_muted)
-            return
-        # Tắt tiếng QMediaPlayer để chỉ phát qua QAudioSink PCM (tránh phát đúp), tháo hẳn audio output của nó
-        self.audio_output.setMuted(True)
-        self._attach_player_audio(False)
-        if not (self.has_video and not self._multi_clip_video):
-            self.player.pause()
-        self._use_pcm = True
-
-    def _promote_to_pcm_if_ready(self, pos_ms: int | None = None) -> None:
-        """Chuyển an toàn sang PCM trễ thấp khi đang dừng ở tốc độ 1x (tránh chuyển giữa lúc đang phát)."""
-        if not (self.is_loaded and self._pcm_loaded and not self._use_pcm and not self._want_playing):
-            return
-        if abs(self._playback_rate - 1.0) >= 1e-3:
-            return
-        target = self._last_seek_ms if pos_ms is None else max(0, min(int(pos_ms), self.real_duration_ms))
-        self.audio_output.setMuted(True)
-        self._attach_player_audio(False)
-        self._pcm_player.seek(target)
-        self._use_pcm = True
 
     def _attach_player_audio(self, on: bool) -> None:
         """Gắn/tháo QAudioOutput khỏi self.player (dừng session trước nếu đang có nguồn để tránh deadlock Qt 6.11 FFmpeg)."""
@@ -693,8 +235,6 @@ class AudioEngine:
         file_path: str,
         source_clips: list | None = None,
         keep_video: bool = False,
-        *,
-        peak_target: tuple[str, int] | None = None,
     ) -> bool:
         """
         keep_video: dựng lại timeline (kéo/thả/đổi tốc độ clip) chỉ thay tiếng + bảng segment, giữ nguồn video
@@ -733,17 +273,9 @@ class AudioEngine:
             c0 = source_clips[0]
             self._direct_start_ms = max(0, int(c0.get("start_ms", 0) or 0))
             self._direct_in_ms = max(0, int(c0.get("in_ms", 0) or 0))
-            c0_src_dur = int(c0.get("src_dur_ms", c0["end_ms"] - c0["start_ms"]))
-            c0_media_dur = int(c0.get("media_dur_ms", media_dur_ms or c0_src_dur))
-            direct_trimmed_or_offset = (
-                self._direct_start_ms > 0
-                or self._direct_in_ms > 0
-                or (c0_media_dur > 0 and c0_src_dur < max(0, c0_media_dur - 50))
-            )
         else:
             self._direct_start_ms = 0
             self._direct_in_ms = 0
-            direct_trimmed_or_offset = False
 
         if source_clips and not is_single_direct and (len(source_clips) > 1 or isinstance(source_clips[0], dict)):
             self._load_multi_clip_video(source_clips, keep_path)
@@ -1111,7 +643,6 @@ class AudioEngine:
         self.player.pause()
         self.video_player.pause()
         self._last_seek_ms = cur_pos
-        self._promote_to_pcm_if_ready(cur_pos)
 
     def stop(self):
         if not self.is_loaded:
@@ -1132,8 +663,6 @@ class AudioEngine:
         safe_pos = max(0, min(position_real_ms, self.real_duration_ms))
         self._last_seek_ms = safe_pos
         self._reached_end = False
-        if not self._want_playing:
-            self._promote_to_pcm_if_ready(safe_pos)
         if self._use_pcm:
             self._pcm_player.seek(safe_pos)
             if sync_video and self.has_video:

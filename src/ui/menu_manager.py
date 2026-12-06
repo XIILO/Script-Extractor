@@ -163,11 +163,6 @@ class StudioMenuManager:
         self.act_open_autoedit_out.triggered.connect(lambda: open_directory(autoedit_config.OUTPUT_DIR))
         self.win.addAction(self.act_open_autoedit_out)
 
-        # Cài đặt Premiere Extension 1-Chạm
-        self.act_install_premiere = QAction("Cài đặt Extension vào Premiere Pro...", self.win)
-        self.act_install_premiere.triggered.connect(self.win._action_install_premiere_extension)
-        self.win.addAction(self.act_install_premiere)
-
         self.act_pref = QAction("Cài đặt Cấu hình AI...", self.win)
         self.act_pref.triggered.connect(self.win._toggle_config_overlay)
         self.win.addAction(self.act_pref)
@@ -419,9 +414,7 @@ class StudioMenuManager:
         menu_autoedit.addAction(self.act_open_autoedit_out)
         self.menu_tools.addSeparator()
 
-        # Cài đặt Premiere Extension & Cấu hình
-        self.act_install_premiere.setEnabled(not is_running)
-        self.menu_tools.addAction(self.act_install_premiere)
+        # Cấu hình AI & Hệ thống
         self.menu_tools.addAction(self.act_pref)
         self.menu_tools.addSeparator()
         self.menu_tools.addAction(self.act_sys_settings)

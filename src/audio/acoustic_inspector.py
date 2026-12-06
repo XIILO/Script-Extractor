@@ -564,13 +564,10 @@ def inspect_subtitles_with_acoustics(
 
 
 def load_envelope_for_file(audio_path: str) -> AcousticEnvelope:
-    """Giải mã audio (qua PyAV/WAV fast path có cache của media_io) và dựng AcousticEnvelope."""
+    """Lấy AcousticEnvelope từ LRU cache dùng chung của media_io (tính trực tiếp trên PCM int16)."""
     from src.audio import media_io
 
-    samples = media_io.get_audio_samples_float32(audio_path)
-    if samples is None or len(samples) == 0:
-        raise RuntimeError(f"Không giải mã được âm thanh từ tệp: {audio_path}")
-    env = create_envelope(samples)
+    env = media_io.get_envelope(audio_path)
     if env is None:
-        raise RuntimeError(f"Tệp âm thanh quá ngắn để tính đường bao năng lượng: {audio_path}")
+        raise RuntimeError(f"Không dựng được đường bao năng lượng từ tệp: {audio_path}")
     return env

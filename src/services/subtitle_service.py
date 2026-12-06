@@ -433,7 +433,8 @@ class SubtitleService:
             logger.warning(f"  [AUDIO SOURCE] '{name}': không nạp được PCM, để faster-whisper tự đọc file.")
         asr_samples = self._preprocess_for_asr(path, samples, on_progress, cancel_event) if samples is not None else None
 
-        envelope = AcousticAligner.create_envelope(samples) if samples is not None else None
+        from src.audio import media_io
+        envelope = media_io.get_envelope(path) if samples is not None else None
         pause_sec = (options.line_break_pause_duration_ms / 1000.0 if options.line_break_pause_duration_ms > 0
                      else options.min_pause_duration)
 

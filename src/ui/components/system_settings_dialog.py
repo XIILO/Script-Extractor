@@ -18,7 +18,6 @@ from src.ui.components.update_controller import UpdateController
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
 from src.core.version import APP_VERSION
-from src.services.premiere_installer import PremiereExtensionInstaller
 
 # Thứ tự khớp với THEME_OPTIONS (id nút trong theme_group)
 THEME_MODES = ("light", "dark", "system")
@@ -906,18 +905,14 @@ class SystemSettingsDialog(QDialog):
         return page
 
     def _page_premiere(self) -> QWidget:
-        page, lay = self._make_page("Premiere", "Kết nối với extension trong Adobe Premiere Pro qua máy chủ nội bộ.")
+        page, lay = self._make_page("Premiere", "Kết nối với công cụ bên ngoài qua máy chủ HTTP nội bộ.")
         self.chk_api_server = AppleSwitch()
         self.spin_api_port = QSpinBox()
         self.spin_api_port.setRange(1024, 65535)
         self.spin_api_port.setFixedSize(CONTROL_W, CONTROL_H)
-        btn_sync_cep = QPushButton("Cài đặt / Đồng bộ...")
-        btn_sync_cep.setFixedSize(CONTROL_W, CONTROL_H)
-        btn_sync_cep.clicked.connect(self._action_install_extension)
         self._add_group(lay, "", [
-            self._row("Cầu nối Premiere", f"Bật máy chủ HTTP nội bộ cho extension. {RESTART_HINT}", self.chk_api_server),
+            self._row("Cầu nối HTTP nội bộ", f"Bật máy chủ HTTP nội bộ cho tích hợp ngoài. {RESTART_HINT}", self.chk_api_server),
             self._row("Cổng kết nối", RESTART_HINT, self.spin_api_port),
-            self._row("Extension CEP", "Cài hoặc đồng bộ extension vào Premiere Pro.", btn_sync_cep),
         ])
         lay.addStretch(1)
         return page
@@ -1203,13 +1198,6 @@ class SystemSettingsDialog(QDialog):
         folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa Model AI", self.txt_model_dir.text())
         if folder:
             self.txt_model_dir.setText(folder)
-
-    def _action_install_extension(self):
-        ok, msg, path = PremiereExtensionInstaller.install(mode="symlink")
-        if ok:
-            QMessageBox.information(self, "Thành công", f"Đã đồng bộ Extension tới Premiere Pro:\n{path}")
-        else:
-            QMessageBox.warning(self, "Thất bại", f"Không thể cài đặt Extension:\n{msg}")
 
     def _action_download_mms_model(self):
         from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal

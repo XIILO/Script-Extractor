@@ -6,6 +6,7 @@ Kết hợp Bộ Ba Thuật Toán Hàn Gắn & Bộ Lọc Thán Từ Độc Lậ
 2. Smart Orphan Discrimination: Phân biệt chính xác giữa từ bị chém đứt đuôi và thán từ độc lập.
 3. Dynamic Speech Cadence & Fusion Scoring: Tận dụng AcousticEnvelope tính sẵn để tối ưu tốc độ O(1).
 """
+import os
 import re
 import unicodedata
 from typing import Any, Iterable, List, Optional
@@ -599,10 +600,13 @@ class ChunkBuilder:
         norm_lang = (language or "").strip().lower()
         is_cjk_env = any(norm_lang.startswith(p) for p in ("zh", "ja", "ko"))
 
-        # Tối ưu hóa: Tạo Envelope tính sẵn 1 lần duy nhất cho toàn bộ tệp âm thanh
+        # Tối ưu hóa: Tái sử dụng AcousticEnvelope từ LRU cache dùng chung (không cấp phát bản sao float32)
         envelope = None
         if isinstance(audio_source, AcousticEnvelope):
             envelope = audio_source
+        elif isinstance(audio_source, (str, bytes, os.PathLike)):
+            from src.audio import media_io
+            envelope = media_io.get_envelope(audio_source)
         elif audio_source is not None:
             raw_samples = AcousticAligner.load_audio_samples(audio_source)
             if raw_samples is not None:

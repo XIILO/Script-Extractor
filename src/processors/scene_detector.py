@@ -5,16 +5,79 @@ Dùng PyAV (`av`) sẵn có, lấy mẫu khung hình thu nhỏ 64x36 grayscale n
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import time
-from typing import Dict, List, Tuple
+from collections import OrderedDict
+from typing import List, Tuple
 
 import numpy as np
 
+from src.core import cache_store
 from src.core.logger import logger
 from src.core.types import SubtitleBlock
 
-_SCENE_CACHE: Dict[Tuple[str, float], List[float]] = {}
+_SCENE_CACHE_MAX = 64
+_SCENE_CACHE: "OrderedDict[Tuple, List[float]]" = OrderedDict()
+
+
+def _scene_disk_path(norm_path: str, threshold: float, min_scene_sec: float, sample_fps: float) -> str:
+    raw_key = f"{norm_path}|{threshold:.3f}|{min_scene_sec:.3f}|{sample_fps:.2f}"
+    digest = hashlib.sha1(raw_key.encode("utf-8", errors="ignore")).hexdigest()[:24]
+    return os.path.join(cache_store.cache_dir("scene_cuts"), f"{digest}.json")
+
+
+def _load_disk_scene_cuts(
+    norm_path: str,
+    sig: list,
+    threshold: float,
+    min_scene_sec: float,
+    sample_fps: float,
+) -> List[float] | None:
+    path = _scene_disk_path(norm_path, threshold, min_scene_sec, sample_fps)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or data.get("sig") != sig:
+            return None
+        cuts = data.get("cuts")
+        if isinstance(cuts, list):
+            try:
+                os.utime(path, None)  # Chạm mtime cho LRU disk pruning
+            except OSError:
+                pass
+            return [float(c) for c in cuts]
+    except Exception:
+        pass
+    return None
+
+
+def _save_disk_scene_cuts(
+    norm_path: str,
+    sig: list,
+    threshold: float,
+    min_scene_sec: float,
+    sample_fps: float,
+    cuts: List[float],
+) -> None:
+    path = _scene_disk_path(norm_path, threshold, min_scene_sec, sample_fps)
+    payload = {
+        "sig": sig,
+        "params": [round(threshold, 3), round(min_scene_sec, 3), round(sample_fps, 2)],
+        "cuts": cuts,
+    }
+    cache_store.write_json_atomic(path, payload)
+
+
+def _put_ram_scene_cache(key: Tuple, cuts: List[float]) -> None:
+    if key in _SCENE_CACHE:
+        _SCENE_CACHE.move_to_end(key)
+    _SCENE_CACHE[key] = list(cuts)
+    while len(_SCENE_CACHE) > _SCENE_CACHE_MAX:
+        _SCENE_CACHE.popitem(last=False)
 
 
 def detect_scene_cuts(
@@ -29,14 +92,26 @@ def detect_scene_cuts(
     """Trả về danh sách mốc thời gian (giây) có chuyển cảnh đột ngột trong video; audio-only trả []."""
     if not media_path or not os.path.isfile(media_path):
         return []
-    try:
-        mtime = os.path.getmtime(media_path)
-    except OSError:
+    sig = cache_store.file_signature(media_path, nanos=True)
+    if sig is None:
         return []
 
-    cache_key = (os.path.normcase(os.path.abspath(media_path)), mtime)
-    if cache_key in _SCENE_CACHE:
-        cached = _SCENE_CACHE[cache_key]
+    norm_path = cache_store.canon_path(media_path)
+    p_thr = round(float(threshold), 3)
+    p_min = round(float(min_scene_sec), 3)
+    p_fps = round(float(sample_fps), 2)
+    cache_key = (norm_path, tuple(sig), p_thr, p_min, p_fps)
+
+    cached = _SCENE_CACHE.get(cache_key)
+    if cached is not None:
+        _SCENE_CACHE.move_to_end(cache_key)
+    else:
+        disk_cuts = _load_disk_scene_cuts(norm_path, sig, p_thr, p_min, p_fps)
+        if disk_cuts is not None:
+            _put_ram_scene_cache(cache_key, disk_cuts)
+            cached = disk_cuts
+
+    if cached is not None:
         if start_sec <= 0.0 and end_sec is None:
             return list(cached)
         return [c for c in cached if c >= start_sec and (end_sec is None or c <= end_sec)]
@@ -47,6 +122,7 @@ def detect_scene_cuts(
         return []
 
     is_full_scan = start_sec <= 0.0 and end_sec is None
+    timed_out = False
     cuts: List[float] = []
     container = None
     try:
@@ -54,7 +130,8 @@ def detect_scene_cuts(
         video_streams = [s for s in container.streams if s.type == "video"]
         if not video_streams:
             if is_full_scan:
-                _SCENE_CACHE[cache_key] = []
+                _put_ram_scene_cache(cache_key, [])
+                _save_disk_scene_cuts(norm_path, sig, p_thr, p_min, p_fps, [])
             return []
         stream = video_streams[0]
         # Tuyệt đối KHÔNG bật thread_type = "AUTO" (FF_THREAD_FRAME): khi break sớm giữa GOP và đóng container
@@ -77,6 +154,7 @@ def detect_scene_cuts(
 
         for packet in container.demux(stream):
             if (time.perf_counter() - t_wall_start) > max_wall_sec:
+                timed_out = True
                 logger.warning(
                     f"[SceneDetector] Quét chuyển cảnh quá {max_wall_sec:.0f}s trên "
                     f"'{os.path.basename(media_path)}', dừng sớm với {len(cuts)} điểm."
@@ -118,8 +196,9 @@ def detect_scene_cuts(
             except Exception:
                 pass
 
-    if is_full_scan:
-        _SCENE_CACHE[cache_key] = cuts
+    if is_full_scan and not timed_out:
+        _put_ram_scene_cache(cache_key, cuts)
+        _save_disk_scene_cuts(norm_path, sig, p_thr, p_min, p_fps, cuts)
     return list(cuts)
 
 
