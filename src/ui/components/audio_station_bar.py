@@ -25,6 +25,7 @@ CLIP_PALETTE_HEX = ("#007aff", "#ff9500", "#af52de", "#34c759", "#ff2d55", "#585
 
 
 class _PlaybackWorkerSignals(QObject):
+    peaks_progress = Signal(int, str, object, float)
     peaks_ready = Signal(int, dict)
     mixdown_ready = Signal(int, str, dict, int, bool)
 
@@ -45,10 +46,29 @@ class _PeaksWorker(QRunnable):
 
     def run(self):
         peaks_map: dict = {}
-        for p, n in self.jobs:
+        total_jobs = max(1, len(self.jobs))
+        for idx, (p, n) in enumerate(self.jobs):
             if self._stale():
                 return
-            peaks_map[p] = media_io.extract_waveform_peaks(p, num_peaks=n, as_numpy=True)
+
+            def _on_prog(partial_arr, ratio: float, _path: str = p, _idx: int = idx):
+                if self._stale():
+                    return
+                overall = min(1.0, (_idx + float(ratio)) / total_jobs)
+                try:
+                    self.signals.peaks_progress.emit(self.gen, _path, partial_arr, overall)
+                except RuntimeError:
+                    pass
+
+            arr = media_io.extract_waveform_peaks_progressive(
+                p,
+                num_peaks=n,
+                on_progress=_on_prog,
+                is_cancelled=self._stale,
+            )
+            if arr is None or self._stale():
+                return
+            peaks_map[p] = arr
         if self._stale():
             return
         try:
@@ -157,8 +177,11 @@ class AudioStationBar(QFrame):
         self._bg_pool = QThreadPool(self)
         self._bg_pool.setMaxThreadCount(2)
         self._bg_signals = _PlaybackWorkerSignals(self)
+        self._bg_signals.peaks_progress.connect(self._on_peaks_progress)
         self._bg_signals.peaks_ready.connect(self._on_peaks_ready)
         self._bg_signals.mixdown_ready.connect(self._on_mixdown_ready)
+        self._complete_peaks: set[str] = set()
+        self.audio_engine.set_peaks_callback(self._on_pcm_peaks_ready)
 
         self.setObjectName("audioStationFrame")
         self.setStyleSheet("""
@@ -280,6 +303,14 @@ class AudioStationBar(QFrame):
         ctrl_bar.addWidget(self.btn_zoom_out)
         ctrl_bar.addWidget(self.btn_zoom_in)
         ctrl_bar.addStretch(1)
+
+        self.lbl_wave_status = QLabel("", self.toolbox_card)
+        self.lbl_wave_status.setObjectName("waveformProgressLabel")
+        self.lbl_wave_status.setStyleSheet(
+            "QLabel#waveformProgressLabel { color: @{text_muted}; font-size: 11px; padding-right: 8px; }"
+        )
+        self.lbl_wave_status.hide()
+        ctrl_bar.addWidget(self.lbl_wave_status)
 
         root_layout.addWidget(self.toolbox_card)
         # Tốc độ clip (Ctrl+F) mở thành thẻ ngay trên timeline thay cho hộp nhập số
@@ -504,36 +535,87 @@ class AudioStationBar(QFrame):
             self._last_mixdown_wav = ""
         self.timeline_canvas.set_duration(60000)
         self.timeline_canvas.set_position(0)
+        self._complete_peaks.clear()
+        self._set_wave_status("")
         self.audio_loaded.emit("", 60000)
 
+    def _set_wave_status(self, text: str) -> None:
+        lbl = getattr(self, "lbl_wave_status", None)
+        if lbl is None:
+            return
+        if text:
+            lbl.setText(text)
+            if lbl.isHidden():
+                lbl.show()
+        else:
+            lbl.setText("")
+            if not lbl.isHidden():
+                lbl.hide()
+
     def _peak_jobs_for_clips(self, clips: list[dict]) -> list[tuple[str, int]]:
+        from src.core.sequence import media_key
         jobs: list[tuple[str, int]] = []
         seen: set[str] = set()
         for c in clips:
             p = c.get("path", "")
-            if not p or p in seen or self.timeline_canvas.has_clip_peaks(p):
+            mk = media_key(p)
+            if not p or p in seen or (self.timeline_canvas.has_clip_peaks(p) and mk in self._complete_peaks):
                 continue
             seen.add(p)
-            dur_ms = int(c.get("src_dur_ms") or (c["end_ms"] - c["start_ms"]) or 0)
+            # Dùng độ dài gốc của media (media_dur_ms) để trim clip không đổi num_peaks và trúng luôn cache đĩa .npy
+            dur_ms = int(c.get("media_dur_ms") or c.get("src_dur_ms") or (c["end_ms"] - c["start_ms"]) or 0)
             if dur_ms <= 0:
                 dur_ms = media_io.get_accurate_audio_duration_ms(p)
             n = max(400, min(24_000, dur_ms // 15))
+            # Trúng RAM/disk cache (.npy): nạp ngay trong <2ms không cần dựng worker nền
+            instant = media_io.get_cached_waveform_peaks(p, n)
+            if instant is not None and len(instant) > 0:
+                self._complete_peaks.add(mk)
+                self.timeline_canvas.set_clip_peaks(p, instant)
+                continue
             jobs.append((p, n))
         return jobs
 
+    def _on_pcm_peaks_ready(self, path: str, peaks):
+        from src.core.sequence import media_key
+        if peaks is not None and len(peaks) > 0:
+            self._complete_peaks.add(media_key(path))
+            self.timeline_canvas.set_clip_peaks(path, peaks)
+            self.timeline_canvas.refresh_layout()
+        self._set_wave_status("")
+
+    def _on_peaks_progress(self, gen: int, path: str, partial_peaks, overall_ratio: float):
+        from src.core.sequence import media_key
+        if gen != self._playback_gen:
+            return
+        if partial_peaks is not None and len(partial_peaks) > 0:
+            if overall_ratio >= 1.0:
+                self._complete_peaks.add(media_key(path))
+            self.timeline_canvas.set_clip_peaks(path, partial_peaks)
+            self.timeline_canvas.update()
+        if overall_ratio < 1.0:
+            pct = max(1, min(99, int(round(overall_ratio * 100))))
+            self._set_wave_status(f"Đang dựng sóng âm {pct}%...")
+        else:
+            self._set_wave_status("")
+
     def _on_peaks_ready(self, gen: int, peaks_map: dict):
+        from src.core.sequence import media_key
         if gen != self._playback_gen:
             return
         changed = False
         for p, peaks in peaks_map.items():
-            if peaks is not None and len(peaks) > 0 and not self.timeline_canvas.has_clip_peaks(p):
+            if peaks is not None and len(peaks) > 0:
+                self._complete_peaks.add(media_key(p))
                 self.timeline_canvas.set_clip_peaks(p, peaks)
                 changed = True
         if changed:
             self.timeline_canvas.refresh_layout()
+        self._set_wave_status("")
 
     def _on_mixdown_ready(self, gen: int, wav: str, peaks_map: dict, seek_pos: int, was_playing: bool):
         from src.core.event_bus import event_bus
+        from src.core.sequence import media_key
         if gen != self._playback_gen:
             media_io.safe_remove(wav)
             return
@@ -553,8 +635,10 @@ class AudioStationBar(QFrame):
         total = max(1000, seq.end_ms())
         for p, peaks in peaks_map.items():
             if peaks is not None and len(peaks) > 0:
+                self._complete_peaks.add(media_key(p))
                 self.timeline_canvas.set_clip_peaks(p, peaks)
         self.timeline_canvas.refresh_layout()
+        self._set_wave_status("")
         self.audio_loaded.emit(clips[0]["path"], total)
         user_moved = self._transport_epoch != self._rebuild_epoch
         if user_moved:
@@ -648,23 +732,42 @@ class AudioStationBar(QFrame):
         self.timeline_canvas.refresh_layout()
         peak_jobs = self._peak_jobs_for_clips(clips)
 
-        # Nhánh nhanh: 1 clip bắt đầu tại 0ms, chưa trim, tốc độ 1x, không bị tắt -> nạp thẳng file gốc
+        # Nhánh nhanh chuẩn NLE: 1 clip tốc độ 1x, không bị tắt/mute -> nạp thẳng file gốc (0ms chờ mixdown),
+        # hỗ trợ luôn cả trim in_ms/out lẫn đặt lệch start_ms > 0!
         c0 = clips[0]
         tr0 = seq.track_of(c0, "audio")
+        c0_start = int(c0.get("start_ms", 0) or 0)
         c0_in = int(c0.get("in_ms", 0) or 0)
         c0_src_dur = int(c0.get("src_dur_ms", c0["end_ms"] - c0["start_ms"]))
         c0_media_dur = int(c0.get("media_dur_ms", c0_src_dur))
         is_direct = (
             len(clips) == 1
-            and int(c0.get("start_ms", 0)) == 0
-            and c0_in == 0
-            and c0_src_dur >= max(0, c0_media_dur - 50)
             and abs(float(c0.get("speed", 1.0) or 1.0) - 1.0) < 1e-3
             and not c0.get("disabled", False)
             and (tr0 is None or not tr0.muted)
             and os.path.exists(c0.get("path", ""))
         )
-        if is_direct and self.audio_engine.load(c0["path"], source_clips=self._engine_segments(seq), keep_video=True):
+        # Chỉ gộp tính peak vào _PcmDecodeWorker cho clip ngắn chưa trim/offset (tránh đọc file 2 lần song song)
+        from src.audio.audio_engine import PCM_MAX_DURATION_MS, PCM_WAV_MAX_DURATION_MS
+        c0_trimmed_or_offset = (
+            c0_start > 0
+            or c0_in > 0
+            or (c0_media_dur > 0 and c0_src_dur < max(0, c0_media_dur - 50))
+        )
+        pcm_limit = PCM_WAV_MAX_DURATION_MS if c0.get("path", "").lower().endswith(".wav") else PCM_MAX_DURATION_MS
+        will_use_pcm_single_pass = (
+            is_direct
+            and not c0_trimmed_or_offset
+            and 0 < (c0_media_dur or c0_src_dur) <= pcm_limit
+            and len(peak_jobs) == 1
+        )
+        pcm_peak_target = peak_jobs[0] if will_use_pcm_single_pass else None
+        if is_direct and self.audio_engine.load(
+            c0["path"],
+            source_clips=self._engine_segments(seq),
+            keep_video=True,
+            peak_target=pcm_peak_target,
+        ):
             if self._last_mixdown_wav:
                 media_io.safe_remove(self._last_mixdown_wav)
                 self._last_mixdown_wav = ""
@@ -673,14 +776,16 @@ class AudioStationBar(QFrame):
             self.seek(min(pos, total))
             if was_playing:
                 self.toggle_play()
-            if peak_jobs:
+            if peak_jobs and not will_use_pcm_single_pass:
                 self._bg_pool.start(_PeaksWorker(gen, peak_jobs, self._bg_signals, is_stale=lambda g=gen: self._playback_gen != g))
+            elif not peak_jobs:
+                self._set_wave_status("")
             return
 
-        # Nhánh bất đồng bộ cho timeline đa clip / có offset / đã trim / tắt tiếng / hoặc đổi tốc độ
-        # Giữ trạng thái has_video dự kiến trước khi mixdown xong để Video Preview không chớp báo "chỉ có âm thanh"
+        # Nhánh bất đồng bộ chỉ chạy khi nhiều clip / đổi tốc độ / clip tắt tiếng
         self.audio_engine.has_video = any(bool(c.get("has_video")) for c in clips)
         self.audio_loaded.emit(c0["path"], total)
+        self._set_wave_status("Đang dựng âm thanh timeline...")
         meta = [{"mediaPath": c["path"], "startSec": c["start_ms"] / 1000.0,
                  "inSec": int(c.get("in_ms", 0) or 0) / 1000.0,
                  "durationSec": int(c.get("src_dur_ms", c["end_ms"] - c["start_ms"])) / 1000.0,
@@ -1261,6 +1366,8 @@ class AudioStationBar(QFrame):
         self.is_playing = False
         self._emit_playback_state(False)
         self._last_emitted_pos = -1
+        self._complete_peaks.clear()
+        self._set_wave_status("")
         self.btn_play.setIcon(get_icon("play", "#ffffff", 14))
         self.btn_play.setObjectName("primaryButton")
         self.hide()

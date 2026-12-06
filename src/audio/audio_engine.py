@@ -15,6 +15,10 @@ VIDEO_DRIFT_PAUSED_MS = 60
 VIDEO_DRIFT_RESYNC_INTERVAL_SEC = 1.5
 PCM_SAMPLE_RATE = 44100
 PCM_SINK_BUFFER_SEC = 0.25
+# Chỉ pre-decode PCM toàn file vào RAM cho clip ngắn/vừa (<=10 phút, ~52MB) để Play/Pause đạt ~20ms.
+# Video dài (>10 phút, VD 34 phút - 2 giờ) phát streaming trực tiếp qua QMediaPlayer: 0s chờ, 0MB RAM thừa!
+PCM_MAX_DURATION_MS = 600_000
+PCM_WAV_MAX_DURATION_MS = 1_800_000
 # Scrub preview: chỉ gửi lệnh seek kế tiếp khi frame của lệnh trước đã lên hình (latest-wins, không dồn hàng đợi
 # giải mã). Quá hạn này mà chưa có frame (GOP dài / HEVC) thì vẫn gửi để hình không đứng im.
 SCRUB_SEEK_TIMEOUT_SEC = 0.25
@@ -290,6 +294,7 @@ class _LowLatencyPcmPlayer:
 
 class _PcmSignals(QObject):
     pcm_ready = Signal(int, bytes, int, int)
+    peaks_ready = Signal(int, str, object)
 
 
 class _FrameRelay(QObject):
@@ -305,20 +310,45 @@ class _FrameRelay(QObject):
 
 
 class _PcmDecodeWorker(QRunnable):
-    """Giải mã nền audio sang PCM Int16 mono (nhánh siêu tốc <2ms cho WAV mixdown) để Play/Pause phản hồi tức thì."""
+    """Giải mã nền audio sang PCM Int16 mono (nhánh siêu tốc <2ms cho WAV mixdown) và tính luôn peak sóng âm trong 1 lượt đọc."""
 
-    def __init__(self, gen: int, file_path: str, signals: _PcmSignals, is_stale=None):
+    def __init__(
+        self,
+        gen: int,
+        file_path: str,
+        signals: _PcmSignals,
+        is_stale=None,
+        peak_target: tuple[str, int] | None = None,
+    ):
         super().__init__()
         self.gen = gen
         self.file_path = file_path
         self.signals = signals
         self._is_stale = is_stale
+        self._peak_target = peak_target
 
     def _stale(self) -> bool:
         try:
             return bool(self._is_stale and self._is_stale())
         except Exception:
             return False
+
+    def _emit_peaks_from_pcm(self, pcm_bytes: bytes) -> None:
+        if not self._peak_target or not pcm_bytes or self._stale():
+            return
+        try:
+            import numpy as np
+            from src.audio import media_io
+            target_path, num_peaks = self._peak_target
+            arr = media_io.cache_waveform_peaks_from_pcm(
+                target_path,
+                np.frombuffer(pcm_bytes, dtype=np.int16),
+                num_peaks,
+            )
+            if len(arr) > 0 and not self._stale():
+                self.signals.peaks_ready.emit(self.gen, target_path, arr)
+        except Exception:
+            pass
 
     def run(self):
         emitted = False
@@ -344,6 +374,7 @@ class _PcmDecodeWorker(QRunnable):
                             if raw:
                                 dur_ms = int(len(raw) / (2.0 * rate) * 1000.0)
                                 emitted = True
+                                self._emit_peaks_from_pcm(raw)
                                 self.signals.pcm_ready.emit(self.gen, raw, dur_ms, rate)
                                 return
                 except Exception:
@@ -372,6 +403,7 @@ class _PcmDecodeWorker(QRunnable):
                 pcm_bytes = bytes(buf)
                 dur_ms = int(len(pcm_bytes) / (2.0 * PCM_SAMPLE_RATE) * 1000.0)
                 emitted = True
+                self._emit_peaks_from_pcm(pcm_bytes)
                 self.signals.pcm_ready.emit(self.gen, pcm_bytes, dur_ms, PCM_SAMPLE_RATE)
         except RuntimeError:
             pass
@@ -436,6 +468,13 @@ class AudioEngine:
         self._pcm_player = _LowLatencyPcmPlayer()
         self._pcm_signals = _PcmSignals()
         self._pcm_signals.pcm_ready.connect(self._on_pcm_ready)
+        self._pcm_signals.peaks_ready.connect(self._on_pcm_peaks_ready)
+        self._peaks_cb = None
+        self._direct_start_ms: int = 0
+        self._direct_in_ms: int = 0
+        self._gap_playing: bool = False
+        self._gap_anchor_ms: float = 0.0
+        self._gap_anchor_perf: float = 0.0
         self._scrub_target_ms: int | None = None
         self._scrub_issued_ms: int | None = None
         self._scrub_shown_ms: int | None = None
@@ -445,6 +484,26 @@ class AudioEngine:
     @property
     def using_pcm(self) -> bool:
         return self._use_pcm
+
+    def set_peaks_callback(self, cb):
+        """Callback(path: str, peaks: np.ndarray) nhận peak sóng âm tính gộp trong _PcmDecodeWorker (1 lượt đọc)."""
+        self._peaks_cb = cb
+
+    def _on_pcm_peaks_ready(self, gen: int, path: str, peaks) -> None:
+        if gen != self._load_gen or not self.is_loaded or self._peaks_cb is None:
+            return
+        try:
+            self._peaks_cb(path, peaks)
+        except Exception:
+            pass
+
+    def _tl_to_media_ms(self, tl_ms: int) -> int:
+        return max(0, self._direct_in_ms + max(0, int(tl_ms) - self._direct_start_ms))
+
+    def _media_to_tl_ms(self, media_ms: int) -> int:
+        if self._direct_start_ms == 0 and self._direct_in_ms == 0:
+            return max(0, int(media_ms))
+        return max(0, min(self.real_duration_ms, self._direct_start_ms + (int(media_ms) - self._direct_in_ms)))
 
     def _on_pcm_ready(self, gen: int, pcm_bytes: bytes, dur_ms: int, sample_rate: int = PCM_SAMPLE_RATE):
         if gen != self._load_gen or not self.is_loaded:
@@ -564,9 +623,14 @@ class AudioEngine:
         self._scrub_issued_at = time.perf_counter()
         if self.video_segments:
             self.sync_video_frame(target, False)
+        elif self._direct_start_ms > 0 and target < self._direct_start_ms:
+            self._set_video_blank(True)
+            self._scrub_shown_ms = target
+            self._scrub_issued_ms = None
         else:
+            self._set_video_blank(False)
             # 1 clip chạy thẳng: self.player giữ cả hình lẫn tiếng, seek khi đang dừng sẽ vẽ frame tại đó
-            self.player.setPosition(target)
+            self.player.setPosition(self._tl_to_media_ms(target))
 
     def _on_video_frame_shown(self) -> None:
         if self._scrub_issued_ms is None:
@@ -621,7 +685,14 @@ class AudioEngine:
         return self.real_duration_ms
 
     # --- Nạp media ---
-    def load(self, file_path: str, source_clips: list | None = None, keep_video: bool = False) -> bool:
+    def load(
+        self,
+        file_path: str,
+        source_clips: list | None = None,
+        keep_video: bool = False,
+        *,
+        peak_target: tuple[str, int] | None = None,
+    ) -> bool:
         """
         keep_video: dựng lại timeline (kéo/thả/đổi tốc độ clip) chỉ thay tiếng + bảng segment, giữ nguồn video
         đang hiện. close() xoá nguồn video làm khung hình chớp đen rồi nạp lại mỗi lần nhả chuột.
@@ -643,18 +714,34 @@ class AudioEngine:
             (int(c.get("end_ms", 0)) for c in (source_clips or []) if isinstance(c, dict)),
             default=0,
         )
-        self.real_duration_ms = clip_end_ms if clip_end_ms > 0 else get_accurate_audio_duration_ms(file_path)
-        # Nếu chỉ có 1 clip bắt đầu tại 0ms, tốc độ 1x và nạp thẳng chính file đó: dùng duy nhất self.player cho cả
-        # hình + tiếng (đồng bộ A/V phần cứng tự nhiên của Qt, không mở 2 bộ giải mã HEVC/H.264 song song gây khựng).
+        media_dur_ms = get_accurate_audio_duration_ms(file_path)
+        self.real_duration_ms = clip_end_ms if clip_end_ms > 0 else media_dur_ms
+        # 1 clip ở tốc độ 1x nạp thẳng file gốc (kể cả đã trim in_ms/out hay đặt lệch start_ms > 0):
+        # KHÔNG cần mixdown WAV 30-60 phút; self.player giữ đồng bộ A/V phần cứng tự nhiên của Qt.
         is_single_direct = (
             source_clips
             and len(source_clips) == 1
             and isinstance(source_clips[0], dict)
-            and int(source_clips[0].get("start_ms", 0)) == 0
             and abs(float(source_clips[0].get("speed", 1.0) or 1.0) - 1.0) < 1e-3
             and os.path.normcase(os.path.abspath(file_path))
             == os.path.normcase(os.path.abspath(source_clips[0].get("path", "")))
         )
+        if is_single_direct:
+            c0 = source_clips[0]
+            self._direct_start_ms = max(0, int(c0.get("start_ms", 0) or 0))
+            self._direct_in_ms = max(0, int(c0.get("in_ms", 0) or 0))
+            c0_src_dur = int(c0.get("src_dur_ms", c0["end_ms"] - c0["start_ms"]))
+            c0_media_dur = int(c0.get("media_dur_ms", media_dur_ms or c0_src_dur))
+            direct_trimmed_or_offset = (
+                self._direct_start_ms > 0
+                or self._direct_in_ms > 0
+                or (c0_media_dur > 0 and c0_src_dur < max(0, c0_media_dur - 50))
+            )
+        else:
+            self._direct_start_ms = 0
+            self._direct_in_ms = 0
+            direct_trimmed_or_offset = False
+
         if source_clips and not is_single_direct and (len(source_clips) > 1 or isinstance(source_clips[0], dict)):
             self._load_multi_clip_video(source_clips, keep_path)
         else:
@@ -676,27 +763,47 @@ class AudioEngine:
         self._playback_rate = 1.0
         self._want_playing = False
         self._reached_end = False
+        self._gap_playing = False
         self._pcm_player.close()
         self.player.setPlaybackRate(1.0)
-        # Bắt đầu với audio output đã tháo sẵn khi tốc độ 1x để _on_pcm_ready không phải gọi setAudioOutput(None)
-        # ngay giữa lúc Qt 6.11 FFmpeg đang khởi tạo/giải mã phần cứng (nguyên nhân gây deadlock luồng UI).
-        self._attach_player_audio(False)
+
+        # Quyết định chiến lược âm thanh:
+        # - Clip ngắn/vừa chưa trim/offset (<=10 phút; WAV <=30 phút): pre-decode PCM RAM (~20ms Play/Pause) + tính gộp peak.
+        # - Clip dài (>10 phút) hoặc clip đơn đã trim/offset: streaming trực tiếp qua QMediaPlayer (0s chờ, 0MB RAM thừa!).
+        is_wav = file_path.lower().endswith(".wav")
+        pcm_limit = PCM_WAV_MAX_DURATION_MS if is_wav else PCM_MAX_DURATION_MS
+        dur_check_ms = media_dur_ms or self.real_duration_ms
+        use_pcm_predecode = (not direct_trimmed_or_offset) and (0 < dur_check_ms <= pcm_limit)
+
+        if use_pcm_predecode:
+            # Bắt đầu với audio output đã tháo sẵn khi tốc độ 1x để _on_pcm_ready không phải gọi setAudioOutput(None)
+            # ngay giữa lúc Qt 6.11 FFmpeg đang khởi tạo/giải mã phần cứng (nguyên nhân gây deadlock luồng UI).
+            self._attach_player_audio(False)
+        else:
+            # Streaming trực tiếp: gắn QAudioOutput ngay từ đầu để phát tiếng tức thì không tốn bước stop/reattach
+            self._attach_player_audio(True)
         self.audio_output.setMuted(self._user_muted)
         self.audio_output.setVolume(self._user_volume)
 
         self.player.setSource(QUrl.fromLocalFile(file_path))
+        if self._direct_in_ms > 0:
+            self._pending_audio_seek_ms = self._direct_in_ms
         self.player.pause()  # Pre-roll demuxer & decoder ngay khi nạp để bấm Play không bị trễ
         if self.real_duration_ms <= 0:
             self.real_duration_ms = max(1000, self.player.duration())
         self.is_loaded = True
-        self._set_video_blank(False)
-        # Tiếng luôn giải mã nền sang PCM (kể cả 1 clip video): xong thì PCM làm đồng hồ, self.player chỉ phát hình.
-        # Trước đây 1 clip video giữ A/V của QMediaPlayer, nhưng audio output của Qt khởi động chậm ~450ms sau mỗi lần
-        # tua và kéo hình chạy ~0.88x nhiều giây (xem _attach_player_audio).
-        gen = self._load_gen
-        QThreadPool.globalInstance().start(
-            _PcmDecodeWorker(gen, file_path, self._pcm_signals, is_stale=lambda g=gen: self._load_gen != g)
-        )
+        self._set_video_blank(self._direct_start_ms > 0)
+        if use_pcm_predecode:
+            gen = self._load_gen
+            QThreadPool.globalInstance().start(
+                _PcmDecodeWorker(
+                    gen,
+                    file_path,
+                    self._pcm_signals,
+                    is_stale=lambda g=gen: self._load_gen != g,
+                    peak_target=peak_target,
+                )
+            )
         return True
 
     def _reset_audio_only(self):
@@ -706,6 +813,9 @@ class AudioEngine:
         self._playback_rate = 1.0
         self._want_playing = False
         self._reached_end = False
+        self._gap_playing = False
+        self._direct_start_ms = 0
+        self._direct_in_ms = 0
         self._pcm_player.close()
         self.player.stop()
         self.player.setPlaybackRate(1.0)
@@ -941,19 +1051,40 @@ class AudioEngine:
             reattached_audio = True
         if abs(self.player.playbackRate() - self._playback_rate) > 1e-3:
             self.player.setPlaybackRate(self._playback_rate)
-        if start_real_ms is not None or at_end or reattached_audio:
-            target = max(0, min(int(start_real_ms if start_real_ms is not None else self._last_seek_ms), self.real_duration_ms))
-            self._seek_guard_target_ms = target
+
+        target_tl = max(
+            0,
+            min(
+                int(start_real_ms if start_real_ms is not None else self._last_seek_ms),
+                self.real_duration_ms,
+            ),
+        )
+        # Clip đơn đặt lệch khỏi 00:00 (start_ms > 0): khoảng trống đầu chạy đồng hồ im lặng, tới start_ms tự bật phát
+        if not self.video_segments and self._direct_start_ms > 0 and target_tl < self._direct_start_ms:
+            self._gap_playing = True
+            self._gap_anchor_ms = float(target_tl)
+            self._gap_anchor_perf = time.perf_counter()
+            self.player.pause()
+            self.player.setPosition(self._direct_in_ms)
+            self._set_video_blank(True)
+            return
+
+        self._gap_playing = False
+        if not self.video_segments:
+            self._set_video_blank(False)
+        target_media = self._tl_to_media_ms(target_tl)
+        if start_real_ms is not None or at_end or reattached_audio or self._direct_in_ms > 0 or self._direct_start_ms > 0:
+            self._seek_guard_target_ms = target_tl
             self._seek_guard_until = time.perf_counter() + 1.2
             if at_end and not reattached_audio and self._is_windows_media_backend():
                 # Windows Media Foundation plugin hay treo ở EndOfMedia: stop() trước để reset topology
                 self.player.stop()
-            if reattached_audio and target > 0:
+            if (reattached_audio or self._direct_in_ms > 0) and target_media > 0:
                 status = self.player.mediaStatus()
                 if status not in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
-                    self._pending_audio_seek_ms = target
-            if at_end or reattached_audio or abs(self.player.position() - target) > 20:
-                self.player.setPosition(target)
+                    self._pending_audio_seek_ms = target_media
+            if at_end or reattached_audio or abs(self.player.position() - target_media) > 20:
+                self.player.setPosition(target_media)
         self.player.play()
         if self._multi_clip_video:
             self.sync_video_frame(self.player.position(), True)
@@ -963,6 +1094,7 @@ class AudioEngine:
             return
         cur_pos = self.get_position_ms()
         self._want_playing = False
+        self._gap_playing = False
         self._pcm_player.pause()
         self.player.pause()
         self.video_player.pause()
@@ -973,11 +1105,12 @@ class AudioEngine:
         if not self.is_loaded:
             return
         self._want_playing = False
+        self._gap_playing = False
         if self._use_pcm:
             self._pcm_player.pause()
             self._pcm_player.seek(0)
         self.player.stop()
-        self.player.setPosition(0)
+        self.player.setPosition(self._direct_in_ms)
         self.video_player.stop()
         self.video_player.setPosition(0)
 
@@ -994,23 +1127,64 @@ class AudioEngine:
             if sync_video and self.has_video:
                 self.sync_video_frame(safe_pos, self._pcm_player._is_playing)
             return
+        # Clip đơn đặt lệch khỏi 00:00: nếu tua vào khoảng trống trước clip thì ẩn hình và chờ tới start_ms
+        if not self.video_segments and self._direct_start_ms > 0 and safe_pos < self._direct_start_ms:
+            self._set_video_blank(True)
+            self._seek_guard_target_ms = None
+            self.player.pause()
+            self.player.setPosition(self._direct_in_ms)
+            if self._want_playing:
+                self._gap_playing = True
+                self._gap_anchor_ms = float(safe_pos)
+                self._gap_anchor_perf = time.perf_counter()
+            else:
+                self._gap_playing = False
+            return
+
+        was_in_gap = self._gap_playing
+        self._gap_playing = False
+        if not self.video_segments:
+            self._set_video_blank(False)
+        media_pos = self._tl_to_media_ms(safe_pos)
         self._seek_guard_target_ms = safe_pos
         self._seek_guard_until = time.perf_counter() + 1.2
         status = self.player.mediaStatus()
         if status not in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia):
-            self._pending_audio_seek_ms = safe_pos
+            self._pending_audio_seek_ms = media_pos
         else:
             self._pending_audio_seek_ms = None
         if sync_video or not self.has_video:
-            self.player.setPosition(safe_pos)
+            self.player.setPosition(media_pos)
+        if self._want_playing and was_in_gap:
+            self.player.play()
         if sync_video and self.has_video:
             self.sync_video_frame(safe_pos, self.player.playbackState() == _PLAYING)
+
+    def _advance_gap_clock(self) -> float | None:
+        if not self._gap_playing:
+            return None
+        elapsed = max(0.0, (time.perf_counter() - self._gap_anchor_perf) * 1000.0 * self._playback_rate)
+        pos_f = self._gap_anchor_ms + elapsed
+        if pos_f >= float(self._direct_start_ms):
+            self._gap_playing = False
+            self._set_video_blank(False)
+            self._last_seek_ms = self._direct_start_ms
+            self._seek_guard_target_ms = self._direct_start_ms
+            self._seek_guard_until = time.perf_counter() + 1.2
+            self.player.setPosition(self._direct_in_ms)
+            if self._want_playing:
+                self.player.play()
+            return float(self._direct_start_ms)
+        return pos_f
 
     def get_position_ms_f(self) -> float:
         if not self.is_loaded:
             return 0.0
         if self._use_pcm:
             return self._pcm_player.position_ms_f()
+        gap_pos = self._advance_gap_clock()
+        if gap_pos is not None:
+            return gap_pos
         return float(self.get_position_ms())
 
     def get_position_ms(self) -> int:
@@ -1018,9 +1192,14 @@ class AudioEngine:
             return 0
         if self._use_pcm:
             return self._pcm_player.position_ms()
+        gap_pos = self._advance_gap_clock()
+        if gap_pos is not None:
+            return int(round(gap_pos))
+        if not self.video_segments and self._direct_start_ms > 0 and self._last_seek_ms < self._direct_start_ms and not self._want_playing:
+            return self._last_seek_ms
         if self._pending_audio_seek_ms is not None and self.player.playbackState() != _PLAYING:
-            return self._pending_audio_seek_ms
-        raw = self.player.position()
+            return self._media_to_tl_ms(self._pending_audio_seek_ms)
+        raw = self._media_to_tl_ms(self.player.position())
         if (
             self._seek_guard_target_ms is not None
             and time.perf_counter() < self._seek_guard_until
@@ -1037,6 +1216,9 @@ class AudioEngine:
         self._playback_rate = 1.0
         self._want_playing = False
         self._reached_end = False
+        self._gap_playing = False
+        self._direct_start_ms = 0
+        self._direct_in_ms = 0
         self._last_seek_ms = 0
         self._seek_guard_target_ms = None
         self._seek_guard_until = 0.0

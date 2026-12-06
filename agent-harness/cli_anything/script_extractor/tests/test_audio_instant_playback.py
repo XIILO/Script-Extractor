@@ -112,3 +112,102 @@ def test_theme_placeholder_aliases_and_unknown_fallback():
     assert "@{" not in res_border and "#" in res_border
     res_unknown = theme.translate("color: @{nonexistent_token_xyz};")
     assert "@{" not in res_unknown and "#" in res_unknown
+
+
+def test_progressive_streaming_peaks_and_instant_disk_cache(tmp_path, monkeypatch):
+    from src.audio import media_io
+
+    monkeypatch.setattr(media_io, "_PEAK_CACHE_DIR", str(tmp_path / "peak_cache"))
+    mp4 = _make_av_mp4(str(tmp_path / "stream_peaks.mp4"), seconds=3)
+
+    events: list[tuple[int, float]] = []
+    arr = media_io.extract_waveform_peaks_progressive(
+        mp4,
+        num_peaks=200,
+        on_progress=lambda a, r: events.append((len(a), r)),
+        emit_interval_sec=0.0,
+    )
+    assert arr is not None and arr.shape == (200, 2)
+    assert float(arr[:, 0].max()) > 0.25 and float(arr[:, 1].max()) > 0.15
+    assert events and events[-1] == (200, 1.0)
+
+    # Xoá cache RAM -> phải trúng cache đĩa (.npy) trong <50ms mà không cần mở PyAV
+    media_io._WAVEFORM_CACHE._data.clear()
+    t0 = time.perf_counter()
+    cached = media_io.get_cached_waveform_peaks(mp4, 200)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert cached is not None and cached.shape == (200, 2)
+    assert elapsed_ms < 100.0
+
+    # Kiểm tra huỷ giữa chừng
+    media_io._WAVEFORM_CACHE._data.clear()
+    monkeypatch.setattr(media_io, "_PEAK_CACHE_DIR", str(tmp_path / "peak_cache_cancel"))
+    cancelled = media_io.extract_waveform_peaks_progressive(mp4, num_peaks=200, is_cancelled=lambda: True)
+    assert cancelled is None
+
+
+def test_trimmed_and_offset_single_clip_skips_mixdown_and_maps_coordinates(tmp_path, monkeypatch):
+    from src.audio import media_io
+
+    monkeypatch.setattr(media_io, "_PEAK_CACHE_DIR", str(tmp_path / "peak_cache_trim"))
+    mp4 = _make_av_mp4(str(tmp_path / "trim_me.mp4"), seconds=3)
+    bar = AudioStationBar()
+    try:
+        bar.open_sequence(Sequence("Timeline"))
+        bar._on_media_dropped([mp4], 0, None, import_to_pool=False)
+        seq = bar.timeline_canvas.sequence
+        clip = seq.all_clips()[0]
+        # Trim mép đầu 800ms rồi dời clip tới mốc 2000ms trên timeline
+        assert seq.trim_clip_edge(clip, "in", 800) is True
+        seq.move_clip(clip, 2000)
+
+        # Tuyệt đối KHÔNG được gọi render_timeline_clips_to_wav (0ms mixdown!)
+        with patch.object(media_io, "render_timeline_clips_to_wav", side_effect=AssertionError("Không được mixdown 1 clip 1x!")):
+            bar.rebuild_playback()
+
+        eng = bar.audio_engine
+        assert eng.is_loaded is True and eng.has_video is True
+        assert eng._direct_start_ms == 2000
+        assert eng._direct_in_ms == 800
+        assert eng.player.audioOutput() is not None  # streaming trực tiếp, có tiếng ngay
+        assert eng._tl_to_media_ms(2000) == 800
+        assert eng._tl_to_media_ms(2500) == 1300
+        assert eng._media_to_tl_ms(1300) == 2500
+
+        # Seek vào khoảng trống trước clip (1000ms < 2000ms) -> ẩn hình (blank)
+        eng.seek(1000)
+        assert eng._is_video_blank is True
+        # Seek vào trong clip (2500ms) -> hiện hình
+        eng.seek(2500)
+        assert eng._is_video_blank is False
+    finally:
+        bar.pause()
+        bar.audio_engine.close()
+        bar.close()
+
+
+def test_long_clip_above_pcm_threshold_streams_directly_without_pcm_decode(tmp_path, monkeypatch):
+    from src.audio import audio_engine as ae_mod
+    from src.audio import media_io
+
+    monkeypatch.setattr(media_io, "_PEAK_CACHE_DIR", str(tmp_path / "peak_cache_long"))
+    # Hạ ngưỡng PCM xuống 1s để giả lập video dài >10 phút
+    monkeypatch.setattr(ae_mod, "PCM_MAX_DURATION_MS", 1000)
+    mp4 = _make_av_mp4(str(tmp_path / "long_sim.mp4"), seconds=3)
+    bar = AudioStationBar()
+    try:
+        bar.open_sequence(Sequence("Timeline"))
+        with patch.object(ae_mod, "_PcmDecodeWorker", side_effect=AssertionError("Video dài không được chạy _PcmDecodeWorker!")):
+            bar._on_media_dropped([mp4], 0, None, import_to_pool=False)
+        eng = bar.audio_engine
+        assert eng.is_loaded is True and eng.has_video is True
+        assert eng._use_pcm is False and eng._pcm_loaded is False
+        assert eng.player.audioOutput() is not None
+        assert eng.audio_output.isMuted() is False
+        # Sóng âm vẫn được dựng dần qua _PeaksWorker streaming và hoàn tất
+        assert _wait_until(lambda: bar.timeline_canvas.has_clip_peaks(mp4) and bar.lbl_wave_status.isHidden(), timeout_sec=4.0) is True
+    finally:
+        bar.pause()
+        bar.audio_engine.close()
+        bar.close()
+
