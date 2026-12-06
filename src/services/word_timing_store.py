@@ -115,13 +115,14 @@ def update_range(
         return False
     sp = max(0.25, float(speed or 1.0))
     new_words: List[List] = []
-    span_min: Optional[float] = None
-    span_max: Optional[float] = None
+    block_spans: List[List[float]] = []
     for b in blocks:
         if getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False):
             continue
         if not b.words:
             continue
+        b_min: Optional[float] = None
+        b_max: Optional[float] = None
         for w in b.words:
             tok = (w.word or "").strip()
             if not tok:
@@ -129,26 +130,35 @@ def update_range(
             ws = max(0.0, (float(w.start) - offset_sec) * sp)
             we = max(ws, (float(w.end) - offset_sec) * sp)
             new_words.append([round(ws, 3), round(we, 3), tok])
-            span_min = ws if span_min is None else min(span_min, ws)
-            span_max = we if span_max is None else max(span_max, we)
-    if not new_words or span_min is None or span_max is None:
+            b_min = ws if b_min is None else min(b_min, ws)
+            b_max = we if b_max is None else max(b_max, we)
+        if b_min is not None and b_max is not None:
+            block_spans.append([round(b_min, 3), round(b_max, 3)])
+    if not new_words or not block_spans:
         return False
 
+    merged_new_spans = _merge_ranges(block_spans)
     existing = _load_payload(audio_path)
     old_words = list(existing.get("words", [])) if existing else []
     old_source = str(existing.get("aligned_source", "whisper")) if existing else "whisper"
     old_ranges = list(existing.get("mms_ranges", [])) if existing else []
 
-    # Thay thế đúng vùng [span_min, span_max] trong pool hiện có, giữ nguyên các từ ngoài vùng
+    # Chỉ thay thế đúng các khoảng từng khối vừa cập nhật, KHÔNG xoá nhầm các từ nằm giữa hai khối cách xa nhau
+    def _overlaps_any_span(row_s: float, row_e: float) -> bool:
+        for s_lo, s_hi in merged_new_spans:
+            if row_e > s_lo + 0.01 and row_s < s_hi - 0.01:
+                return True
+        return False
+
     kept = [
         row for row in old_words
-        if float(row[1]) <= span_min + 0.01 or float(row[0]) >= span_max - 0.01
+        if not _overlaps_any_span(float(row[0]), float(row[1]))
     ]
     merged_words = kept + new_words
     merged_words.sort(key=lambda r: (float(r[0]), float(r[1])))
 
     src = "mms" if source == "mms" else old_source
-    mms_ranges = _merge_ranges(old_ranges + ([[round(span_min, 3), round(span_max, 3)]] if source == "mms" else []))
+    mms_ranges = _merge_ranges(old_ranges + (merged_new_spans if source == "mms" else []))
     full_mms = (
         src == "mms"
         and (not kept or old_source == "mms" or (len(mms_ranges) == 1 and mms_ranges[0][0] <= merged_words[0][0] + 0.2 and mms_ranges[0][1] >= merged_words[-1][1] - 0.2))
@@ -166,6 +176,18 @@ def update_range(
         logger.warning(f"[WordTimings] Không cập nhật được mốc từng từ cho '{audio_path}': {err}")
         return False
     return True
+
+
+def remove(audio_path: str) -> None:
+    """Xoá tệp cache mốc từ của một tệp tạm (vd WAV cắt vùng In/Out sau khi đã gom về clip gốc)."""
+    if not audio_path:
+        return
+    path = _store_path(audio_path)
+    try:
+        if os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
 
 
 def load_with_meta(audio_path: str) -> tuple[List[Word], str, List[List[float]]]:

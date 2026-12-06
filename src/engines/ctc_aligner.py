@@ -451,10 +451,12 @@ class CTCForcedAligner:
         for i, b in enumerate(blocks):
             words = word_map.get(i)
             if words:
+                # Bảo toàn nguyên định dạng xuống dòng (\n) của khối 2 dòng nếu người dùng đã format sẵn
+                orig_text = b.text.strip()
                 nb = SubtitleBlock.from_seconds(
                     words[0].start,
                     words[-1].end,
-                    clean_texts[i],
+                    orig_text or clean_texts[i],
                     words=words,
                     source=b.source,
                     words_source="mms",

@@ -147,12 +147,16 @@ class ScriptEditorViewModel(QObject):
                 self._last_ui_edit_ts = now
                 text_only_edit = (blk.start == start and blk.end == end and blk.text != text)
                 timing_auto_adjusted = False
-                if text_only_edit:
+                if text_only_edit and not getattr(blk, "locked", False) and not getattr(blk, "disabled", False):
                     if not blk.words:
                         self._ensure_block_words([index])
                         blk = self._blocks[index]
                     _w_upd, timing_auto_adjusted = SubtitleDocumentService.reconcile_block_text_edit(blk, text)
-                    if not timing_auto_adjusted:
+                    if timing_auto_adjusted:
+                        safe_s, safe_e = self.resolve_timing_collision(index, blk.start_ms, blk.end_ms)
+                        blk.start = SubtitleBlock.ms_to_srt_time(safe_s)
+                        blk.end = SubtitleBlock.ms_to_srt_time(safe_e)
+                    else:
                         blk.start = start
                         blk.end = end
                 else:
@@ -330,8 +334,12 @@ class ScriptEditorViewModel(QObject):
         self.save_snapshot()
         for k, (s_ms, e_ms) in enumerate(new_timings):
             real_idx = clean_indices[k]
-            self._blocks[real_idx].start = SubtitleBlock.ms_to_srt_time(s_ms)
-            self._blocks[real_idx].end = SubtitleBlock.ms_to_srt_time(e_ms)
+            blk = self._blocks[real_idx]
+            old_s, old_e = blk.start_ms, blk.end_ms
+            if blk.words and (s_ms - old_s) == (e_ms - old_e) and (s_ms != old_s):
+                blk.words = shift_words(blk.words, (s_ms - old_s) / 1000.0)
+            blk.start = SubtitleBlock.ms_to_srt_time(s_ms)
+            blk.end = SubtitleBlock.ms_to_srt_time(e_ms)
 
         self._blocks_version += 1
         self._rebuild_markers_cache()
@@ -342,8 +350,13 @@ class ScriptEditorViewModel(QObject):
         return True
 
     def _apply_block_timing_internal(self, index: int, start_ms: int, end_ms: int):
-        self._blocks[index].start = SubtitleBlock.ms_to_srt_time(start_ms)
-        self._blocks[index].end = SubtitleBlock.ms_to_srt_time(end_ms)
+        blk = self._blocks[index]
+        old_s, old_e = blk.start_ms, blk.end_ms
+        # Tịnh tiến nguyên khối trên Timeline -> dời luôn mốc từng từ đi cùng để tách/sửa chữ về sau không bị lệch
+        if blk.words and (start_ms - old_s) == (end_ms - old_e) and (start_ms != old_s):
+            blk.words = shift_words(blk.words, (start_ms - old_s) / 1000.0)
+        blk.start = SubtitleBlock.ms_to_srt_time(start_ms)
+        blk.end = SubtitleBlock.ms_to_srt_time(end_ms)
         self._blocks_version += 1
 
         self._rebuild_markers_cache()
@@ -387,6 +400,13 @@ class ScriptEditorViewModel(QObject):
         """
         if not self._blocks:
             return -1
+        hit = [
+            i for i, b in enumerate(self._blocks)
+            if not b.is_metadata and not getattr(b, "is_header_metadata", False)
+            and b.start_ms <= cut_time_ms <= b.end_ms
+        ]
+        if hit:
+            self._ensure_block_words(hit)
         new_blocks, new_idx = SubtitleDocumentService.split_block_at_time(self._blocks, cut_time_ms)
         if new_idx != -1:
             self.save_snapshot()
@@ -912,6 +932,7 @@ class ScriptEditorViewModel(QObject):
             self.save_snapshot()
             for idx, new_txt in changes.items():
                 self._blocks[idx].text = new_txt
+                SubtitleDocumentService.sync_words_to_text(self._blocks[idx])
             self._apply_blocks(self._blocks)
         return len(changes)
 
@@ -1018,7 +1039,9 @@ class ScriptEditorViewModel(QObject):
                 end=SubtitleBlock.ms_to_srt_time(shifted_e),
                 text=nb.text,
                 is_metadata=nb.is_metadata,
-                words=shifted_words
+                words=shifted_words,
+                words_source=getattr(nb, "words_source", "") if shifted_words else "",
+                source=getattr(nb, "source", ""),
             ))
         return self.replace_blocks_in_range(start_ms, end_ms, shifted_new)
 
@@ -1198,6 +1221,7 @@ class ScriptEditorViewModel(QObject):
                     text=b.text,
                     is_metadata=b.is_metadata,
                     words=shift_words(b.words, offset_ms / 1000.0, 1.0 / factor),
+                    words_source=getattr(b, "words_source", "") if b.words else "",
                     source=b.source,
                     locked=b.locked,
                     disabled=b.disabled,

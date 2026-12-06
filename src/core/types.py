@@ -142,7 +142,7 @@ class ProcessingOptions:
     vad_model: str = "firered"
     add_metadata: bool = False
     audio_normalization: bool = False
-    forced_alignment: bool = False
+    forced_alignment: bool = True
     
     @classmethod
     def from_dict(cls, data: dict) -> "ProcessingOptions":

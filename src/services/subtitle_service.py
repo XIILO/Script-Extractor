@@ -246,6 +246,10 @@ class SubtitleService:
             ps, pe = max(0, s_ms - REGION_EDGE_PAD_MS), min(total_ms, e_ms + REGION_EDGE_PAD_MS)
             piece = asr_samples[int(ps * sr / 1000): int(pe * sr / 1000)]
             span_options = self.options_for_language(base_options, lang)
+            eff_lang = (span_options.language_code or lang or "").lower()
+            # Vùng phi-Latin (CJK/Thái/Nga/...) hoặc chưa xác định ngôn ngữ -> luôn giữ Whisper DTW làm nguồn mốc từ
+            if not eff_lang or eff_lang in _NON_LATIN_LANGS:
+                span_options = dataclasses.replace(span_options, word_timestamps=True)
             segs, info = self._engine.transcribe(piece, span_options, on_progress=on_progress, cancel_event=cancel_event)
             off = ps / 1000.0
             shifted = [TranscriptionSegment(start=sg.start + off, end=sg.end + off, text=sg.text,
@@ -279,12 +283,17 @@ class SubtitleService:
         if single:
             why = "chỉ phát hiện 1 ngôn ngữ" if len(unique_langs) == 1 else f"phát hiện {unique_langs} (gộp về '{single}')"
             logger.info(f"  [AutoVAD-Lang] '{name}': {why}, chạy thẳng toàn file bằng '{single}'.")
-            return self._transcribe_whole(asr_samples, options, single, on_progress, cancel_event)
+            whole_opts = (
+                dataclasses.replace(options, word_timestamps=True)
+                if single.lower() in _NON_LATIN_LANGS
+                else options
+            )
+            return self._transcribe_whole(asr_samples, whole_opts, single, on_progress, cancel_event)
         if len(unique_langs) >= 2:
             logger.info(f"  [AutoVAD-Lang] '{name}': phát hiện {len(unique_langs)} ngôn ngữ {unique_langs} trong {len(auto_regions)} vùng.")
             groups = self._transcribe_regions(asr_samples, auto_regions, options, on_progress, cancel_event)
             return groups, len(asr_samples) / 16000.0
-        fb_opts = dataclasses.replace(options, language_code=None, multilingual=True, auto_vad_language=False)
+        fb_opts = dataclasses.replace(options, language_code=None, multilingual=True, auto_vad_language=False, word_timestamps=True)
         segments, info = self._engine.transcribe(asr_samples, fb_opts, on_progress=on_progress, cancel_event=cancel_event)
         return [([seg for seg in segments if seg.text.strip()], info.language)], info.duration
 
@@ -467,7 +476,9 @@ class SubtitleService:
             elif mixed:
                 groups, duration = self._transcribe_auto_regions(asr_samples, asr_opts, name, on_progress, cancel_event)
             else:
-                segments, info = self._engine.transcribe(asr_samples, asr_opts, on_progress=on_progress,
+                # Chưa xác định được ngôn ngữ trước giải mã -> bật DTW dự phòng đề phòng Whisper nhận ra ngôn ngữ phi-Latin
+                fb_opts = dataclasses.replace(asr_opts, word_timestamps=True)
+                segments, info = self._engine.transcribe(asr_samples, fb_opts, on_progress=on_progress,
                                                          cancel_event=cancel_event)
                 groups = [([seg for seg in segments if seg.text.strip()], info.language)]
                 duration = info.duration
@@ -487,19 +498,43 @@ class SubtitleService:
         else:
             if regions:
                 logger.warning(f"  [REGION] '{name}': không nạp được PCM, bỏ qua vùng ngôn ngữ, chạy cả file.")
-            segments, info = self._engine.transcribe(asr_samples if asr_samples is not None else path, asr_opts,
+            # Khi multilingual=True hoặc language_code=None (không biết trước Latin hay CJK), bật DTW dự phòng cho đoạn phi-Latin
+            run_opts = (
+                dataclasses.replace(asr_opts, word_timestamps=True)
+                if (asr_opts.multilingual or not asr_opts.language_code)
+                else asr_opts
+            )
+            segments, info = self._engine.transcribe(asr_samples if asr_samples is not None else path, run_opts,
                                                      on_progress=on_progress, cancel_event=cancel_event)
             groups = [([seg for seg in segments if seg.text.strip()], info.language)]
             duration = info.duration
 
         was_forced_aligned = already_aligned
+        aligned_group_flags: list[bool] = [already_aligned] * len(groups)
         if aligner is not None and not already_aligned:
             try:
                 on_progress("Đang căn chỉnh mốc từ chính xác (MMS Forced Alignment)...")
                 t_fa = time.perf_counter()
-                groups = [(aligner.align_segments(samples, segs), lang) for segs, lang in groups]
-                was_forced_aligned = True
-                logger.info(f"  [FORCED ALIGN] '{name}': hoàn tất căn chỉnh từ trong {time.perf_counter() - t_fa:.2f}s")
+                new_groups = []
+                new_flags = []
+                any_aligned = False
+                for segs, lang in groups:
+                    if (lang or "").lower() in _NON_LATIN_LANGS:
+                        # Giữ nguyên mốc Whisper DTW cho vùng phi-Latin (CJK/Thái/Nga/...)
+                        new_groups.append((segs, lang))
+                        new_flags.append(False)
+                    else:
+                        al_segs = aligner.align_segments(samples, segs)
+                        did_align = any(aligner.is_alignable_text(s.text) and bool(s.words) for s in al_segs)
+                        new_groups.append((al_segs, lang))
+                        new_flags.append(did_align)
+                        if did_align:
+                            any_aligned = True
+                groups = new_groups
+                aligned_group_flags = new_flags
+                was_forced_aligned = any_aligned
+                if any_aligned:
+                    logger.info(f"  [FORCED ALIGN] '{name}': hoàn tất căn chỉnh từ trong {time.perf_counter() - t_fa:.2f}s")
             except Exception as ex:
                 logger.warning(f"  [FORCED ALIGN] Lỗi căn chỉnh ({ex}), giữ mốc Whisper.")
         total = sum(len(g) for g, _ in groups)
@@ -509,9 +544,10 @@ class SubtitleService:
 
         # Cắt câu riêng từng vùng theo đúng ngôn ngữ của vùng (khoảng trắng/dấu câu tiếng Trung, Nhật khác tiếng Việt)
         chunks = []
-        for segments, language in groups:
-            built = list(self._build_chunks(segments, language, options, pause_sec, envelope, is_forced_aligned=was_forced_aligned))
-            w_src = "mms" if (was_forced_aligned and (language or "").lower() not in _NON_LATIN_LANGS) else "whisper"
+        for (segments, language), grp_aligned in zip(groups, aligned_group_flags):
+            grp_is_mms = bool(grp_aligned and (language or "").lower() not in _NON_LATIN_LANGS)
+            built = list(self._build_chunks(segments, language, options, pause_sec, envelope, is_forced_aligned=grp_is_mms))
+            w_src = "mms" if grp_is_mms else "whisper"
             for ch in built:
                 if ch.get("words"):
                     ch["words_source"] = w_src

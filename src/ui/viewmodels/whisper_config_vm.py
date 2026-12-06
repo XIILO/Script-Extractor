@@ -178,7 +178,7 @@ class WhisperConfigViewModel(QObject):
             "timestamp_offset_end": float(raw_ui.get("off_end", _D.timestamp_offset_end * 1000) or 0.0) / 1000.0,
             "without_timestamps": False,
             "word_timestamps": True,
-            "forced_alignment": bool(raw_ui.get("forced_alignment", False)),
+            "forced_alignment": bool(raw_ui.get("forced_alignment", _D.forced_alignment)),
             "add_metadata": False,
             "beam_size": raw_ui.get("beam_size", _D.beam_size),
             "temperature": raw_ui.get("temperature", _D.temperature),
@@ -188,8 +188,8 @@ class WhisperConfigViewModel(QObject):
             "no_repeat_ngram_size": int(raw_ui.get("no_repeat_ngram_size", _D.no_repeat_ngram_size)),
             "condition_on_previous_text": bool(raw_ui.get("condition_on_previous_text", _D.condition_on_previous_text)),
             "audio_normalization": False,
-            # Tắt VAD: Whisper nghe cả đoạn lặng/nhạc nên dễ bịa câu. Lớp chặn còn lại là hallucination_silence_threshold
-            # (cần word_timestamps, luôn bật ở trên; giá trị <= 0 bị ép về 2.0 nên không tắt được) và no_speech_threshold
+            # Khi bật MMS-300M (mặc định), Whisper tắt DTW và tập trung nhả chữ; DTW + hallucination_silence_threshold
+            # tự động kích hoạt dự phòng cho ngôn ngữ phi-Latin hoặc khi tắt MMS.
             "vad_filter": bool(raw_ui.get("vad_enabled", _D.vad_filter)),
             "vad_model": VAD_MODELS.get(raw_ui.get("vad_model_label"), _D.vad_model),
             "vad_threshold": float(raw_ui.get("vad_threshold", _D.vad_threshold)),

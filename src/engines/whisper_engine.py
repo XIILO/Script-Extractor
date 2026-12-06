@@ -288,6 +288,7 @@ class WhisperEngine(BaseCTranslate2Engine):
             # Chặn ở engine để CLI / preset cũ cũng an toàn (GUI đã khóa công tắc này khi tắt dự phòng).
             logger.warning("[Whisper] Tắt 'Nhớ ngữ cảnh câu trước' vì đang tắt dự phòng nhiệt độ (tránh ảo giác lặp lan tới hết file).")
             condition_prev = False
+        use_word_ts = not without_ts and bool(options.word_timestamps)
         kwargs = {
             "beam_size": max(1, int(_opt(options.beam_size, 5))),
             "best_of": max(1, int(_opt(options.best_of, 5))),
@@ -300,9 +301,12 @@ class WhisperEngine(BaseCTranslate2Engine):
             "log_prob_threshold": options.log_prob_threshold,
             "no_speech_threshold": options.no_speech_threshold,
             "without_timestamps": without_ts,
-            "word_timestamps": not without_ts and bool(options.word_timestamps),
+            "word_timestamps": use_word_ts,
             "vad_filter": False,
-            "hallucination_silence_threshold": float(_opt(options.hallucination_silence_threshold, 2.0)),
+            # faster-whisper chỉ áp dụng hallucination_silence_threshold khi word_timestamps=True
+            "hallucination_silence_threshold": (
+                float(_opt(options.hallucination_silence_threshold, 2.0)) if use_word_ts else None
+            ),
             "vad_parameters": vad_params,
             "suppress_blank": bool(_opt(options.suppress_blank, DEFAULT_SUPPRESS_BLANK)),
             "suppress_tokens": WhisperEngine._sanitize_suppress_tokens(options.suppress_tokens),

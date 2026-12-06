@@ -237,10 +237,14 @@ class RechunkEngineDialog(QDialog):
         title, detail = format_rechunk_summary(cfg)
         self.lbl_summary_title.setText(title)
         self.lbl_summary_detail.setText(detail)
+        rc_raw = SystemSettingsManager().settings.rechunk_config
         need_audio = (
             not self.has_audio
             and self._link_source is not None
-            and SystemSettingsManager().settings.rechunk_config.get("mode", "smart") == "smart"
+            and (
+                rc_raw.get("mode", "smart") == "smart"
+                or bool(rc_raw.get("use_mms_align", True))
+            )
         )
         self.btn_link_source.setVisible(need_audio)
 

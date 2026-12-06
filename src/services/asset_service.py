@@ -189,14 +189,28 @@ class AssetService:
                     with open(sub_file, "r", encoding="utf-8-sig", errors="replace") as f:
                         content = f.read()
                     raw_dicts = SubtitleFormatter.parse_srt(content) or []
+                    clip_blocks: List[SubtitleBlock] = []
                     for d in raw_dicts:
                         block = SubtitleBlock.from_dict(d)
                         if block.is_header_metadata:
                             continue
-                        # Chuyển đổi chính xác sang toạ độ thời gian gộp toàn cục
-                        s_sec = (block.start_ms / 1000.0) / speed + cumulative_offset_sec
-                        e_sec = (block.end_ms / 1000.0) / speed + cumulative_offset_sec
-                        merged_blocks.append(SubtitleBlock.from_seconds(s_sec, e_sec, block.text, source=a_path))
+                        clip_blocks.append(block)
+                    if clip_blocks:
+                        from src.services import word_timing_store
+                        from src.core.types import shift_words
+                        clip_blocks = word_timing_store.attach_words(clip_blocks, a_path)
+                        for block in clip_blocks:
+                            # Chuyển đổi chính xác sang toạ độ thời gian gộp toàn cục (kèm mốc từng từ + words_source)
+                            s_sec = (block.start_ms / 1000.0) / speed + cumulative_offset_sec
+                            e_sec = (block.end_ms / 1000.0) / speed + cumulative_offset_sec
+                            tl_words = shift_words(block.words, cumulative_offset_sec, speed) if block.words else None
+                            w_src = getattr(block, "words_source", "") if tl_words else ""
+                            merged_blocks.append(
+                                SubtitleBlock.from_seconds(
+                                    s_sec, e_sec, block.text,
+                                    words=tl_words, source=a_path, words_source=w_src,
+                                )
+                            )
                 except Exception as err:
                     logger.warning(f"[Captions] Bỏ qua khối phụ đề của '{a_path}': {err}")
 
@@ -235,9 +249,26 @@ class AssetService:
             clip_offset, speed = owner_clip["start"], owner_clip["speed"]
             local_start = max(0.0, (b.start_ms / 1000.0 - clip_offset) * speed)
             local_end = max(local_start + 0.1, (b.end_ms / 1000.0 - clip_offset) * speed)
-            owner_clip["blocks"].append(
-                SubtitleBlock.from_seconds(local_start, local_end, b.text)
+            local_words = None
+            if b.words:
+                from src.core.types import Word
+                local_words = [
+                    Word(
+                        start=round(max(0.0, (w.start - clip_offset) * speed), 3),
+                        end=round(max(0.0, (w.end - clip_offset) * speed), 3),
+                        word=w.word,
+                    )
+                    for w in b.words
+                ]
+            nb = SubtitleBlock.from_seconds(
+                local_start, local_end, b.text,
+                words=local_words,
+                source=b.source,
+                words_source=getattr(b, "words_source", "") if local_words else "",
             )
+            nb.locked = b.locked
+            nb.disabled = b.disabled
+            owner_clip["blocks"].append(nb)
 
         return [(cw["path"], cw["blocks"]) for cw in clip_windows]
 

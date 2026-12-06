@@ -499,3 +499,125 @@ def test_rechunk_text_mode_runs_mms_and_persists_to_cache(tmp_path, monkeypatch)
     assert any(abs(w.start - 2.60) < 1e-3 and w.word == "Bon" for w in cached_words)
 
 
+def test_settings_schema_migration_enables_mms_once(tmp_path):
+    import json
+    from src.core.system_settings import SystemSettingsManager
+
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    cfg_file = cfg_dir / "system_settings.json"
+    # Giả lập file cũ từ bản <= v2.1.50 chưa có settings_schema_version và đang lưu use_mms_align=False
+    cfg_file.write_text(json.dumps({"rechunk_config": {"use_mms_align": False, "mode": "smart"}}), encoding="utf-8")
+
+    mgr = SystemSettingsManager.__new__(SystemSettingsManager)
+    mgr._initialized = False
+    mgr.__init__(base_dir=str(tmp_path))
+    assert mgr.settings.settings_schema_version == 2
+    assert mgr.settings.rechunk_config["use_mms_align"] is True
+
+    # Sau khi đã lên schema 2, nếu người dùng chủ động tắt MMS thì phải giữ False vĩnh viễn
+    mgr.settings.rechunk_config["use_mms_align"] = False
+    mgr.save()
+    mgr2 = SystemSettingsManager.__new__(SystemSettingsManager)
+    mgr2._initialized = False
+    mgr2.__init__(base_dir=str(tmp_path))
+    assert mgr2.settings.rechunk_config["use_mms_align"] is False
+
+
+def test_word_timing_store_update_range_preserves_middle_between_disjoint_blocks(tmp_path, monkeypatch):
+    from src.services import word_timing_store
+
+    audio = tmp_path / "long.wav"
+    audio.write_bytes(b"RIFF" + b"\x00" * 4096)
+    cache_root = tmp_path / "cache"
+    monkeypatch.setattr(word_timing_store, "cache_dir", lambda name: str(cache_root / name))
+
+    word_timing_store.save(
+        str(audio),
+        [
+            {"start": 1.0, "end": 2.0, "text": "dau", "words": [Word(1.0, 2.0, "dau")]},
+            {"start": 25.0, "end": 26.0, "text": "giua", "words": [Word(25.0, 26.0, "giua")]},
+            {"start": 50.0, "end": 51.0, "text": "cuoi", "words": [Word(50.0, 51.0, "cuoi")]},
+        ],
+        source="whisper",
+    )
+
+    b_start = SubtitleBlock.from_seconds(1.1, 1.9, "dau", words=[Word(1.1, 1.9, "dau")], words_source="mms")
+    b_end = SubtitleBlock.from_seconds(50.1, 50.9, "cuoi", words=[Word(50.1, 50.9, "cuoi")], words_source="mms")
+    assert word_timing_store.update_range(str(audio), [b_start, b_end], source="mms") is True
+
+    words, _src, ranges = word_timing_store.load_with_meta(str(audio))
+    # Từ ở giữa (25s) phải còn nguyên, không bị khoảng bao [1.1..50.9] xoá nhầm
+    assert any(w.word == "giua" and abs(w.start - 25.0) < 1e-3 for w in words)
+    assert any(w.word == "dau" and abs(w.start - 1.1) < 1e-3 for w in words)
+    assert any(w.word == "cuoi" and abs(w.start - 50.1) < 1e-3 for w in words)
+    assert len(ranges) == 2
+
+
+def test_whisper_kwargs_disables_hallucination_threshold_when_dtw_off():
+    from src.core.types import ProcessingOptions
+    from src.engines.whisper_engine import WhisperEngine
+
+    assert ProcessingOptions().forced_alignment is True
+    kw_no_dtw = WhisperEngine._build_whisper_kwargs(ProcessingOptions(word_timestamps=False))
+    assert kw_no_dtw["word_timestamps"] is False
+    assert kw_no_dtw["hallucination_silence_threshold"] is None
+
+    kw_dtw = WhisperEngine._build_whisper_kwargs(ProcessingOptions(word_timestamps=True))
+    assert kw_dtw["word_timestamps"] is True
+    assert kw_dtw["hallucination_silence_threshold"] == 2.0
+
+
+def test_edge_cases_snap_fillers_whitespace_guard_multiline_and_translation():
+    from src.ui.viewmodels.script_editor_vm import ScriptEditorViewModel
+
+    _app = QApplication.instance() or QApplication([])
+
+    # 1. Snap không được làm mất words_source='mms'
+    b1 = SubtitleBlock.from_seconds(1.0, 2.0, "Mot hai", words=[Word(1.0, 1.4, "Mot"), Word(1.5, 2.0, "hai")], words_source="mms")
+    b2 = SubtitleBlock.from_seconds(2.4, 3.5, "Ba bon", words=[Word(2.4, 2.9, "Ba"), Word(3.0, 3.5, "bon")], words_source="mms")
+    snapped, cnt = SubtitleDocumentService.snap_adjacent_blocks([b1, b2], max_gap_ms=800, mode="out")
+    assert cnt == 1
+    assert snapped[0].words_source == "mms" and snapped[1].words_source == "mms"
+
+    # 2. Xoá từ đệm ở đầu câu ("À, hôm nay đi") -> giữ mốc MMS & tự co start tới "hôm"
+    bf = SubtitleBlock.from_seconds(
+        1.0, 4.0, "À, hôm nay đi",
+        words=[Word(1.0, 1.5, "À,"), Word(2.1, 2.6, "hôm"), Word(2.7, 3.2, "nay"), Word(3.3, 4.0, "đi")],
+        words_source="mms",
+    )
+    cleaned, rem, dropped = SubtitleDocumentService.remove_fillers([bf])
+    assert rem == 1 and not dropped
+    assert cleaned[0].text == "hôm nay đi"
+    assert cleaned[0].start_ms == 2100
+    assert cleaned[0].words_source == "mms" and len(cleaned[0].words) == 3
+
+    # 3. Đang gõ dở (xoá chữ đầu nhưng còn khoảng trắng dẫn đầu " hôm nay đi") -> chưa co mốc quá sớm
+    bw = SubtitleBlock.from_seconds(
+        1.0, 4.0, "Vâng hôm nay đi",
+        words=[Word(1.0, 1.5, "Vâng"), Word(2.1, 2.6, "hôm"), Word(2.7, 3.2, "nay"), Word(3.3, 4.0, "đi")],
+        words_source="mms",
+    )
+    _wu, t_changed = SubtitleDocumentService.reconcile_block_text_edit(bw, " hôm nay đi")
+    assert t_changed is False
+    assert bw.start_ms == 1000
+
+    # 4. Tịnh tiến nguyên khối trên Timeline -> mốc từng từ cũng dời theo delta
+    vm = ScriptEditorViewModel()
+    vm._blocks = [SubtitleBlock.from_dict(b1.to_dict())]
+    assert vm.update_block_timing(0, 3000, 4000) is True
+    assert abs(vm.blocks[0].words[0].start - 3.0) < 1e-3
+    assert abs(vm.blocks[0].words[1].end - 4.0) < 1e-3
+
+    # 5. align_blocks giữ nguyên ngắt dòng (\n) của phụ đề 2 dòng
+    aligner = CTCForcedAligner.__new__(CTCForcedAligner)
+    aligner._vocab = {c: idx + 1 for idx, c in enumerate("abcdefghijklmnopqrstuvwxyz")}
+    aligner._blank_id = 0
+    aligner._run_window_log_probs = lambda _a, s, e: np.full((max(20, int(round((e - s) * 50))), 30), -4.0, dtype=np.float32)
+    ml = SubtitleBlock.from_seconds(0.5, 2.5, "hello world\nsecond line")
+    out_ml = aligner.align_blocks(np.zeros(16000 * 4, dtype=np.float32), [ml])
+    assert "\n" in out_ml[0].text
+    assert out_ml[0].words_source == "mms"
+
+
+

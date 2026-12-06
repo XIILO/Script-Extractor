@@ -359,12 +359,15 @@ class SubtitleDocumentService:
         """
         import difflib
 
+        if getattr(block, "locked", False) or getattr(block, "disabled", False):
+            return False, False
         old_words = AcousticAligner.words_matching_tokens(block)
         if not old_words:
             return False, False
         new_tokens = block_tokens(new_text)[0]
         if not new_tokens:
             block.words = None
+            block.words_source = ""
             return True, False
 
         def _norm_tok(t: str) -> str:
@@ -375,8 +378,13 @@ class SubtitleDocumentService:
         matcher = difflib.SequenceMatcher(a=old_norm, b=new_norm, autojunk=False)
         opcodes = matcher.get_opcodes()
         if not any(tag == "equal" for tag, *_ in opcodes):
-            # Văn bản bị viết lại hoàn toàn -> giữ nguyên mốc khối, bỏ mốc từ cũ không còn khớp
+            # Nếu vẫn giữ nguyên số từ (vd thay 1 từ "again" -> "once"), ánh xạ 1-1 giữ nguyên mốc từ & không đổi mốc khối
+            if len(new_tokens) == len(old_words):
+                block.words = [Word(start=w.start, end=w.end, word=t) for w, t in zip(old_words, new_tokens)]
+                return True, False
+            # Văn bản bị viết lại hoàn toàn khác độ dài -> giữ nguyên mốc khối, bỏ mốc từ cũ không còn khớp
             block.words = None
+            block.words_source = ""
             return True, False
 
         b_start_s = block.start_ms / 1000.0
@@ -406,15 +414,28 @@ class SubtitleDocumentService:
 
         if len(rebuilt) != len(new_tokens):
             block.words = None
+            block.words_source = ""
             return True, False
 
         timing_updated = False
         cur_s_ms = block.start_ms
         cur_e_ms = block.end_ms
 
+        # Bảo vệ khi người dùng đang xoá chữ để gõ thay thế (còn khoảng trắng dư ở đầu/cuối): không co mốc quá sớm
+        old_raw = block.text or ""
+        new_raw = new_text or ""
+        pending_leading_type = (new_raw != new_raw.lstrip()) and (old_raw == old_raw.lstrip())
+        pending_trailing_type = (new_raw != new_raw.rstrip()) and (old_raw == old_raw.rstrip())
+
         # Xoá thuần ở đầu khối -> dời start tới đúng start của từ đầu tiên còn lại
         first_op = opcodes[0]
-        if first_op[0] == "delete" and first_op[1] == 0 and first_op[3] == 0 and first_op[2] < len(old_words):
+        if (
+            not pending_leading_type
+            and first_op[0] == "delete"
+            and first_op[1] == 0
+            and first_op[3] == 0
+            and first_op[2] < len(old_words)
+        ):
             cand_s = max(0, int(round(rebuilt[0].start * 1000)))
             if cand_s <= cur_e_ms - 50 and cand_s != cur_s_ms:
                 cur_s_ms = cand_s
@@ -422,7 +443,13 @@ class SubtitleDocumentService:
 
         # Xoá thuần ở cuối khối -> co end về đúng end của từ cuối cùng còn lại
         last_op = opcodes[-1]
-        if last_op[0] == "delete" and last_op[2] == len(old_words) and last_op[4] == len(new_tokens) and last_op[1] > 0:
+        if (
+            not pending_trailing_type
+            and last_op[0] == "delete"
+            and last_op[2] == len(old_words)
+            and last_op[4] == len(new_tokens)
+            and last_op[1] > 0
+        ):
             cand_e = max(cur_s_ms + 50, int(round(rebuilt[-1].end * 1000)))
             if cand_e != cur_e_ms:
                 cur_e_ms = cand_e
@@ -514,16 +541,20 @@ class SubtitleDocumentService:
                 new_text, count = block.text, 0
 
             if count > 0:
-                new_blocks.append(SubtitleBlock(
+                nb = SubtitleBlock(
                     start=block.start,
                     end=block.end,
-                    text=new_text,
+                    text=block.text,
                     is_metadata=block.is_metadata,
-                    words=block.words,
+                    words=list(block.words) if block.words else None,
+                    words_source=getattr(block, "words_source", ""),
                     source=block.source,
                     locked=block.locked,
                     disabled=block.disabled,
-                ))
+                )
+                SubtitleDocumentService.reconcile_block_text_edit(nb, new_text)
+                nb.text = new_text
+                new_blocks.append(nb)
                 total_replacements += count
                 modified_indices.append(idx)
             else:
@@ -603,13 +634,14 @@ class SubtitleDocumentService:
 
     @staticmethod
     def _with_edges(block: SubtitleBlock, start_ms: Optional[int] = None, end_ms: Optional[int] = None) -> SubtitleBlock:
-        """Bản sao của block với mép start/end thay đổi (giữ nguyên chữ, words, cờ khoá/tắt/nguồn)."""
+        """Bản sao của block với mép start/end thay đổi (giữ nguyên chữ, words, words_source, cờ khoá/tắt/nguồn)."""
         return SubtitleBlock(
             start=block.start if start_ms is None else SubtitleBlock.ms_to_srt_time(start_ms),
             end=block.end if end_ms is None else SubtitleBlock.ms_to_srt_time(end_ms),
             text=block.text,
             is_metadata=block.is_metadata,
             words=block.words,
+            words_source=getattr(block, "words_source", "") if block.words else "",
             source=block.source,
             locked=block.locked,
             disabled=block.disabled,
@@ -623,20 +655,22 @@ class SubtitleDocumentService:
         Cùng số từ: giữ mốc, thay chữ theo text mới. Khác số từ: bỏ words để engine tự nội suy thay vì khớp nhầm.
         """
         if not block.words:
+            block.words_source = ""
             return
         tokens, _ = block_tokens(block.text)
         if len(tokens) == len(block.words):
             block.words = [Word(start=w.start, end=w.end, word=t) for w, t in zip(block.words, tokens)]
         else:
             block.words = None
+            block.words_source = ""
 
     @staticmethod
     def remove_fillers(blocks: List[SubtitleBlock], target_indices: Optional[Set[int]] = None
                        ) -> Tuple[List[SubtitleBlock], int, List[int]]:
         """Xoá từ đệm (text_sanitizer.FILLER_RE). Trả về (khối mới, số từ đệm đã xoá, chỉ số khối bị bỏ vì chỉ còn từ đệm).
 
-        Khối khoá/tắt/metadata và khối ngoài target_indices giữ nguyên. Dọn luôn dấu câu mồ côi ("Um, okay" -> "okay")
-        và đồng bộ mốc từng từ; khối gốc không bị sửa tại chỗ (an toàn cho Undo).
+        Khối khoá/tắt/metadata và khối ngoài target_indices giữ nguyên. Dọn luôn dấu câu mồ côi ("Um, okay" -> "okay"),
+        giữ nguyên mốc MMS cho các từ còn lại và tự co đầu/cuối khối khi xoá từ đệm ở biên; an toàn cho Undo.
         """
         from src.processors.text_sanitizer import FILLER_RE
         out: List[SubtitleBlock] = []
@@ -656,10 +690,14 @@ class SubtitleDocumentService:
             if not new_text or not any(ch.isalnum() for ch in new_text):
                 dropped.append(idx)
                 continue
-            nb = SubtitleBlock(start=b.start, end=b.end, text=new_text, is_metadata=b.is_metadata,
-                               words=list(b.words) if b.words else None, source=b.source,
-                               locked=b.locked, disabled=b.disabled)
-            SubtitleDocumentService.sync_words_to_text(nb)
+            nb = SubtitleBlock(
+                start=b.start, end=b.end, text=b.text, is_metadata=b.is_metadata,
+                words=list(b.words) if b.words else None,
+                words_source=getattr(b, "words_source", ""),
+                source=b.source, locked=b.locked, disabled=b.disabled,
+            )
+            SubtitleDocumentService.reconcile_block_text_edit(nb, new_text)
+            nb.text = new_text
             out.append(nb)
         return out, removed, dropped
 

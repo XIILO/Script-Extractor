@@ -3095,8 +3095,8 @@ class AppWindow(QMainWindow):
     def _finish_marked_regions(self, jobs: list, outputs: list[str], cancelled: bool):
         """Ghép phụ đề của từng vùng vào timeline (thay câu cũ trong vùng), dọn file tạm."""
         from src.processors.subtitle_formatter import SubtitleFormatter
-        from src.core.types import SubtitleBlock
-        from src.services import timeline_mapping
+        from src.core.types import SubtitleBlock, shift_words
+        from src.services import timeline_mapping, word_timing_store
         by_root = {os.path.splitext(os.path.basename(o))[0]: o for o in outputs}
         new_blocks, ranges = [], []
         for j in jobs:
@@ -3106,18 +3106,47 @@ class AppWindow(QMainWindow):
                     with open(out, "r", encoding="utf-8-sig") as f:
                         raw = SubtitleFormatter.parse_srt(f.read()) or []
                     source = AssetService.clean_unicode_path(j["path"])
-                    for d in raw:
-                        b = SubtitleBlock.from_dict(d)
-                        if b.is_metadata or getattr(b, "is_header_metadata", False):
-                            continue
+                    parsed_wav_blocks = [
+                        b for b in (SubtitleBlock.from_dict(d) for d in raw)
+                        if not b.is_metadata and not getattr(b, "is_header_metadata", False)
+                    ]
+                    # Gom mốc từng từ (MMS/Whisper) đã tạo trên WAV tạm trước khi xoá WAV tạm để cập nhật vào cache clip gốc
+                    attached_wav = word_timing_store.attach_words(parsed_wav_blocks, j["wav"]) if j.get("wav") else parsed_wav_blocks
+                    clip_local_cache_blocks = []
+                    lead_ms = float(j.get("lead", 0) or 0)
+                    speed = max(0.25, float(j.get("speed", 1.0) or 1.0))
+                    clip_shift_sec = (float(j.get("s", 0) or 0) - lead_ms) / 1000.0
+                    tl_shift_sec = (float(j.get("g1", 0) or 0) - lead_ms / speed) / 1000.0
+                    for b in attached_wav:
                         # Giờ trong đoạn cắt (gồm ngữ cảnh phía trước dài "lead") -> giờ timeline (dời theo vùng, co giãn
                         # theo tốc độ clip); không tràn khỏi vùng
                         s, e = timeline_mapping.region_result_to_timeline(j, b.start_ms, b.end_ms)
                         if e > s:
-                            new_blocks.append(SubtitleBlock.from_seconds(s / 1000.0, e / 1000.0, b.text, source=source))
+                            tl_words = shift_words(b.words, tl_shift_sec, speed) if b.words else None
+                            w_src = getattr(b, "words_source", "") if tl_words else ""
+                            new_blocks.append(
+                                SubtitleBlock.from_seconds(
+                                    s / 1000.0, e / 1000.0, b.text,
+                                    words=tl_words, source=source, words_source=w_src,
+                                )
+                            )
+                            if b.words:
+                                loc_words = shift_words(b.words, clip_shift_sec, 1.0)
+                                clip_local_cache_blocks.append(
+                                    SubtitleBlock.from_seconds(
+                                        max(0.0, b.start_ms / 1000.0 + clip_shift_sec),
+                                        max(0.05, b.end_ms / 1000.0 + clip_shift_sec),
+                                        b.text, words=loc_words, source=source, words_source=w_src,
+                                    )
+                                )
+                    if clip_local_cache_blocks and source and os.path.exists(source):
+                        cache_src = "mms" if any(b.words_source == "mms" for b in clip_local_cache_blocks) else "whisper"
+                        word_timing_store.update_range(source, clip_local_cache_blocks, source=cache_src)
                     ranges.append((j["g1"], j["g2"]))
                 except Exception as ex:
                     event_bus.notify.emit("error", f"Không đọc được phụ đề vùng {j['s'] / 1000:.1f}s: {ex}", 3000)
+            if j.get("wav"):
+                word_timing_store.remove(j["wav"])
             for p in (j["wav"], out):
                 if p and os.path.exists(p):
                     os.remove(p)

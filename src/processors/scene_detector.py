@@ -161,11 +161,15 @@ def snap_blocks_to_scene_cuts(
                     break
 
         if round(s_sec * 1000) != b.start_ms or round(e_sec * 1000) != b.end_ms:
-            out.append(
-                SubtitleBlock.from_seconds(
-                    s_sec, e_sec, b.text, words=b.words, source=getattr(b, "source", "")
-                )
+            nb = SubtitleBlock.from_seconds(
+                s_sec, e_sec, b.text,
+                words=b.words,
+                source=getattr(b, "source", ""),
+                words_source=getattr(b, "words_source", "") if b.words else "",
             )
+            nb.locked = b.locked
+            nb.disabled = b.disabled
+            out.append(nb)
         else:
             out.append(b)
     return out

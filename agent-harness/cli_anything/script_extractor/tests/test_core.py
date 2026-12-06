@@ -343,7 +343,9 @@ def test_clean_removes_fillers_and_hallucinations(tmp_path):
     texts = [b.text for b in sess.subtitle_blocks]
     assert texts == ["okay", "real sentence"]
     assert {d["reason"] for d in res["dropped_blocks"]} == {"filler_only", "hallucination"}
-    assert sess.subtitle_blocks[0].words is None  # 2 từ -> 1 từ: không giữ mốc lệch
+    # Xoá từ đệm "Um," ở đầu câu -> giữ đúng mốc từ còn lại "okay" và tự co start về 0.4s
+    assert sess.subtitle_blocks[0].start_ms == 400
+    assert sess.subtitle_blocks[0].words == [Word(start=0.4, end=1.0, word="okay")]
 
 
 def test_transcribe_range_shifts_to_source_time_and_clamps(tmp_path):
@@ -541,6 +543,7 @@ class _FakeEngine:
 
 
 def _run(engine, wav, **opt):
+    opt.setdefault("forced_alignment", False)
     svc = SubtitleService(engine=engine, chunk_builder=ChunkBuilder())
     return svc.transcribe_to_chunks(wav, ProcessingOptions(**opt), keep_ms=opt.pop("keep", None))
 
@@ -591,7 +594,7 @@ def test_in_out_keep_probes_only_the_kept_span(tmp_path):
     wav = _make_wav(str(tmp_path / "a.wav"), duration_sec=30.0)
     eng = _FakeEngine(probe=[(10, 20, "vi", 0.9)])
     svc = SubtitleService(engine=eng, chunk_builder=ChunkBuilder())
-    svc.transcribe_to_chunks(wav, ProcessingOptions(), keep_ms=[10_000, 20_000])
+    svc.transcribe_to_chunks(wav, ProcessingOptions(forced_alignment=False), keep_ms=[10_000, 20_000])
     assert eng.probe_spans == [(10.0, 20.0)] and eng.calls[0] == "vi"
 
 
@@ -608,7 +611,7 @@ def test_regions_are_padded_and_trimmed_to_span(tmp_path):
             return [seg], TranscriptionInfo(language=options.language_code, duration=len(audio) / 16000.0)
 
     svc = SubtitleService(engine=Eng(probe=[]), chunk_builder=ChunkBuilder())
-    chunks, _ = svc.transcribe_to_chunks(wav, ProcessingOptions(), regions=[(4000, 7000, "vi")])
+    chunks, _ = svc.transcribe_to_chunks(wav, ProcessingOptions(forced_alignment=False), regions=[(4000, 7000, "vi")])
     # _language_spans phủ kín file: [0-4s theo clip] [4-7s vi] [7-10s theo clip]; vùng vi cắt rộng ±1.5s
     assert seen[1] == pytest.approx(3.0 + 2 * 1.5)
     # Ở vùng 2 và 3, "cut" rơi vào phần đệm (trước mép vùng) nên bị bỏ; chỉ vùng đầu (bắt đầu từ 0) còn "cut"
@@ -852,7 +855,8 @@ def test_remove_fillers_is_shared_and_non_mutating():
     out, removed, dropped = SubtitleDocumentService.remove_fillers([b, SubtitleBlock.from_seconds(1, 2, "ừm")])
     assert [x.text for x in out] == ["okay"] and removed == 2 and dropped == [1]
     assert b.text == "Um, okay" and len(b.words) == 2        # khối gốc giữ nguyên cho Undo
-    assert out[0].words is None                              # 2 chữ -> 1 chữ: bỏ mốc lệch
+    assert out[0].start_ms == 400
+    assert out[0].words == [Word(0.4, 1.0, "okay")]          # giữ đúng mốc từ còn lại và tự co start
 
 
 def test_snap_modes_out_in_center():

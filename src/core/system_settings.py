@@ -156,6 +156,8 @@ class SystemSettings:
     update_manifest_url: str = "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json"
     auto_check_updates: bool = True
     skipped_update_version: str = ""
+    # Phiên bản schema cấu hình để di chuyển mặc định 1 lần khi nâng cấp (2 = bật MMS-300M mặc định)
+    settings_schema_version: int = 2
 
 
 class SystemSettingsManager:
@@ -184,17 +186,28 @@ class SystemSettingsManager:
             self.save()
             return self.settings
 
+        migrated = False
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 raw_data = json.load(f)
             if isinstance(raw_data, dict):
+                raw_schema = int(raw_data.get("settings_schema_version", 1) or 1)
                 for k, v in raw_data.items():
                     if hasattr(self.settings, k):
                         setattr(self.settings, k, self._coerce(k, v))
+                # Di chuyển 1 lần từ bản cũ (< v2.1.51): bật MMS-300M mặc định thay cho Whisper DTW;
+                # sau khi nâng lên schema 2, nếu người dùng chủ động tắt sẽ luôn được tôn trọng.
+                if raw_schema < 2:
+                    if isinstance(self.settings.rechunk_config, dict):
+                        self.settings.rechunk_config["use_mms_align"] = True
+                    self.settings.settings_schema_version = 2
+                    migrated = True
         except Exception as ex:
             logger.error(f"Lỗi đọc file system_settings.json: {ex}", exc_info=True)
         if not (getattr(self.settings, "update_manifest_url", "") or "").strip():
             self.settings.update_manifest_url = SystemSettings.update_manifest_url
+        if migrated:
+            self.save()
         return self.settings
 
     @staticmethod
@@ -275,7 +288,7 @@ class SystemSettingsManager:
         if not has_audio and cfg.get("mode") == "smart":
             cfg["mode"] = "text"
         cfg["use_vad_pacing"] = bool(cfg.get("use_vad_pacing", True)) and vad_available
-        cfg["use_mms_align"] = bool(cfg.get("use_mms_align", False)) and mms_available
+        cfg["use_mms_align"] = bool(cfg.get("use_mms_align", True)) and mms_available
         cfg["scene_cut_aware"] = bool(cfg.get("scene_cut_aware", True)) and has_audio
         cfg["auto_rechunk_after_generate"] = bool(getattr(s, "auto_rechunk_after_generate", True))
         cfg["snap_mode"] = str(getattr(s, "snap_mode", "out") or "out")

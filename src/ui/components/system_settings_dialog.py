@@ -606,7 +606,10 @@ class SystemSettingsDialog(QDialog):
         lbl_title = QLabel("Cấu hình AI", top)
         lbl_title.setObjectName("settingsPageTitle")
         top_lay.addWidget(lbl_title)
-        lbl_sub = QLabel("Mô hình Whisper, ngôn ngữ, phần cứng và bộ lọc giọng nói.", top)
+        lbl_sub = QLabel(
+            "Mô hình Whisper nhả chữ, ngôn ngữ, phần cứng và bộ lọc giọng nói (căn mốc từ MMS-300M chỉnh tại mục Rechunk).",
+            top,
+        )
         lbl_sub.setObjectName("settingsHint")
         lbl_sub.setWordWrap(True)
         top_lay.addWidget(lbl_sub)
@@ -927,7 +930,7 @@ class SystemSettingsDialog(QDialog):
             self.spin_rc_drop.setValue(int(round(float(rc.get("drop_ratio", 0.80)) * 100)))
             self.spin_rc_cap.setValue(int(rc.get("hybrid_max_words", 8)))
             self.chk_rc_vad.setChecked(bool(rc.get("use_vad_pacing", True)) and self.chk_rc_vad.isEnabled())
-            self.chk_rc_mms.setChecked(bool(rc.get("use_mms_align", False)) and self.chk_rc_mms.isEnabled())
+            self.chk_rc_mms.setChecked(bool(rc.get("use_mms_align", True)) and self.chk_rc_mms.isEnabled())
             self.chk_rc_protect.setChecked(bool(rc.get("protect_connectors", True)))
 
             self.spin_rc_text_words.setValue(int(rc.get("max_words", 14)))
@@ -1070,14 +1073,24 @@ class SystemSettingsDialog(QDialog):
         if self._page_built[RECHUNK_PAGE_INDEX]:
             mode_map = {0: "smart", 1: "text", 2: "llm"}
             rc_mode = mode_map.get(self.rc_mode_group.checkedId(), "smart")
+            prev_rc = cfg.rechunk_config if isinstance(cfg.rechunk_config, dict) else {}
             rc_payload = {
                 "mode": rc_mode,
                 "merge_runs": self.rc_way_group.checkedId() == 1,
                 "dwell_ms": int(self.spin_rc_dwell.value()),
                 "drop_ratio": self.spin_rc_drop.value() / 100.0,
                 "hybrid_max_words": int(self.spin_rc_cap.value()),
-                "use_vad_pacing": self.chk_rc_vad.isChecked() and self.chk_rc_vad.isEnabled(),
-                "use_mms_align": self.chk_rc_mms.isChecked() and self.chk_rc_mms.isEnabled(),
+                # Nếu thiếu file model nên công tắc bị khóa, giữ nguyên tùy chọn đã lưu thay vì ghi đè False
+                "use_vad_pacing": (
+                    self.chk_rc_vad.isChecked()
+                    if self.chk_rc_vad.isEnabled()
+                    else bool(prev_rc.get("use_vad_pacing", True))
+                ),
+                "use_mms_align": (
+                    self.chk_rc_mms.isChecked()
+                    if self.chk_rc_mms.isEnabled()
+                    else bool(prev_rc.get("use_mms_align", True))
+                ),
                 "protect_connectors": self.chk_rc_protect.isChecked(),
                 "max_words": int(self.spin_rc_text_words.value()),
                 "max_chars_per_line": int(self.spin_rc_text_cpl.value()),
