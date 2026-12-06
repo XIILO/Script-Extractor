@@ -91,6 +91,9 @@ DEFAULT_RECHUNK_CONFIG: Dict[str, Any] = {
     # Nhịp thở AI
     "dwell_ms": 50,
     "drop_ratio": 0.80,
+    "short_merge_gap_ms": 220,
+    "hard_gap_ms": 350,
+    "mms_tail_follow": True,
     "protect_connectors": True,
     "merge_runs": True,
     "use_vad_pacing": True,
@@ -261,6 +264,8 @@ class SystemSettingsManager:
                         pass
             if merged.get("mode") not in ("smart", "text", "llm"):
                 merged["mode"] = "smart"
+            merged["short_merge_gap_ms"] = max(0, min(800, int(merged.get("short_merge_gap_ms", 220))))
+            merged["hard_gap_ms"] = max(150, min(1500, int(merged.get("hard_gap_ms", 350))))
             return merged
         if key == "block_edit_config":
             merged = dict(DEFAULT_BLOCK_EDIT_CONFIG)

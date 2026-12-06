@@ -443,6 +443,9 @@ class ScriptEditorPanel(QWidget):
                 use_vad_pacing=bool(cfg.get("use_vad_pacing", False)),
                 use_mms_align=bool(cfg.get("use_mms_align", False)),
                 mms_only_missing_words=bool(cfg.get("mms_only_missing_words", False)),
+                short_merge_gap_ms=int(cfg.get("short_merge_gap_ms", 220)),
+                hard_gap_ms=int(cfg.get("hard_gap_ms", 350)),
+                mms_tail_follow=bool(cfg.get("mms_tail_follow", True)),
                 hybrid_max_words=int(cfg.get("hybrid_max_words", 0)),
                 scene_cut_aware=scene_cut,
             )

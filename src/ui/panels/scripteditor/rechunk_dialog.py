@@ -81,6 +81,13 @@ def format_rechunk_summary(cfg: Dict[str, Any]) -> tuple[str, str]:
             f"Nghỉ ≥ {int(cfg.get('dwell_ms', 50))}ms",
             f"Sụt {int(round(float(cfg.get('drop_ratio', 0.8)) * 100))}%",
         ]
+        sm_ms = int(cfg.get("short_merge_gap_ms", 220))
+        hg_ms = int(cfg.get("hard_gap_ms", 350))
+        if sm_ms > 0:
+            parts.append(f"Gộp ngắn <{sm_ms}ms")
+        parts.append(f"Tách cứng ≥{hg_ms}ms")
+        if not cfg.get("mms_tail_follow", True):
+            parts.append("Đuôi MMS gốc")
         cap = int(cfg.get("hybrid_max_words", 0))
         if cap > 0:
             parts.append(f"Hybrid ≤ {cap} từ")

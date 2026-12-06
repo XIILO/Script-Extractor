@@ -736,6 +736,9 @@ class SystemSettingsDialog(QDialog):
         self.rc_way_group = self.seg_rc_way.group
         self.spin_rc_dwell = self._rechunk_spin(40, 500, 10, " ms")
         self.spin_rc_drop = self._rechunk_spin(20, 90, 5, " %")
+        self.spin_rc_short_merge = self._rechunk_spin(0, 800, 10, " ms", special="Tắt (0 ms)")
+        self.spin_rc_hard_gap = self._rechunk_spin(150, 1500, 10, " ms")
+        self.chk_rc_mms_tail = AppleSwitch()
         self.spin_rc_cap = self._rechunk_spin(0, 30, 1, " từ", special="Không giới hạn")
 
         try:
@@ -750,11 +753,26 @@ class SystemSettingsDialog(QDialog):
 
         self._rc_smart_group = _make_mode_subpage("Thông số nhịp thở", [
             self._row("Cách ngắt khối", "Chỉ chẻ thêm giữ biên cũ; Gộp rồi ngắt gom cụm liền nhau rồi chia lại.", self.seg_rc_way),
-            self._row("Khoảng nghỉ tối thiểu", "Thời lượng tối thiểu của khoảng lặng giữa các cụm từ.", self.spin_rc_dwell),
+            self._row("Khoảng nghỉ tối thiểu", "Độ dài tối thiểu của đáy lặng để tách cụm từ.", self.spin_rc_dwell),
             self._row("Độ sụt năng lượng", "Độ sâu sụt giảm so với đỉnh phát âm liền trước.", self.spin_rc_drop),
+            self._row(
+                "Gộp cụm ngắn / cảm thán",
+                "Gộp mảnh 1–2 từ (\"đó\", \"thấy chưa\", \"Ồ\"...) về phía gần hơn nếu khoảng lặng dưới ngưỡng này (0 = tắt).",
+                self.spin_rc_short_merge,
+            ),
+            self._row(
+                "Tách cứng khoảng lặng",
+                "Khoảng lặng đạt ngưỡng này luôn tách thành cụm mới (kể cả sau từ nối hay cụm 1 từ).",
+                self.spin_rc_hard_gap,
+            ),
+            self._row(
+                "Ôm đuôi âm tiết đi xuống",
+                "Trượt mốc kết thúc MMS dọc theo sườn năng lượng đi xuống tới đáy lặng (vẫn cộng Offset & Snap bên dưới).",
+                self.chk_rc_mms_tail,
+            ),
             self._row("Trần độ dài (Hybrid)", "Câu vượt quá số từ này sẽ tự động chẻ mềm.", self.spin_rc_cap),
             self._row("Lọc nhạc nền thông minh", "Bắt khoảng nghỉ giọng nói kể cả khi có nhạc nền.", self.chk_rc_vad),
-            self._row("Bảo vệ từ nối tiếng Việt", "Tránh ngắt câu giữa từ ghép hoặc ngay sau từ nối.", self.chk_rc_protect),
+            self._row("Bảo vệ từ nối tiếng Việt", "Tránh ngắt câu giữa từ ghép hoặc ngay sau từ nối khi khe nghỉ còn ngắn.", self.chk_rc_protect),
         ])
 
         # --- Nhóm thông số Hiển thị ---
@@ -1082,6 +1100,9 @@ class SystemSettingsDialog(QDialog):
             self.rc_way_group.button(1 if rc.get("merge_runs", True) else 0).setChecked(True)
             self.spin_rc_dwell.setValue(int(rc.get("dwell_ms", 50)))
             self.spin_rc_drop.setValue(int(round(float(rc.get("drop_ratio", 0.80)) * 100)))
+            self.spin_rc_short_merge.setValue(int(rc.get("short_merge_gap_ms", 220)))
+            self.spin_rc_hard_gap.setValue(int(rc.get("hard_gap_ms", 350)))
+            self.chk_rc_mms_tail.setChecked(bool(rc.get("mms_tail_follow", True)))
             self.spin_rc_cap.setValue(int(rc.get("hybrid_max_words", 8)))
             self.chk_rc_vad.setChecked(bool(rc.get("use_vad_pacing", True)) and self.chk_rc_vad.isEnabled())
             self.chk_rc_mms.setChecked(bool(rc.get("use_mms_align", True)))
@@ -1313,6 +1334,9 @@ class SystemSettingsDialog(QDialog):
                 "merge_runs": self.rc_way_group.checkedId() == 1,
                 "dwell_ms": int(self.spin_rc_dwell.value()),
                 "drop_ratio": self.spin_rc_drop.value() / 100.0,
+                "short_merge_gap_ms": int(self.spin_rc_short_merge.value()),
+                "hard_gap_ms": int(self.spin_rc_hard_gap.value()),
+                "mms_tail_follow": self.chk_rc_mms_tail.isChecked(),
                 "hybrid_max_words": int(self.spin_rc_cap.value()),
                 # Nếu thiếu file model nên công tắc bị khóa, giữ nguyên tùy chọn đã lưu thay vì ghi đè False
                 "use_vad_pacing": (

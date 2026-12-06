@@ -30,6 +30,12 @@ MERGE_GAP_SEC = 1.2
 # 40-130ms so với chỗ thật sự lặng (đo trên audio thật), nên không thể chỉ đo trong khe giữa 2 mốc
 BOUNDARY_SEARCH_SEC = 0.150
 ALIGNED_BOUNDARY_PAD_SEC = 0.045
+# Ngưỡng cho luồng tối ưu riêng mốc từ chuẩn MMS-300M (Start MMS + End theo sườn đi xuống + Gần gộp / Xa tách)
+MMS_TAIL_MAX_SEC = 0.220
+MMS_SHORT_MERGE_MIN_SEC = 0.220
+MMS_HARD_GAP_MIN_SEC = 0.350
+MMS_LONG_SPAN_WORDS = 14
+MMS_LONG_SPAN_SEC = 3.50
 
 # Trọng số chấm điểm chế độ Nhịp thở thông minh: gom 1 chỗ để dò tự động bằng tools/eval_segmentation.py
 # (so với SRT do người dùng ngắt tay) thay vì chỉnh tay từng con số rải trong code.
@@ -325,18 +331,77 @@ class AcousticAligner:
     # ------------------------------------------------------------------
     # Dựng khối con từ vết cắt
     # ------------------------------------------------------------------
-    @staticmethod
-    def _slice_block(start_sec: float, end_sec: float, tokens: List[str], words: Optional[List[Word]],
+    @classmethod
+    def _find_word_tail_end(
+        cls,
+        w_curr: Word,
+        limit_sec: float,
+        envelope: Optional[AcousticEnvelope],
+    ) -> float:
+        """
+        Dò mốc kết thúc tự nhiên của 1 từ MMS: trượt từ `w_curr.end` dọc theo sườn năng lượng RMS đi xuống
+        cho tới khi chạm đáy lặng (hoặc VAD rớt < 0.35), nhưng tuyệt đối không vượt quá `limit_sec` (start từ sau).
+        Khắc phục việc xung CTC của MMS đôi khi kết thúc ở đỉnh nguyên âm sớm hơn đuôi âm thật 40-120ms.
+        """
+        base_end = float(w_curr.end)
+        cap = min(float(limit_sec), base_end + MMS_TAIL_MAX_SEC)
+        if not _has_envelope(envelope) or cap <= base_end:
+            return min(float(limit_sec), base_end)
+
+        hop, rms, noise = envelope.hop_sec, envelope.rms, envelope.noise_floor
+        if cap - base_end < hop:
+            return cap
+
+        s_idx = max(0, int(round(base_end / hop)))
+        e_idx = min(len(rms), int(round(cap / hop)) + 1)
+        if s_idx >= len(rms) or e_idx <= s_idx + 1:
+            return min(cap, base_end)
+
+        p_s = max(0, int(float(w_curr.start) / hop))
+        p_e = min(len(rms), max(p_s + 1, min(e_idx, s_idx + int(0.04 / hop) + 1)))
+        peak = max(float(np.max(rms[p_s:p_e])), noise * 1.5)
+        floor_thresh = noise + 0.28 * (peak - noise)
+
+        vad_probs = getattr(envelope, "vad_probs", None)
+        vhop = float(getattr(envelope, "vad_hop_sec", 0.010) or 0.010)
+        has_vad = vad_probs is not None and len(vad_probs) > 0 and vhop > 0
+
+        min_rms = float(rms[s_idx])
+        min_idx = s_idx
+        for idx in range(s_idx, e_idx):
+            val = float(rms[idx])
+            if val < min_rms:
+                min_rms = val
+                min_idx = idx
+            if val <= floor_thresh:
+                return max(base_end, min(cap, idx * hop))
+            if has_vad:
+                vi = int((idx * hop) / vhop)
+                if 0 <= vi < len(vad_probs) and float(vad_probs[vi]) < 0.35:
+                    return max(base_end, min(cap, idx * hop))
+            # Năng lượng đã tụt xuống rõ rồi bật tăng lại -> âm tiết của từ kế tiếp bắt đầu
+            if idx > s_idx + 1 and min_rms <= peak * 0.65 and val > (min_rms * 1.35 + noise * 0.5):
+                return max(base_end, min(cap, min_idx * hop))
+
+        # Có nhạc nền dày hoặc nói liền không chạm đáy: chỉ nới nhẹ 40ms release để không cụt đuôi
+        return min(cap, base_end + 0.040)
+
+    @classmethod
+    def _slice_block(cls, start_sec: float, end_sec: float, tokens: List[str], words: Optional[List[Word]],
                      cut_indices: List[int], cut_times: List[float], joiner: str = " ",
-                     words_source: str = "") -> List[SubtitleBlock]:
+                     words_source: str = "", envelope: Optional[AcousticEnvelope] = None,
+                     mms_tail_follow: bool = True) -> List[SubtitleBlock]:
         """
         Cắt khối tại cut_indices (token cuối của mỗi khúc).
-        Khi có `words` khớp 1-1: neo start/end từng khúc theo đúng mốc từ nói thật (`words[lo].start` / `words[hi-1].end`)
-        để không bị kéo điểm start của câu sau lùi vào khoảng lặng; không có `words` thì dùng `cut_times`.
+        Khi có `words` khớp 1-1:
+        - Start luôn neo đúng mốc `words[lo].start` (không kéo lùi vào khoảng lặng).
+        - Nếu `words_source == 'mms'`, `mms_tail_follow=True` và có envelope: End trượt theo sườn RMS đi xuống
+          tới đáy lặng (chặn `<= words[hi].start`) để ôm trọn đuôi âm tiết tự nhiên.
         """
         bounds_idx = [-1] + cut_indices + [len(tokens) - 1]
         bounds_t = [start_sec] + cut_times + [end_sec]
         has_words = bool(words) and len(words) == len(tokens)
+        use_mms_tail = has_words and words_source == "mms" and mms_tail_follow and _has_envelope(envelope)
         result: List[SubtitleBlock] = []
         for k in range(len(bounds_idx) - 1):
             lo, hi = bounds_idx[k] + 1, bounds_idx[k + 1] + 1
@@ -348,7 +413,13 @@ class AcousticAligner:
                 s_t = max(start_sec, float(sub_words[0].start))
                 if result:
                     s_t = max(s_t, result[-1].end_ms / 1000.0)
-                e_t = min(end_sec, float(sub_words[-1].end))
+                if use_mms_tail:
+                    next_limit = min(end_sec, float(words[hi].start)) if hi < len(words) else end_sec
+                    if next_limit < float(sub_words[-1].end):
+                        next_limit = min(end_sec, max(float(sub_words[-1].end), s_t + MIN_SUB_BLOCK_SEC))
+                    e_t = min(end_sec, cls._find_word_tail_end(sub_words[-1], next_limit, envelope))
+                else:
+                    e_t = min(end_sec, float(sub_words[-1].end))
                 if hi < len(words):
                     next_s = float(words[hi].start)
                     if next_s > s_t + MIN_SUB_BLOCK_SEC:
@@ -383,12 +454,15 @@ class AcousticAligner:
     @classmethod
     def _finalize_split(cls, block: SubtitleBlock, tokens: List[str], words: Optional[List[Word]],
                         cut_indices: List[int], cut_times: List[float], min_words: int,
-                        joiner: str = " ") -> List[SubtitleBlock]:
+                        joiner: str = " ", envelope: Optional[AcousticEnvelope] = None,
+                        mms_tail_follow: bool = True) -> List[SubtitleBlock]:
         if not cut_indices:
             return [block]
         pieces = cls._slice_block(block.start_ms / 1000.0, block.end_ms / 1000.0, tokens, words,
                                   cut_indices, cut_times, joiner,
-                                  words_source=getattr(block, "words_source", ""))
+                                  words_source=getattr(block, "words_source", ""),
+                                  envelope=envelope,
+                                  mms_tail_follow=mms_tail_follow)
         if len(pieces) > 1:
             pieces = cls._heal_orphans(pieces, min_words, joiner)
         return pieces if len(pieces) > 1 else [block]
@@ -897,11 +971,217 @@ class AcousticAligner:
         return cut_indices, cut_times
 
     @classmethod
+    def _measure_mms_boundary(
+        cls,
+        w_curr: Word,
+        w_next: Word,
+        envelope: AcousticEnvelope,
+        min_dwell_sec: float,
+        drop_ratio_thresh: float,
+    ) -> Tuple[float, float, bool, float, float]:
+        """
+        Đo khoảng lặng thật giữa 2 từ MMS-300M:
+        1. Trượt từ `w_curr.end` dọc sườn năng lượng đi xuống để tìm `tail_end` (hết đuôi nguyên âm của từ trước).
+        2. `true_silence = max(0, w_next.start - tail_end)` (kết hợp đáy RMS + FireRedVAD xuyên nhạc nền).
+        Trả về `(eff_silence, drop_ratio, is_valley, tail_end, cut_time)`.
+        """
+        next_start = float(w_next.start)
+        tail_end = cls._find_word_tail_end(w_curr, next_start, envelope)
+        raw_gap = max(0.0, next_start - float(w_curr.end))
+        true_silence = max(0.0, next_start - tail_end)
+
+        hop, rms, noise = envelope.hop_sec, envelope.rms, envelope.noise_floor
+        lo = max((float(w_curr.start) + float(w_curr.end)) * 0.5, float(w_curr.end) - 0.020)
+        hi = min((next_start + float(w_next.end)) * 0.5, next_start + 0.020)
+        s_idx = max(0, int(lo / hop))
+        e_idx = min(len(rms), max(s_idx + 1, int(hi / hop) + 1))
+
+        drop_ratio = 0.0
+        rms_dwell = 0.0
+        if s_idx < len(rms) and e_idx > s_idx:
+            win = rms[s_idx:e_idx]
+            k = int(np.argmin(win))
+            dip_idx = s_idx + k
+            p_s = max(0, dip_idx - int(0.25 / hop))
+            peak_energy = max(float(np.max(rms[p_s:dip_idx + 1])), noise * 1.5)
+            drop_ratio = 1.0 - float(win[k]) / max(1e-5, peak_energy)
+            floor_thresh = noise + 0.35 * (peak_energy - noise)
+            if float(win[k]) <= floor_thresh:
+                l_i, r_i = k, k
+                while l_i > 0 and float(win[l_i - 1]) <= floor_thresh:
+                    l_i -= 1
+                while r_i < len(win) - 1 and float(win[r_i + 1]) <= floor_thresh:
+                    r_i += 1
+                rms_dwell = (r_i - l_i + 1) * hop
+
+        eff_silence = true_silence
+        if drop_ratio >= drop_ratio_thresh * 0.85:
+            eff_silence = max(eff_silence, rms_dwell)
+
+        vad_min, vad_dwell = cls._vad_dip_info(float(w_curr.end), next_start, envelope)
+        has_vad_dip = vad_min is not None and vad_min < 0.35
+        if has_vad_dip:
+            eff_silence = max(eff_silence, vad_dwell)
+            drop_ratio = max(drop_ratio, drop_ratio_thresh)
+
+        is_valley = eff_silence >= min_dwell_sec and (
+            drop_ratio >= drop_ratio_thresh * 0.80
+            or true_silence >= min_dwell_sec
+            or has_vad_dip
+        )
+        cut_time = round(max(tail_end, min(next_start, (tail_end + next_start) * 0.5)), 3)
+        return eff_silence, drop_ratio, is_valley, tail_end, cut_time
+
+    @classmethod
+    def _mms_smart_cuts_with_words(
+        cls,
+        words: List[Word],
+        envelope: AcousticEnvelope,
+        min_dwell_sec: float,
+        drop_ratio_thresh: float,
+        protect_connectors: bool,
+        max_words: int = 0,
+        short_merge_gap_sec: Optional[float] = None,
+        hard_gap_sec: Optional[float] = None,
+    ) -> Tuple[List[int], List[float]]:
+        """
+        Ngắt nhịp tối ưu riêng cho mốc từ chính xác MMS-300M (3 bước theo vật lý âm thanh):
+        1. Dò sườn đi xuống + khoảng lặng thật (`true_silence`) giữa mỗi cặp từ:
+           - Dấu kết câu hoặc lặng >= `hard_gap_sec` (~0.35s) -> tách cứng.
+           - Đáy đi xuống đạt `min_dwell_sec` (hoặc dấu phẩy + nghỉ nhẹ) -> tách tự nhiên (tôn trọng từ nối khi khe ngắn).
+        2. Gần thì gộp, Xa thì giữ: các mảnh ngắn 1-2 từ (vd cảm thán "đó", "thấy chưa", "Ồ") chỉ gộp về phía
+           có khoảng lặng nhỏ hơn nếu khoảng lặng đó < `short_merge_gap` (~0.22s); nếu xa thì giữ độc lập.
+        3. Chỉ chạy DP chẻ mềm bổ sung trên những đoạn nói liền 1 hơi quá dài (>14 từ hoặc >3.5s, hoặc >max_words).
+        """
+        n = len(words)
+        if n < 2:
+            return [], []
+
+        mms_measures = [
+            cls._measure_mms_boundary(words[i], words[i + 1], envelope, min_dwell_sec, drop_ratio_thresh)
+            for i in range(n - 1)
+        ]
+        short_merge_gap = (
+            max(0.0, float(short_merge_gap_sec))
+            if short_merge_gap_sec is not None
+            else max(MMS_SHORT_MERGE_MIN_SEC, min_dwell_sec * 2.5)
+        )
+        eff_hard_gap = (
+            max(min_dwell_sec, float(hard_gap_sec))
+            if hard_gap_sec is not None
+            else max(MMS_HARD_GAP_MIN_SEC, min_dwell_sec * 3.5)
+        )
+
+        # Bước 1: Chọn điểm ngắt theo khoảng lặng thật + dấu câu
+        cut_set: set[int] = set()
+        hard_set: set[int] = set()
+        for i in range(n - 1):
+            eff_sil, _drop, is_valley, _tail, _ct = mms_measures[i]
+            is_sent = _is_sentence_end_token(words[i].word)
+            is_clause = _is_clause_token(words[i].word)
+            if is_sent or eff_sil >= eff_hard_gap:
+                cut_set.add(i)
+                hard_set.add(i)
+                continue
+            if not (is_valley or (is_clause and eff_sil >= min_dwell_sec * 0.5)):
+                continue
+            if protect_connectors and not is_clause:
+                curr_clean = _clean_token(words[i].word)
+                next_clean = _clean_token(words[i + 1].word)
+                is_linked = (
+                    curr_clean in FORWARD_CONNECTORS
+                    or curr_clean in NO_BREAK_WORDS
+                    or f"{curr_clean} {next_clean}" in VIETNAMESE_COMMON_COMPOUNDS
+                    or next_clean in POST_DEPENDENT_WORDS
+                )
+                conn_guard_gap = max(short_merge_gap, min_dwell_sec * 2.0)
+                if is_linked and eff_sil < conn_guard_gap:
+                    continue
+            cut_set.add(i)
+
+        # Bước 2: Gần thì gộp, Xa thì giữ (xử lý cảm thán / mảnh ngắn 1-2 từ theo khoảng cách 2 phía)
+        cuts = sorted(cut_set)
+        changed = short_merge_gap > 0.0
+        while changed and cuts:
+            changed = False
+            bounds = [-1] + cuts + [n - 1]
+            for k in range(len(bounds) - 1):
+                lo, hi = bounds[k] + 1, bounds[k + 1]
+                piece_len = hi - lo + 1
+                piece_end = mms_measures[hi][3] if hi < n - 1 else float(words[hi].end)
+                piece_dur = max(0.0, piece_end - float(words[lo].start))
+                prev_is_sent = lo > 0 and _is_sentence_end_token(words[lo - 1].word)
+                is_short = (
+                    piece_len == 1
+                    or (piece_len == 2 and piece_dur < 0.55 and not prev_is_sent)
+                )
+                if not is_short:
+                    continue
+
+                left_pos = k - 1 if k >= 1 else None
+                right_pos = k if k < len(cuts) else None
+                s_left = mms_measures[lo - 1][0] if left_pos is not None else float("inf")
+                s_right = mms_measures[hi][0] if right_pos is not None else float("inf")
+
+                can_left = left_pos is not None and (lo - 1) not in hard_set and s_left < short_merge_gap
+                can_right = right_pos is not None and hi not in hard_set and s_right < short_merge_gap
+                if not can_left and not can_right:
+                    continue
+
+                if can_left and can_right:
+                    if _is_sentence_end_token(words[hi].word) or _is_clause_token(words[hi].word):
+                        drop_pos = left_pos
+                    else:
+                        drop_pos = left_pos if s_left <= s_right else right_pos
+                elif can_left:
+                    drop_pos = left_pos
+                else:
+                    drop_pos = right_pos
+
+                cuts.pop(drop_pos)
+                changed = True
+                break
+
+        # Bước 3: Chỉ dùng DP chẻ mềm cho các đoạn nói liền 1 hơi quá dài
+        soft_cap = max_words if max_words > 0 else MMS_LONG_SPAN_WORDS
+        legacy_measures = [(m[0], m[1], m[2], m[4]) for m in mms_measures]
+        dwells = [m[0] for m in mms_measures]
+        gap_median = float(np.median(dwells)) if len(dwells) > 2 else 0.080
+        gap_std = max(0.040, float(np.std(dwells))) if len(dwells) > 2 else 0.050
+
+        final_cut_set = set(cuts)
+        bounds = [-1] + cuts + [n - 1]
+        for k in range(len(bounds) - 1):
+            s_idx = bounds[k] + 1
+            e_idx = bounds[k + 1] + 1
+            span_len = e_idx - s_idx
+            span_dur = float(words[e_idx - 1].end) - float(words[s_idx].start)
+            if span_len > soft_cap or span_dur > MMS_LONG_SPAN_SEC:
+                extra = cls._dp_span_cuts(
+                    words,
+                    legacy_measures,
+                    s_idx,
+                    e_idx,
+                    gap_median,
+                    gap_std,
+                    protect_connectors,
+                    max_words=max_words,
+                )
+                final_cut_set.update(extra)
+
+        cut_indices = sorted(final_cut_set)
+        cut_times = [mms_measures[i][4] for i in cut_indices]
+        return cut_indices, cut_times
+
+    @classmethod
     def split_block_by_smart_pacing(cls, block: SubtitleBlock, envelope: Optional[AcousticEnvelope],
                                     min_dwell_sec: float = 0.080, drop_ratio_thresh: float = 0.50,
                                     protect_connectors: bool = True, min_words_per_slice: Optional[int] = None,
-                                    max_words: int = 0) -> List[SubtitleBlock]:
-        """Tách khối theo đáy chữ U + ranh giới từ vựng; start khối đầu và end khối cuối giữ nguyên."""
+                                    max_words: int = 0,
+                                    short_merge_gap_sec: Optional[float] = None,
+                                    hard_gap_sec: Optional[float] = None,
+                                    mms_tail_follow: bool = True) -> List[SubtitleBlock]:
+        """Tách khối theo đáy chữ U + ranh giới từ vựng; ưu tiên luồng tối ưu MMS khi có mốc từ chuẩn MMS."""
         if min_words_per_slice is None:
             min_words_per_slice = int(SMART_PACING_WEIGHTS["min_words"])
         if envelope is None or _is_metadata_block(block):
@@ -913,6 +1193,18 @@ class AcousticAligner:
 
         words = block.words if (block.words and len(block.words) == len(tokens)) else None
         if words:
+            if getattr(block, "words_source", "") == "mms":
+                cut_indices, cut_times = cls._mms_smart_cuts_with_words(
+                    words, envelope, min_dwell_sec, drop_ratio_thresh, protect_connectors,
+                    max_words=max_words,
+                    short_merge_gap_sec=short_merge_gap_sec,
+                    hard_gap_sec=hard_gap_sec,
+                )
+                return cls._finalize_split(
+                    block, tokens, words, cut_indices, cut_times,
+                    min_words=1, joiner=joiner, envelope=envelope,
+                    mms_tail_follow=mms_tail_follow,
+                )
             cut_indices, cut_times = cls._smart_cuts_with_words(
                 words, envelope, min_dwell_sec, drop_ratio_thresh, protect_connectors,
                 min_words_per_slice, max_words=max_words)
@@ -927,7 +1219,10 @@ class AcousticAligner:
     def rechunk_by_smart_pacing(cls, blocks: List[SubtitleBlock], envelope: AcousticEnvelope,
                                 min_dwell_sec: float = 0.080, drop_ratio_thresh: float = 0.50,
                                 protect_connectors: bool = True, min_words_per_slice: Optional[int] = None,
-                                merge_runs: bool = False, max_words: int = 0) -> List[SubtitleBlock]:
+                                merge_runs: bool = False, max_words: int = 0,
+                                short_merge_gap_sec: Optional[float] = None,
+                                hard_gap_sec: Optional[float] = None,
+                                mms_tail_follow: bool = True) -> List[SubtitleBlock]:
         """
         Chẻ các khối theo nhịp thở. Mặc định chỉ chẻ thêm bên trong từng khối: ranh giới khối hiện có là ý đồ biên
         tập của người dùng nên được giữ nguyên.
@@ -939,9 +1234,14 @@ class AcousticAligner:
             return blocks
 
         def split(b: SubtitleBlock) -> List[SubtitleBlock]:
-            return cls.split_block_by_smart_pacing(b, envelope, min_dwell_sec, drop_ratio_thresh,
-                                                   protect_connectors, min_words_per_slice,
-                                                   max_words=max_words)
+            return cls.split_block_by_smart_pacing(
+                b, envelope, min_dwell_sec, drop_ratio_thresh,
+                protect_connectors, min_words_per_slice,
+                max_words=max_words,
+                short_merge_gap_sec=short_merge_gap_sec,
+                hard_gap_sec=hard_gap_sec,
+                mms_tail_follow=mms_tail_follow,
+            )
 
         result: List[SubtitleBlock] = []
         run: List[SubtitleBlock] = []

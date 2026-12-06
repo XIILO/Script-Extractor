@@ -957,6 +957,9 @@ class SubtitleDocumentService:
         scene_cut_aware: bool = False,
         use_mms_align: bool = False,
         mms_only_missing_words: bool = False,
+        short_merge_gap_ms: Optional[int] = None,
+        hard_gap_ms: Optional[int] = None,
+        mms_tail_follow: bool = True,
         offset_start_ms: int = 0,
         offset_end_ms: int = 0,
         auto_snap: bool = False,
@@ -1006,7 +1009,11 @@ class SubtitleDocumentService:
                     protect_connectors, merge_runs, use_vad_pacing=use_vad_pacing,
                     hybrid_max_words=hybrid_max_words, partial_window=partial_win,
                     use_mms_align=use_mms_align,
-                    mms_only_missing_words=mms_only_missing_words)
+                    mms_only_missing_words=mms_only_missing_words,
+                    short_merge_gap_sec=(max(0.0, short_merge_gap_ms / 1000.0) if short_merge_gap_ms is not None else None),
+                    hard_gap_sec=(max(0.040, hard_gap_ms / 1000.0) if hard_gap_ms is not None else None),
+                    mms_tail_follow=bool(mms_tail_follow),
+                )
         elif active_method == "llm":
             from src.processors.semantic_rechunker import rechunk_by_llm
             cpl = int(max_chars_per_line) if max_chars_per_line else 42
@@ -1119,13 +1126,14 @@ class SubtitleDocumentService:
                     prev_b = shifted[-1]
                     if not _is_meta(prev_b) and not getattr(prev_b, "disabled", False):
                         new_s = max(new_s, prev_b.end_ms)
-                new_e = max(new_s + 50, b.end_ms + off_e)
+                min_keep = min(50, max(20, b.end_ms - b.start_ms))
+                new_e = max(new_s + min_keep, b.end_ms + off_e)
                 # Không để mốc kết thúc chèn đè sang khối kế tiếp
                 if idx + 1 < n_res:
                     nxt = result[idx + 1]
                     if not _is_meta(nxt) and not getattr(nxt, "disabled", False):
                         nxt_s = max(0, nxt.start_ms + (off_s if (target_set is None or (idx + 1) in target_set) else 0))
-                        if nxt_s > new_s + 50:
+                        if nxt_s > new_s + min_keep:
                             new_e = min(new_e, nxt_s)
                 if new_s != b.start_ms or new_e != b.end_ms:
                     nb = SubtitleBlock.from_seconds(
@@ -1436,7 +1444,10 @@ class SubtitleDocumentService:
                            hybrid_max_words: int = 0,
                            partial_window: Optional[Tuple[float, float]] = None,
                            use_mms_align: bool = False,
-                           mms_only_missing_words: bool = False) -> List[SubtitleBlock]:
+                           mms_only_missing_words: bool = False,
+                           short_merge_gap_sec: Optional[float] = None,
+                           hard_gap_sec: Optional[float] = None,
+                           mms_tail_follow: bool = True) -> List[SubtitleBlock]:
         """Nhịp thở trên từng clip (sàn nhiễu đo riêng mỗi tệp), rồi quy giờ cục bộ của clip về giờ timeline."""
         from src.audio import media_io
         windows = AssetService.clip_windows([AssetService.clean_unicode_path(p) for p in audio_list])
@@ -1534,7 +1545,11 @@ class SubtitleDocumentService:
                 clip_blocks = AcousticAligner.rechunk_by_smart_pacing(
                     work_clip_blocks, env, min_dwell_sec=min_dwell,
                     drop_ratio_thresh=drop_ratio, protect_connectors=protect_connectors,
-                    merge_runs=merge_runs, max_words=hybrid_max_words)
+                    merge_runs=merge_runs, max_words=hybrid_max_words,
+                    short_merge_gap_sec=short_merge_gap_sec,
+                    hard_gap_sec=hard_gap_sec,
+                    mms_tail_follow=mms_tail_follow,
+                )
                 if hybrid_max_words and hybrid_max_words > 0:
                     # Hybrid DP: chẻ mềm các khối vẫn quá dài sau khi ngắt theo nhịp thở
                     refined: List[SubtitleBlock] = []
