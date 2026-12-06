@@ -73,10 +73,22 @@ def _load_payload(audio_path: str) -> Optional[dict]:
     return payload
 
 
+def _pack_word_row(ws: float, we: float, tok: str, prob: Optional[float] = None) -> List:
+    if prob is not None:
+        return [round(ws, 3), round(we, 3), tok, round(float(prob), 3)]
+    return [round(ws, 3), round(we, 3), tok]
+
+
+def _unpack_word_row(row: List) -> Word:
+    if len(row) >= 4 and row[3] is not None:
+        return Word(start=float(row[0]), end=float(row[1]), word=str(row[2]), probability=float(row[3]))
+    return Word(start=float(row[0]), end=float(row[1]), word=str(row[2]))
+
+
 def save(audio_path: str, chunks: List[dict], source: str = "whisper") -> None:
     """Ghi toàn bộ từ của 1 clip (giờ tính trong chính tệp audio) kèm nguồn căn chỉnh ('mms' | 'whisper')."""
     words = [
-        [round(w.start, 3), round(w.end, 3), w.word.strip()]
+        _pack_word_row(w.start, w.end, w.word.strip(), getattr(w, "probability", None))
         for ch in chunks if not ch.get("metadata_block")
         for w in (ch.get("words") or []) if w.word and w.word.strip()
     ]
@@ -129,7 +141,7 @@ def update_range(
                 continue
             ws = max(0.0, (float(w.start) - offset_sec) * sp)
             we = max(ws, (float(w.end) - offset_sec) * sp)
-            new_words.append([round(ws, 3), round(we, 3), tok])
+            new_words.append(_pack_word_row(ws, we, tok, getattr(w, "probability", None)))
             b_min = ws if b_min is None else min(b_min, ws)
             b_max = we if b_max is None else max(b_max, we)
         if b_min is not None and b_max is not None:
@@ -195,7 +207,7 @@ def load_with_meta(audio_path: str) -> tuple[List[Word], str, List[List[float]]]
     payload = _load_payload(audio_path)
     if payload is None:
         return [], "", []
-    words = [Word(start=float(s), end=float(e), word=str(t)) for s, e, t in payload.get("words", [])]
+    words = [_unpack_word_row(row) for row in payload.get("words", []) if len(row) >= 3]
     src = str(payload.get("aligned_source", "whisper") or "whisper")
     ranges = [[float(a), float(b)] for a, b in (payload.get("mms_ranges") or []) if float(b) > float(a)]
     return words, src, ranges
@@ -230,7 +242,7 @@ def align_block(block: SubtitleBlock, pool: List[Word]) -> Optional[List[Word]]:
     for m in matcher.get_matching_blocks():
         for k in range(m.size):
             src = cands[m.a + k]
-            times[m.b + k] = (src.start, src.end)
+            times[m.b + k] = (src.start, src.end, getattr(src, "probability", None))
     matched = sum(1 for t in times if t is not None)
     if matched / len(tokens) < MIN_MATCH_RATIO:
         return None
@@ -248,10 +260,10 @@ def align_block(block: SubtitleBlock, pool: List[Word]) -> Optional[List[Word]]:
         right = times[j][0] if j < len(tokens) else b_e
         span = max(0.0, right - left) / (j - i)
         for k in range(i, j):
-            times[k] = (left + (k - i) * span, left + (k - i + 1) * span)
+            times[k] = (left + (k - i) * span, left + (k - i + 1) * span, None)
         i = j
 
-    return [Word(start=s, end=max(s, e), word=t) for (s, e), t in zip(times, tokens)]
+    return [Word(start=s, end=max(s, e), word=t, probability=p) for (s, e, p), t in zip(times, tokens)]
 
 
 def attach_words(blocks: List[SubtitleBlock], audio_path: str, offset_sec: float = 0.0,

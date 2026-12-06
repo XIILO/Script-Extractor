@@ -209,6 +209,7 @@ class Word:
     start: float
     end: float
     word: str
+    probability: float | None = None
 
 
 def shift_words(words: list | None, offset_sec: float, speed: float = 1.0) -> list[Word] | None:
@@ -222,7 +223,12 @@ def shift_words(words: list | None, offset_sec: float, speed: float = 1.0) -> li
     for w in words:
         if isinstance(w, dict):
             w = Word(**w)
-        result.append(Word(start=round(w.start / speed + offset_sec, 3), end=round(w.end / speed + offset_sec, 3), word=w.word))
+        result.append(Word(
+            start=round(w.start / speed + offset_sec, 3),
+            end=round(w.end / speed + offset_sec, 3),
+            word=w.word,
+            probability=getattr(w, "probability", None),
+        ))
     return result
 
 

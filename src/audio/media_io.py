@@ -95,8 +95,12 @@ _STRETCH_CACHE = _BoundedLruCache(max_bytes=128 * 1024 * 1024, size_of=lambda ar
 # Đường bao năng lượng RMS (dùng chung cho Transcribe, Smart Rechunk, Text Rechunk, Acoustic Inspector)
 _ENVELOPE_CACHE = _BoundedLruCache(
     max_entries=16,
-    max_bytes=32 * 1024 * 1024,
-    size_of=lambda env: int(env.rms.nbytes) if getattr(env, "rms", None) is not None else 0,
+    max_bytes=48 * 1024 * 1024,
+    size_of=lambda env: (
+        (int(env.rms.nbytes) if getattr(env, "rms", None) is not None else 0)
+        + (int(env.voice_rms.nbytes) if getattr(env, "voice_rms", None) is not None else 0)
+        + (int(env.high_rms.nbytes) if getattr(env, "high_rms", None) is not None else 0)
+    ),
 )
 # Đường xác suất giọng nói FireRedVAD toàn file (10ms/frame ~ 1.4MB/giờ) dùng chung giữa các lần Rechunk
 _VAD_PROBS_CACHE = _BoundedLruCache(
@@ -329,6 +333,10 @@ def get_envelope(file_path: Any, frame_size: int = 320, hop_size: int = 160):
     if env is None:
         return None
     env.rms.flags.writeable = False
+    if env.voice_rms is not None:
+        env.voice_rms.flags.writeable = False
+    if env.high_rms is not None:
+        env.high_rms.flags.writeable = False
     if cache_key is not None:
         _ENVELOPE_CACHE.put(cache_key, env)
     return env.clone()

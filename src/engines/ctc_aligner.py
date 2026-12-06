@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 import unicodedata
@@ -27,6 +28,187 @@ SAMPLE_RATE = 16000
 MODEL_FILENAME = "model_uint8.onnx"
 VOCAB_FILENAME = "vocab.json"
 SPECIAL_TOKENS = {"<blank>", "<pad>", "</s>", "<unk>"}
+
+# Wildcard (<*>) log-prob cho CTC Viterbi (chuẩn bài báo Meta MMS-FA / Torchaudio):
+# - Đầu/cuối cửa sổ (-1.5): hấp thụ tiếng cười / hít thở / nhạc dạo mà không kéo lệch biên từ đầu/cuối.
+# - Giữa các từ (-4.5): hấp thụ tiếng click/tạp âm ngắn mà không bao giờ cướp khung của ký tự khớp thật (-0.05..-1.5).
+EDGE_STAR_LOG_PROB = -1.5
+MID_STAR_LOG_PROB = -4.5
+
+_VI_DIGITS = ("khong", "mot", "hai", "ba", "bon", "nam", "sau", "bay", "tam", "chin")
+_EN_ONES = (
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+)
+_EN_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_VI_DIACRITIC_RE = re.compile(r"[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]", re.IGNORECASE)
+_VI_HINT_WORDS = frozenset({
+    "toi", "ban", "cua", "khong", "nay", "mot", "hai", "ngay", "nam", "trieu",
+    "nghin", "ngan", "dong", "phan", "tram", "voi", "nhung", "duoc", "trong", "cho",
+})
+
+
+def _int_to_vi(n: int) -> str:
+    """Chuyển số nguyên dương (0..999,999,999) sang chuỗi đọc không dấu tiếng Việt để MMS-FA căn âm học."""
+    if n < 0:
+        return "am " + _int_to_vi(-n)
+    if n < 10:
+        return _VI_DIGITS[n]
+    if n < 20:
+        u = n % 10
+        if u == 0:
+            return "muoi"
+        if u == 5:
+            return "muoi lam"
+        return f"muoi {_VI_DIGITS[u]}"
+    if n < 100:
+        t, u = divmod(n, 10)
+        head = f"{_VI_DIGITS[t]} muoi"
+        if u == 0:
+            return head
+        if u == 1:
+            return f"{head} mot"
+        if u == 5:
+            return f"{head} lam"
+        return f"{head} {_VI_DIGITS[u]}"
+    if n < 1000:
+        h, rem = divmod(n, 100)
+        head = f"{_VI_DIGITS[h]} tram"
+        if rem == 0:
+            return head
+        if rem < 10:
+            return f"{head} le {_VI_DIGITS[rem]}"
+        return f"{head} {_int_to_vi(rem)}"
+    if n < 1_000_000:
+        k, rem = divmod(n, 1000)
+        head = f"{_int_to_vi(k)} nghin"
+        if rem == 0:
+            return head
+        if rem < 10:
+            return f"{head} khong tram le {_VI_DIGITS[rem]}"
+        if rem < 100:
+            return f"{head} khong tram {_int_to_vi(rem)}"
+        return f"{head} {_int_to_vi(rem)}"
+    if n < 1_000_000_000:
+        m, rem = divmod(n, 1_000_000)
+        head = f"{_int_to_vi(m)} trieu"
+        if rem == 0:
+            return head
+        if rem < 1000:
+            return f"{head} {_int_to_vi(rem)}"
+        return f"{head} {_int_to_vi(rem)}"
+    return " ".join(_VI_DIGITS[int(ch)] for ch in str(n))
+
+
+def _int_to_en(n: int) -> str:
+    """Chuyển số nguyên (0..999,999,999) sang chuỗi đọc tiếng Anh cho MMS-FA."""
+    if n < 0:
+        return "minus " + _int_to_en(-n)
+    if n < 20:
+        return _EN_ONES[n]
+    if n < 100:
+        t, u = divmod(n, 10)
+        return _EN_TENS[t] if u == 0 else f"{_EN_TENS[t]} {_EN_ONES[u]}"
+    if n < 1000:
+        h, rem = divmod(n, 100)
+        return f"{_EN_ONES[h]} hundred" if rem == 0 else f"{_EN_ONES[h]} hundred {_int_to_en(rem)}"
+    if 1900 <= n <= 2099 and n % 100 != 0 and (n < 2000 or n >= 2010):
+        hi, lo = divmod(n, 100)
+        lo_str = f"oh {_EN_ONES[lo]}" if lo < 10 else _int_to_en(lo)
+        return f"{_int_to_en(hi)} {lo_str}"
+    if n < 1_000_000:
+        k, rem = divmod(n, 1000)
+        return f"{_int_to_en(k)} thousand" if rem == 0 else f"{_int_to_en(k)} thousand {_int_to_en(rem)}"
+    if n < 1_000_000_000:
+        m, rem = divmod(n, 1_000_000)
+        return f"{_int_to_en(m)} million" if rem == 0 else f"{_int_to_en(m)} million {_int_to_en(rem)}"
+    return " ".join(_EN_ONES[int(ch)] for ch in str(n))
+
+
+def _detect_vi_context(tokens: List[str]) -> bool:
+    """Nhận diện nhanh ngữ cảnh tiếng Việt vs tiếng Anh để đọc đúng số trong tầng căn chỉnh."""
+    joined = " ".join(tokens)
+    if _VI_DIACRITIC_RE.search(joined):
+        return True
+    low_words = {re.sub(r"[^a-z]", "", t.lower()) for t in tokens}
+    return bool(low_words & _VI_HINT_WORDS)
+
+
+def _expand_numeric_token(tok: str, is_vi: bool) -> str:
+    """
+    Chuyển token chứa chữ số (250, 2026, 50%, 3.5, $100, 10k, 12:30, 1-5, v2...) sang dạng phát âm
+    ASCII a-z nội bộ cho CTC Viterbi (không làm đổi văn bản hiển thị trên phụ đề).
+    """
+    s = (tok or "").strip().strip(".,;!?\"'()[]{}")
+    if not s or not any(ch.isdigit() for ch in s):
+        return s
+
+    to_words = _int_to_vi if is_vi else _int_to_en
+
+    # Giờ HH:MM (vd 12:30)
+    m_time = re.fullmatch(r"(\d{1,2}):(\d{2})", s)
+    if m_time:
+        hh, mm = int(m_time.group(1)), int(m_time.group(2))
+        if is_vi:
+            return f"{to_words(hh)} gio" if mm == 0 else f"{to_words(hh)} gio {to_words(mm)}"
+        return f"{to_words(hh)} oclock" if mm == 0 else f"{to_words(hh)} {to_words(mm)}"
+
+    # Khoảng a-b (vd 1-5) hoặc ngày dd/mm (vd 20/11)
+    m_range = re.fullmatch(r"(\d{1,4})([-–/])(\d{1,4})", s)
+    if m_range:
+        a, sep, b = int(m_range.group(1)), m_range.group(2), int(m_range.group(3))
+        mid = ("den" if is_vi else "to") if sep in ("-", "–") else ("thang" if is_vi and a <= 31 and b <= 12 else "")
+        return f"{to_words(a)} {mid} {to_words(b)}".strip()
+
+    # Tiền tệ đầu chuỗi ($100, €50) + hậu tố (%, đ, d, k, m, b, kg, cm, km, ms, gb...)
+    prefix_word = ""
+    if s[0] == "$":
+        prefix_word = "do la" if is_vi else "dollars"
+        s = s[1:]
+    elif s[0] == "€":
+        prefix_word = "o ro" if is_vi else "euros"
+        s = s[1:]
+    elif s[0] == "£":
+        prefix_word = "bang" if is_vi else "pounds"
+        s = s[1:]
+
+    suffix_map_vi = {
+        "%": "phan tram", "đ": "dong", "vnd": "dong", "k": "nghin", "m": "trieu",
+        "b": "ty", "h": "gio", "s": "giay", "ms": "mili giay", "kg": "ki lo gam",
+        "g": "gam", "km": "ki lo met", "cm": "xen ti met", "mm": "mi li met",
+        "gb": "ghi ga bai", "mb": "me ga bai",
+    }
+    suffix_map_en = {
+        "%": "percent", "k": "thousand", "m": "million", "b": "billion",
+        "h": "hours", "s": "seconds", "ms": "milliseconds", "kg": "kilograms",
+        "km": "kilometers", "cm": "centimeters", "mm": "millimeters",
+        "gb": "gigabytes", "mb": "megabytes",
+    }
+    m_num = re.fullmatch(r"(\d+(?:[.,]\d+)*)([%a-zA-ZđĐ]*)", s)
+    if m_num:
+        num_str, suf_raw = m_num.group(1), m_num.group(2).lower()
+        # Phân biệt dấu phân cách hàng nghìn (1.000 / 250,000) với dấu thập phân (3.5 / 3,5)
+        if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", num_str):
+            spoken_num = to_words(int(re.sub(r"[.,]", "", num_str)))
+        elif re.fullmatch(r"\d+[.,]\d+", num_str):
+            ip, fp = re.split(r"[.,]", num_str, maxsplit=1)
+            dot_word = "phay" if is_vi else "point"
+            frac_spoken = (
+                to_words(int(fp))
+                if len(fp) <= 2 and not fp.startswith("0")
+                else " ".join(to_words(int(d)) for d in fp)
+            )
+            spoken_num = f"{to_words(int(ip))} {dot_word} {frac_spoken}"
+        else:
+            spoken_num = to_words(int(re.sub(r"\D", "", num_str)))
+
+        smap = suffix_map_vi if is_vi else suffix_map_en
+        suf_word = smap.get(suf_raw, suf_raw)
+        parts = [p for p in (spoken_num, suf_word, prefix_word) if p]
+        return " ".join(parts)
+
+    # Token pha chữ và số (vd v2, 3D, MP4, A1): chuyển từng cụm chữ số nội tuyến
+    return re.sub(r"\d+", lambda m: f" {to_words(int(m.group(0)))} ", s)
 
 MMS_FA_REPO = "onnx-community/mms-300m-1130-forced-aligner-ONNX"
 MMS_FA_BASE_URL = f"https://huggingface.co/{MMS_FA_REPO}/resolve/main"
@@ -179,11 +361,12 @@ class CTCForcedAligner:
             cls._session_cache[model_dir] = entry
             return entry
 
-    def _normalize_word(self, word: str) -> str:
-        """Chuẩn hoá từ (bỏ dấu tiếng Việt/Latin, giữ đ->d, bỏ dấu câu) về tập ký tự vocab MMS-FA."""
+    def _normalize_word(self, word: str, *, is_vi: bool = True) -> str:
+        """Chuẩn hoá từ (bỏ dấu tiếng Việt/Latin, giữ đ->d, đọc số/tiền/%, bỏ dấu câu) về tập ký tự vocab MMS-FA."""
         if not word:
             return ""
-        w = word.replace("đ", "d").replace("Đ", "d").lower()
+        raw = _expand_numeric_token(word, is_vi=is_vi) if any(ch.isdigit() for ch in word) else word
+        w = raw.replace("đ", "d").replace("Đ", "d").lower()
         decomposed = unicodedata.normalize("NFKD", w)
         chars = [
             ch for ch in decomposed
@@ -192,12 +375,12 @@ class CTCForcedAligner:
         return "".join(chars)
 
     def is_alignable_text(self, text: str) -> bool:
-        """Kiểm tra văn bản có đủ ký tự Latin/Việt thuộc vocab MMS-FA không (bảo vệ đoạn CJK/phi-Latin)."""
-        alpha_chars = [ch for ch in (text or "") if ch.isalpha()]
-        if not alpha_chars:
+        """Kiểm tra văn bản có đủ ký tự Latin/Việt hoặc số thuộc vocab MMS-FA không (bảo vệ đoạn CJK/phi-Latin)."""
+        alnum_chars = [ch for ch in (text or "") if ch.isalnum()]
+        if not alnum_chars:
             return False
-        supported = sum(1 for ch in alpha_chars if self._normalize_word(ch))
-        return (supported / len(alpha_chars)) >= 0.5
+        supported = sum(1 for ch in alnum_chars if ch.isdigit() or self._normalize_word(ch))
+        return (supported / len(alnum_chars)) >= 0.5
 
     @staticmethod
     def _log_softmax(logits: np.ndarray) -> np.ndarray:
@@ -210,9 +393,13 @@ class CTCForcedAligner:
         log_probs: np.ndarray,
         target_ids: List[int],
         blank_id: int = 0,
+        *,
+        edge_star_log_prob: Optional[float] = EDGE_STAR_LOG_PROB,
+        mid_star_log_prob: Optional[float] = MID_STAR_LOG_PROB,
     ) -> List[Tuple[int, int, float]]:
         """
-        Thuật toán CTC Viterbi: khớp chuỗi ký tự `target_ids` vào ma trận `log_probs` [T, V].
+        Thuật toán CTC Viterbi (có wildcard `<*>` hấp thụ tạp âm/tiếng cười + cấp phát sẵn buffer tăng tốc 2-3x):
+        khớp chuỗi ký tự `target_ids` vào ma trận `log_probs` [T, V].
         Trả về danh sách (start_frame, end_frame, mean_prob) tương ứng từng ký tự trong `target_ids`.
         """
         T = int(log_probs.shape[0])
@@ -230,41 +417,56 @@ class CTCForcedAligner:
             step = T / float(L)
             return [(int(i * step), max(int(i * step) + 1, int((i + 1) * step)), 0.5) for i in range(L)]
 
-        neg_inf = -1e9
+        # Tính trước toàn bộ ma trận phát xạ [T, S] ngoài vòng lặp + gắn wildcard `<*>` ở blank đầu/cuối & giữa
+        emit_mat = np.ascontiguousarray(log_probs[:, ext], dtype=np.float32)
+        if edge_star_log_prob is not None:
+            edge_floor = np.float32(edge_star_log_prob)
+            np.maximum(emit_mat[:, 0], edge_floor, out=emit_mat[:, 0])
+            if S > 1:
+                np.maximum(emit_mat[:, S - 1], edge_floor, out=emit_mat[:, S - 1])
+        if mid_star_log_prob is not None and S > 3:
+            mid_floor = np.float32(mid_star_log_prob)
+            np.maximum(emit_mat[:, 2:S - 1:2], mid_floor, out=emit_mat[:, 2:S - 1:2])
+
+        neg_inf = np.float32(-1e9)
         dp = np.full(S, neg_inf, dtype=np.float32)
-        dp[0] = log_probs[0, ext[0]]
+        dp[0] = emit_mat[0, 0]
         if S > 1:
-            dp[1] = log_probs[0, ext[1]]
+            dp[1] = emit_mat[0, 1]
 
         backptr = np.zeros((T, S), dtype=np.int16)
         can_skip = np.zeros(S, dtype=bool)
         if S > 2:
             can_skip[2:] = (ext[2:] != blank_id) & (ext[2:] != ext[:-2])
 
+        # Cấp phát sẵn toàn bộ mảng làm việc 1 lần ngoài vòng lặp -> 0 cấp phát/khung hình
         idx_all = np.arange(S, dtype=np.int16)
+        idx_m1 = np.maximum(0, idx_all - 1)
+        idx_m2 = np.maximum(0, idx_all - 2)
+        step1 = np.full(S, neg_inf, dtype=np.float32)
+        step2 = np.full(S, neg_inf, dtype=np.float32)
+        best = np.empty(S, dtype=np.float32)
+        src = np.empty(S, dtype=np.int16)
+        m1 = np.empty(S, dtype=bool)
+        m2 = np.empty(S, dtype=bool)
+        skip_slice = can_skip[2:]
+
         for t in range(1, T):
-            emit = log_probs[t, ext]
-            stay = dp
-            step1 = np.empty(S, dtype=np.float32)
-            step1[0] = neg_inf
+            np.copyto(best, dp)
+            np.copyto(src, idx_all)
+
             step1[1:] = dp[:-1]
+            np.greater(step1, best, out=m1)
+            best[m1] = step1[m1]
+            src[m1] = idx_m1[m1]
 
-            step2 = np.full(S, neg_inf, dtype=np.float32)
-            step2[2:] = np.where(can_skip[2:], dp[:-2], neg_inf)
+            if S > 2:
+                step2[2:] = np.where(skip_slice, dp[:-2], neg_inf)
+                np.greater(step2, best, out=m2)
+                best[m2] = step2[m2]
+                src[m2] = idx_m2[m2]
 
-            # Chọn nhánh lớn nhất trong {stay (0), step1 (1), step2 (2)}
-            best = stay
-            src = idx_all.copy()
-
-            m1 = step1 > best
-            best = np.where(m1, step1, best)
-            src = np.where(m1, np.maximum(0, idx_all - 1), src)
-
-            m2 = step2 > best
-            best = np.where(m2, step2, best)
-            src = np.where(m2, np.maximum(0, idx_all - 2), src)
-
-            dp = best + emit
+            np.add(best, emit_mat[t], out=dp)
             backptr[t] = src
 
         # Chọn trạng thái kết thúc tốt nhất (blank cuối hoặc ký tự cuối)
@@ -340,10 +542,11 @@ class CTCForcedAligner:
         T = int(log_probs.shape[0])
         frame_dur = (e_pad - s_pad) / float(T)
 
+        is_vi = _detect_vi_context(raw_tokens)
         target_ids: List[int] = []
         word_char_ranges: List[Optional[Tuple[int, int]]] = []
         for tok in raw_tokens:
-            norm_w = self._normalize_word(tok)
+            norm_w = self._normalize_word(tok, is_vi=is_vi)
             if norm_w:
                 c_start = len(target_ids)
                 for ch in norm_w:
@@ -375,18 +578,20 @@ class CTCForcedAligner:
         for idx, tok in enumerate(raw_tokens):
             val = aligned_times[idx]
             if val is not None:
-                ws, we, _prob = val
+                ws, we, prob = val
+                w_prob: Optional[float] = round(max(0.0, min(1.0, float(prob))), 3)
             else:
                 prev_end = max((aligned_times[j][1] for j in range(idx - 1, -1, -1) if aligned_times[j] is not None), default=seg_start)
                 next_start = next((aligned_times[j][0] for j in range(idx + 1, n) if aligned_times[j] is not None), seg_end)
                 ws = prev_end
                 we = max(ws + 0.08, min(next_start, ws + 0.25) if next_start > ws else ws + 0.15)
+                w_prob = None
 
             if words_out and ws < words_out[-1].end:
                 ws = words_out[-1].end
                 we = max(ws + 0.02, we)
 
-            words_out.append(Word(word=tok, start=round(ws, 3), end=round(we, 3)))
+            words_out.append(Word(word=tok, start=round(ws, 3), end=round(we, 3), probability=w_prob))
 
         return words_out
 

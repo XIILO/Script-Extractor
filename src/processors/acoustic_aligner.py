@@ -32,10 +32,20 @@ BOUNDARY_SEARCH_SEC = 0.150
 ALIGNED_BOUNDARY_PAD_SEC = 0.045
 # Ngưỡng cho luồng tối ưu riêng mốc từ chuẩn MMS-300M (Start MMS + End theo sườn đi xuống + Gần gộp / Xa tách)
 MMS_TAIL_MAX_SEC = 0.220
+MMS_FRICATIVE_LEAD_MAX_SEC = 0.040  # Tối đa lùi 40ms để bắt trọn phụ âm xát vô thanh mở đầu (s, x, th, kh, ph, ch, tr, f, sh, h)
 MMS_SHORT_MERGE_MIN_SEC = 0.220
 MMS_HARD_GAP_MIN_SEC = 0.350
 MMS_LONG_SPAN_WORDS = 14
 MMS_LONG_SPAN_SEC = 3.50
+_VOICELESS_FRICATIVE_PREFIXES = ("sh", "th", "kh", "ph", "ch", "tr", "s", "x", "f", "h")
+
+
+def _voice_channel(envelope: AcousticEnvelope) -> Tuple[np.ndarray, float]:
+    """Ưu tiên đường bao dải giọng nói 250-3400Hz (loại tiếng bass nhạc nền/ù quạt); fallback về RMS toàn dải."""
+    v_rms = getattr(envelope, "voice_rms", None)
+    if v_rms is not None and len(v_rms) == len(envelope.rms):
+        return v_rms, float(getattr(envelope, "voice_noise_floor", envelope.noise_floor))
+    return envelope.rms, float(envelope.noise_floor)
 
 # Trọng số chấm điểm chế độ Nhịp thở thông minh: gom 1 chỗ để dò tự động bằng tools/eval_segmentation.py
 # (so với SRT do người dùng ngắt tay) thay vì chỉnh tay từng con số rải trong code.
@@ -348,7 +358,8 @@ class AcousticAligner:
         if not _has_envelope(envelope) or cap <= base_end:
             return min(float(limit_sec), base_end)
 
-        hop, rms, noise = envelope.hop_sec, envelope.rms, envelope.noise_floor
+        hop = envelope.hop_sec
+        rms, noise = _voice_channel(envelope)
         if cap - base_end < hop:
             return cap
 
@@ -387,6 +398,49 @@ class AcousticAligner:
         return min(cap, base_end + 0.040)
 
     @classmethod
+    def _refine_fricative_onset(
+        cls,
+        w_first: Word,
+        floor_limit_sec: float,
+        envelope: Optional[AcousticEnvelope],
+    ) -> float:
+        """
+        Tinh chỉnh mốc bắt đầu cho từ mở đầu bằng phụ âm xát vô thanh (s, x, th, kh, ph, ch, tr, f, sh, h):
+        xung CTC đôi khi nổ chậm 20-35ms ở nguyên âm sau; kiểm tra năng lượng dải cao (2000-6500Hz) liền trước
+        `w_first.start` (lùi tối đa 40ms, không bao giờ đè qua `floor_limit_sec`) để bắt trọn hơi bật đầu.
+        """
+        base_start = float(w_first.start)
+        if not _has_envelope(envelope):
+            return max(float(floor_limit_sec), base_start)
+        hi_rms = getattr(envelope, "high_rms", None)
+        if hi_rms is None or len(hi_rms) == 0:
+            return max(float(floor_limit_sec), base_start)
+
+        clean = _clean_token(w_first.word)
+        if not clean or not clean.startswith(_VOICELESS_FRICATIVE_PREFIXES):
+            return max(float(floor_limit_sec), base_start)
+
+        hop = envelope.hop_sec
+        low_cap = max(float(floor_limit_sec), base_start - MMS_FRICATIVE_LEAD_MAX_SEC)
+        if base_start - low_cap < hop:
+            return max(float(floor_limit_sec), base_start)
+
+        hi_noise = float(getattr(envelope, "high_noise_floor", 0.002))
+        hi_thresh = max(hi_noise * 2.4, 0.008)
+
+        idx0 = min(len(hi_rms) - 1, max(0, int(round(base_start / hop))))
+        idx_min = max(0, int(round(low_cap / hop)))
+        best_idx = idx0
+        for idx in range(idx0 - 1, idx_min - 1, -1):
+            if float(hi_rms[idx]) >= hi_thresh:
+                best_idx = idx
+            else:
+                break
+        if best_idx < idx0:
+            return max(low_cap, best_idx * hop)
+        return max(float(floor_limit_sec), base_start)
+
+    @classmethod
     def _slice_block(cls, start_sec: float, end_sec: float, tokens: List[str], words: Optional[List[Word]],
                      cut_indices: List[int], cut_times: List[float], joiner: str = " ",
                      words_source: str = "", envelope: Optional[AcousticEnvelope] = None,
@@ -410,9 +464,11 @@ class AcousticAligner:
                 continue
             if has_words:
                 sub_words = words[lo:hi]
-                s_t = max(start_sec, float(sub_words[0].start))
-                if result:
-                    s_t = max(s_t, result[-1].end_ms / 1000.0)
+                prev_limit = max(start_sec, result[-1].end_ms / 1000.0) if result else start_sec
+                if use_mms_tail:
+                    s_t = cls._refine_fricative_onset(sub_words[0], prev_limit, envelope)
+                else:
+                    s_t = max(prev_limit, float(sub_words[0].start))
                 if use_mms_tail:
                     next_limit = min(end_sec, float(words[hi].start)) if hi < len(words) else end_sec
                     if next_limit < float(sub_words[-1].end):
@@ -990,7 +1046,8 @@ class AcousticAligner:
         raw_gap = max(0.0, next_start - float(w_curr.end))
         true_silence = max(0.0, next_start - tail_end)
 
-        hop, rms, noise = envelope.hop_sec, envelope.rms, envelope.noise_floor
+        hop = envelope.hop_sec
+        rms, noise = _voice_channel(envelope)
         lo = max((float(w_curr.start) + float(w_curr.end)) * 0.5, float(w_curr.end) - 0.020)
         hi = min((next_start + float(w_next.end)) * 0.5, next_start + 0.020)
         s_idx = max(0, int(lo / hop))

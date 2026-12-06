@@ -483,8 +483,17 @@ def inspect_subtitles_with_acoustics(
                         w_item["gap_drop_ratio"] = round(
                             float(AcousticAligner.get_valley_depth_ratio(w.end, b.words[wi + 1].start, envelope)), 3
                         )
+                    if getattr(w, "probability", None) is not None:
+                        w_item["probability"] = round(float(w.probability), 3)
                     bw_list.append(w_item)
                 entry["block_words"] = bw_list
+                low_conf = [
+                    {"word": w.word.strip(), "start_ms": int(round(w.start * 1000.0)), "probability": round(float(w.probability), 3)}
+                    for w in b.words
+                    if getattr(w, "probability", None) is not None and float(w.probability) < 0.25
+                ]
+                if low_conf:
+                    entry["low_confidence_words"] = low_conf
 
             if raw_words:
                 pad_s = (b.start_ms - 150) / 1000.0
