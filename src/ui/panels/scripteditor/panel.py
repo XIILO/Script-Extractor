@@ -323,7 +323,8 @@ class ScriptEditorPanel(QWidget):
                 self._set_doc_editor_text(self.vm._build_document_text())
             self.virtual_list.selected_indices = {new_idx}
             self.virtual_list._render_viewport()
-            event_bus.notify.emit("success", f"Đã cắt khối tại {pos / 1000.0:.2f}s (Phím C)", 1500)
+            actual_s = self.vm.blocks[new_idx].start_ms / 1000.0 if 0 <= new_idx < len(self.vm.blocks) else (pos / 1000.0)
+            event_bus.notify.emit("success", f"Đã cắt khối · khối mới bắt đầu tại {actual_s:.2f}s (Phím C)", 1500)
         else:
             event_bus.notify.emit("info", "Không có khối phụ đề hoạt động nào tại Playhead để cắt", 1200)
 

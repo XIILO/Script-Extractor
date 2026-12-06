@@ -679,12 +679,29 @@ class SystemSettingsDialog(QDialog):
         except Exception:
             mms_ok = False
         self.chk_rc_mms = AppleSwitch()
-        self.chk_rc_mms.setEnabled(mms_ok)
+        self.btn_dl_mms = QPushButton("Tải ngay (~303 MB)")
+        self.btn_dl_mms.setCursor(Qt.PointingHandCursor)
+        self.btn_dl_mms.setFixedHeight(26)
+        self.btn_dl_mms.setVisible(not mms_ok)
+        self.btn_dl_mms.clicked.connect(self._action_download_mms_model)
+        mms_ctrl_box = QWidget()
+        mms_ctrl_lay = QHBoxLayout(mms_ctrl_box)
+        mms_ctrl_lay.setContentsMargins(0, 0, 0, 0)
+        mms_ctrl_lay.setSpacing(8)
+        mms_ctrl_lay.addWidget(self.btn_dl_mms)
+        mms_ctrl_lay.addWidget(self.chk_rc_mms)
+
         mms_desc = (
             "Whisper chỉ nhả chữ thuần, MMS-300M căn mốc từng từ (~15–25ms) 1 lần và lưu cache cho mọi thao tác."
             if mms_ok
-            else "Chưa có model MMS-300M tại models/aligner/mms_fa (tự dùng Whisper DTW dự phòng)."
+            else "Chưa tải trên máy — tự tải ~303 MB ở lần chạy đầu tiên (hoặc bấm Tải ngay)."
         )
+        mms_row = self._row(
+            "Forced Alignment (MMS-300M)",
+            mms_desc,
+            mms_ctrl_box,
+        )
+        self._lbl_rc_mms_desc = mms_row.findChild(QLabel, "settingsHint")
 
         self._add_group(lay, "Tự động & Phương pháp", [
             self._row(
@@ -692,11 +709,7 @@ class SystemSettingsDialog(QDialog):
                 "Tự động chia lại câu bằng cấu hình dưới đây ngay khi trích xuất AI xong.",
                 self.chk_rc_auto_after_gen,
             ),
-            self._row(
-                "Forced Alignment (MMS-300M)",
-                mms_desc,
-                self.chk_rc_mms,
-            ),
+            mms_row,
             self._row(
                 "Phương pháp chia câu",
                 "Chọn cách ngắt khối mặc định cho cả tự động lẫn thủ công.",
@@ -930,7 +943,21 @@ class SystemSettingsDialog(QDialog):
             self.spin_rc_drop.setValue(int(round(float(rc.get("drop_ratio", 0.80)) * 100)))
             self.spin_rc_cap.setValue(int(rc.get("hybrid_max_words", 8)))
             self.chk_rc_vad.setChecked(bool(rc.get("use_vad_pacing", True)) and self.chk_rc_vad.isEnabled())
-            self.chk_rc_mms.setChecked(bool(rc.get("use_mms_align", True)) and self.chk_rc_mms.isEnabled())
+            self.chk_rc_mms.setChecked(bool(rc.get("use_mms_align", True)))
+            if hasattr(self, "btn_dl_mms") and getattr(self, "_mms_dl_signals", None) is None:
+                try:
+                    from src.core.types import RuntimePaths
+                    from src.engines.ctc_aligner import CTCForcedAligner
+                    mms_ready = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
+                except Exception:
+                    mms_ready = False
+                self.btn_dl_mms.setVisible(not mms_ready)
+                if getattr(self, "_lbl_rc_mms_desc", None) is not None:
+                    self._lbl_rc_mms_desc.setText(
+                        "Whisper chỉ nhả chữ thuần, MMS-300M căn mốc từng từ (~15–25ms) 1 lần và lưu cache cho mọi thao tác."
+                        if mms_ready
+                        else "Chưa tải trên máy — tự tải ~303 MB ở lần chạy đầu tiên (hoặc bấm Tải ngay)."
+                    )
             self.chk_rc_protect.setChecked(bool(rc.get("protect_connectors", True)))
 
             self.spin_rc_text_words.setValue(int(rc.get("max_words", 14)))
@@ -1021,6 +1048,63 @@ class SystemSettingsDialog(QDialog):
             QMessageBox.information(self, "Thành công", f"Đã đồng bộ Extension tới Premiere Pro:\n{path}")
         else:
             QMessageBox.warning(self, "Thất bại", f"Không thể cài đặt Extension:\n{msg}")
+
+    def _action_download_mms_model(self):
+        from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+        from src.core.types import RuntimePaths
+        from src.engines.ctc_aligner import CTCForcedAligner
+
+        if not hasattr(self, "btn_dl_mms") or not self.btn_dl_mms.isEnabled():
+            return
+        self.btn_dl_mms.setEnabled(False)
+        self.btn_dl_mms.setText("Đang kết nối...")
+
+        class _DlSignals(QObject):
+            progress = Signal(str)
+            done = Signal(bool, str)
+
+        class _DlTask(QRunnable):
+            def __init__(self, sigs):
+                super().__init__()
+                self.sigs = sigs
+
+            def run(self):
+                try:
+                    CTCForcedAligner.ensure_downloaded(
+                        RuntimePaths.detect().model_dir,
+                        on_progress=lambda msg: self.sigs.progress.emit(msg),
+                    )
+                    self.sigs.done.emit(True, "")
+                except Exception as ex:
+                    self.sigs.done.emit(False, str(ex))
+
+        sigs = _DlSignals(self)
+        self._mms_dl_signals = sigs
+
+        def _on_prog(msg: str):
+            if hasattr(self, "btn_dl_mms"):
+                short = msg.replace("Đang tải model MMS-300M ", "").strip("().")
+                self.btn_dl_mms.setText(short[:24] or "Đang tải...")
+
+        def _on_done(ok: bool, err: str):
+            self._mms_dl_signals = None
+            if ok:
+                if hasattr(self, "btn_dl_mms"):
+                    self.btn_dl_mms.setVisible(False)
+                if getattr(self, "_lbl_rc_mms_desc", None) is not None:
+                    self._lbl_rc_mms_desc.setText(
+                        "Whisper chỉ nhả chữ thuần, MMS-300M căn mốc từng từ (~15–25ms) 1 lần và lưu cache cho mọi thao tác."
+                    )
+                event_bus.notify.emit("success", "Đã tải xong model MMS-300M Forced Alignment.", 3000)
+            else:
+                if hasattr(self, "btn_dl_mms"):
+                    self.btn_dl_mms.setEnabled(True)
+                    self.btn_dl_mms.setText("Thử tải lại")
+                event_bus.notify.emit("warning", f"Tải model MMS-300M thất bại: {err}", 4000)
+
+        sigs.progress.connect(_on_prog)
+        sigs.done.connect(_on_done)
+        QThreadPool.globalInstance().start(_DlTask(sigs))
 
     def _action_check_update(self):
         UpdateController().check_updates(

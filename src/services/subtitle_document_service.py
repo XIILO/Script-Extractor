@@ -204,6 +204,10 @@ class SubtitleDocumentService:
             if c.isalpha():
                 part2 = part2[:i] + c.upper() + part2[i + 1:]
                 break
+        if w2:
+            t2 = block_tokens(part2)[0]
+            if len(t2) == len(w2):
+                w2 = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(w2, t2)]
 
         matches = list(re.finditer(r"\S+", target.text))
         if len(matches) >= 2 and split_tok_count > 0:
@@ -245,11 +249,25 @@ class SubtitleDocumentService:
 
         target_idx, _char_pos, part1, part2, w1, w2 = resolved
         target = blocks[target_idx]
+        start_ms = target.start_ms
+        end_ms = target.end_ms
 
         w_src = getattr(target, "words_source", "")
+        if w1 and w2:
+            # Dùng chính xác mốc kết thúc từ cuối phần 1 & mốc bắt đầu từ đầu phần 2 (tự dịch khối tách ra về đúng start của từ)
+            end1_ms = max(start_ms + 50, min(end_ms - 50, int(round(w1[-1].end * 1000))))
+            start2_ms = max(start_ms + 50, min(end_ms - 50, int(round(w2[0].start * 1000))))
+            if start2_ms < end1_ms:
+                mid_ms = max(start_ms + 50, min(end_ms - 50, (end1_ms + start2_ms) // 2))
+                end1_ms = mid_ms
+                start2_ms = mid_ms
+        else:
+            end1_ms = cut_time_ms
+            start2_ms = cut_time_ms
+
         block1 = SubtitleBlock(
             start=target.start,
-            end=SubtitleBlock.ms_to_srt_time(cut_time_ms),
+            end=SubtitleBlock.ms_to_srt_time(end1_ms),
             text=part1,
             is_metadata=target.is_metadata,
             words=w1,
@@ -259,7 +277,7 @@ class SubtitleDocumentService:
             disabled=target.disabled,
         )
         block2 = SubtitleBlock(
-            start=SubtitleBlock.ms_to_srt_time(cut_time_ms),
+            start=SubtitleBlock.ms_to_srt_time(start2_ms),
             end=target.end,
             text=part2,
             is_metadata=target.is_metadata,
@@ -1058,7 +1076,11 @@ class SubtitleDocumentService:
             return blocks
         models_root = RuntimePaths.detect().model_dir
         if not CTCForcedAligner.is_available(models_root):
-            return blocks
+            try:
+                CTCForcedAligner.ensure_downloaded(models_root)
+            except Exception as ex:
+                logger.warning(f"[Rechunk] Không tải được model MMS-300M ({ex}), dùng mốc hiện có.")
+                return blocks
 
         windows = AssetService.clip_windows([AssetService.clean_unicode_path(p) for p in audio_list])
         if len(audio_list) == 1 and AssetService.is_identity_window(windows[0]):
@@ -1237,6 +1259,8 @@ class SubtitleDocumentService:
                             from src.core.types import RuntimePaths
                             from src.engines.ctc_aligner import CTCForcedAligner
                             models_root = RuntimePaths.detect().model_dir
+                            if not CTCForcedAligner.is_available(models_root):
+                                CTCForcedAligner.ensure_downloaded(models_root)
                             if CTCForcedAligner.is_available(models_root):
                                 t_mms = time.perf_counter()
                                 aligner = CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root))

@@ -6,13 +6,16 @@ Sử dụng mô hình Meta MMS-300M Forced Alignment (`model_uint8.onnx` + `voca
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import threading
 import time
 import unicodedata
-from typing import Dict, List, Optional, Tuple
+import urllib.error
+import urllib.request
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -25,11 +28,19 @@ MODEL_FILENAME = "model_uint8.onnx"
 VOCAB_FILENAME = "vocab.json"
 SPECIAL_TOKENS = {"<blank>", "<pad>", "</s>", "<unk>"}
 
+MMS_FA_REPO = "onnx-community/mms-300m-1130-forced-aligner-ONNX"
+MMS_FA_BASE_URL = f"https://huggingface.co/{MMS_FA_REPO}/resolve/main"
+MMS_FA_FILES: Tuple[Tuple[str, str, str, int], ...] = (
+    (VOCAB_FILENAME, "vocab.json", "0ff83fc9d044537f7c72d92db15b04917f1e50cada799957963bca61e4305971", 351),
+    (MODEL_FILENAME, "onnx/model_uint8.onnx", "dc79e3bd48bffa9b4fb850d6195710d4eeb13e2fdf1f521eccbca512ab530254", 317341762),
+)
+
 
 class CTCForcedAligner:
     """Căn chỉnh mốc từ bằng CTC Viterbi trên ONNX Runtime."""
 
     _session_lock = threading.Lock()
+    _download_lock = threading.Lock()
     _session_cache: Dict[str, Tuple[object, Dict[str, int], int]] = {}
 
     def __init__(self, model_dir: str, cpu_threads: int = 0):
@@ -49,6 +60,91 @@ class CTCForcedAligner:
             os.path.isfile(os.path.join(d, MODEL_FILENAME))
             and os.path.isfile(os.path.join(d, VOCAB_FILENAME))
         )
+
+    @classmethod
+    def ensure_downloaded(
+        cls,
+        models_root: str,
+        on_progress: Optional[Callable[[str], None]] = None,
+        cancel_event: object = None,
+        timeout: float = 30.0,
+    ) -> str:
+        """
+        Tự động tải bộ model MMS-300M (vocab.json + model_uint8.onnx ~303 MB) nếu máy khách chưa có.
+        Ghi file tạm `.part`, kiểm tra SHA-256 trước khi hoán đổi atomic để không bao giờ để lại tệp hỏng.
+        """
+        target_dir = cls.default_model_dir(models_root)
+        if cls.is_available(models_root):
+            return target_dir
+
+        with cls._download_lock:
+            if cls.is_available(models_root):
+                return target_dir
+            os.makedirs(target_dir, exist_ok=True)
+            for fname, remote_rel, expected_sha, approx_size in MMS_FA_FILES:
+                dst = os.path.join(target_dir, fname)
+                if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+                    continue
+                url = f"{MMS_FA_BASE_URL}/{remote_rel}"
+                part_path = dst + ".part"
+                last_err: Optional[Exception] = None
+                for attempt in range(3):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError("Đã hủy tải model MMS-300M.")
+                    try:
+                        if on_progress:
+                            on_progress(f"Đang tải model MMS-300M ({fname})...")
+                        logger.info(f"[CTCAligner] Đang tải '{fname}' từ {url} -> '{target_dir}'")
+                        req = urllib.request.Request(url, headers={"User-Agent": "ScriptExtractor/1.0"})
+                        h = hashlib.sha256()
+                        downloaded = 0
+                        last_emit = 0.0
+                        with urllib.request.urlopen(req, timeout=timeout) as resp, open(part_path, "wb") as out_f:
+                            total = int(resp.headers.get("Content-Length") or approx_size or 0)
+                            while True:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise InterruptedError("Đã hủy tải model MMS-300M.")
+                                chunk = resp.read(262144)
+                                if not chunk:
+                                    break
+                                out_f.write(chunk)
+                                h.update(chunk)
+                                downloaded += len(chunk)
+                                now = time.monotonic()
+                                if on_progress and total > 1024 * 1024 and (now - last_emit >= 0.25 or downloaded >= total):
+                                    pct = min(100, int(downloaded * 100 / total))
+                                    mb_done = downloaded / (1024 * 1024)
+                                    mb_tot = total / (1024 * 1024)
+                                    on_progress(f"Đang tải model MMS-300M ({pct}% — {mb_done:.0f}/{mb_tot:.0f} MB)...")
+                                    last_emit = now
+                        actual_sha = h.hexdigest().lower()
+                        if expected_sha and actual_sha != expected_sha.lower():
+                            raise ValueError(
+                                f"Sai mã kiểm tra SHA-256 cho {fname} (kỳ vọng {expected_sha[:12]}, nhận {actual_sha[:12]})."
+                            )
+                        os.replace(part_path, dst)
+                        logger.info(f"[CTCAligner] Đã tải xong '{fname}' ({downloaded} bytes).")
+                        last_err = None
+                        break
+                    except InterruptedError:
+                        if os.path.exists(part_path):
+                            try:
+                                os.remove(part_path)
+                            except OSError:
+                                pass
+                        raise
+                    except Exception as ex:
+                        last_err = ex
+                        if os.path.exists(part_path):
+                            try:
+                                os.remove(part_path)
+                            except OSError:
+                                pass
+                        if attempt < 2:
+                            time.sleep(1.0 * (attempt + 1))
+                if last_err is not None:
+                    raise last_err
+        return target_dir
 
     @classmethod
     def _get_or_load(cls, model_dir: str, cpu_threads: int):

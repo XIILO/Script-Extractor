@@ -332,13 +332,22 @@ class SubtitleService:
         return sum(max(0.0, min(e, k2) - max(s, k1)) for s, e in spans)
 
     @staticmethod
-    def _get_forced_aligner(options: ProcessingOptions):
+    def _get_forced_aligner(options: ProcessingOptions, on_progress: ProgressFn | None = None, cancel_event: Any = None):
         from src.core.types import RuntimePaths
         from src.engines.ctc_aligner import CTCForcedAligner
         models_root = RuntimePaths.detect().model_dir
         if not CTCForcedAligner.is_available(models_root):
-            logger.warning("  [FORCED ALIGN] Chưa có model MMS-FA trong models/aligner/mms_fa, giữ mốc Whisper.")
-            return None
+            try:
+                CTCForcedAligner.ensure_downloaded(
+                    models_root,
+                    on_progress=(lambda msg: on_progress(msg)) if on_progress else None,
+                    cancel_event=cancel_event,
+                )
+            except InterruptedError:
+                raise TranscriptionCancelled("Đã hủy khi đang tải model MMS-300M.")
+            except Exception as ex:
+                logger.warning(f"  [FORCED ALIGN] Không tải được model MMS-300M ({ex}), dùng Whisper DTW dự phòng.")
+                return None
         return CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root), cpu_threads=options.cpu_threads)
 
     def _transcribe_keep(self, asr_samples, keep_ms, options: ProcessingOptions, on_progress, cancel_event,
@@ -437,7 +446,9 @@ class SubtitleService:
         aligner = None
         if use_forced_align and not explicit_non_latin:
             try:
-                aligner = self._get_forced_aligner(options)
+                aligner = self._get_forced_aligner(options, on_progress=on_progress, cancel_event=cancel_event)
+            except TranscriptionCancelled:
+                raise
             except Exception as ex:
                 logger.warning(f"  [FORCED ALIGN] Không nạp được model MMS-FA ({ex}), giữ mốc Whisper.")
 

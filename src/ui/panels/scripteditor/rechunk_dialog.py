@@ -30,17 +30,11 @@ def build_rechunk_runtime_config(
         vad_ok = FireRedVadEngine.is_downloaded()
     except Exception:
         vad_ok = False
-    try:
-        from src.core.types import RuntimePaths
-        from src.engines.ctc_aligner import CTCForcedAligner
-        mms_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
-    except Exception:
-        mms_ok = False
-
     cfg = SystemSettingsManager().get_rechunk_config(
         has_audio=has_audio,
         vad_available=vad_ok,
-        mms_available=mms_ok,
+        # MMS-300M hỗ trợ tự tải khi chạy lần đầu nên luôn sẵn sàng bật (rớt mạng sẽ tự fallback an toàn)
+        mms_available=True,
     )
     mode = str(cfg.get("mode", "smart"))
     cfg["scope"] = scope

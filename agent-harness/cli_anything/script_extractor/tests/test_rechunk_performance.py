@@ -620,4 +620,84 @@ def test_edge_cases_snap_fillers_whitespace_guard_multiline_and_translation():
     assert out_ml[0].words_source == "mms"
 
 
+def test_razor_cut_at_playhead_snaps_split_block_to_exact_word_start():
+    words = [
+        Word(start=1.00, end=1.40, word="Vâng,"),
+        Word(start=2.20, end=2.60, word="hôm"),
+        Word(start=2.65, end=3.00, word="nay"),
+        Word(start=3.10, end=3.60, word="đi"),
+    ]
+    blk = SubtitleBlock.from_seconds(1.00, 3.60, "Vâng, hôm nay đi", words=words, words_source="mms")
+
+    # 1. Playhead ở 1650ms (trong khoảng nghỉ giữa "Vâng," và "hôm") -> khối sau tự nhảy về đúng 2200ms (start của "hôm")
+    parts, new_idx = SubtitleDocumentService.split_block_at_time([blk], 1650)
+    assert new_idx == 1 and len(parts) == 2
+    assert parts[0].text == "Vâng," and parts[0].end_ms == 1400
+    assert parts[1].text == "Hôm nay đi" and parts[1].start_ms == 2200
+    assert parts[1].words[0].word == "Hôm" and parts[1].words_source == "mms"
+
+    # 2. Playhead ở 2300ms (trước tâm của "hôm" tại 2400ms) -> vẫn tách "Hôm" sang khối 2 và dịch start về đúng 2200ms
+    parts2, _ = SubtitleDocumentService.split_block_at_time([blk], 2300)
+    assert parts2[0].end_ms == 1400
+    assert parts2[1].start_ms == 2200
+    assert parts2[1].text == "Hôm nay đi"
+
+    # 3. Khối không có word timestamps -> fallback sạch về đúng vị trí playhead 1650ms
+    plain = SubtitleBlock.from_seconds(1.00, 3.60, "Vâng, hôm nay đi")
+    p_parts, _ = SubtitleDocumentService.split_block_at_time([plain], 1650)
+    assert p_parts[0].end_ms == 1650 and p_parts[1].start_ms == 1650
+
+
+def test_mms_auto_download_atomic_and_sha256_verified(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import pytest
+    from src.engines import ctc_aligner
+
+    monkeypatch.setattr(ctc_aligner.time, "sleep", lambda _s: None)
+
+    vocab_bytes = b'{"<blank>": 0, "a": 1}'
+    model_bytes = b"ONNX_FAKE_PAYLOAD_" * 128
+    fake_files = (
+        ("vocab.json", "vocab.json", hashlib.sha256(vocab_bytes).hexdigest(), len(vocab_bytes)),
+        ("model_uint8.onnx", "onnx/model_uint8.onnx", hashlib.sha256(model_bytes).hexdigest(), len(model_bytes)),
+    )
+    monkeypatch.setattr(ctc_aligner, "MMS_FA_FILES", fake_files)
+
+    class _Resp(io.BytesIO):
+        def __init__(self, data: bytes):
+            super().__init__(data)
+            self.headers = {"Content-Length": str(len(data))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.close()
+
+    def _fake_urlopen(req, timeout=30.0):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        return _Resp(vocab_bytes if url.endswith("vocab.json") else model_bytes)
+
+    monkeypatch.setattr(ctc_aligner.urllib.request, "urlopen", _fake_urlopen)
+
+    models_root = str(tmp_path / "models")
+    assert CTCForcedAligner.is_available(models_root) is False
+    out_dir = CTCForcedAligner.ensure_downloaded(models_root)
+    assert CTCForcedAligner.is_available(models_root) is True
+    assert not any(f.endswith(".part") for f in os.listdir(out_dir))
+
+    # Kiểm tra lỗi SHA-256 không để lại tệp hỏng
+    bad_root = str(tmp_path / "bad_models")
+    monkeypatch.setattr(
+        ctc_aligner,
+        "MMS_FA_FILES",
+        (("vocab.json", "vocab.json", "0" * 64, len(vocab_bytes)),),
+    )
+    with pytest.raises(ValueError):
+        CTCForcedAligner.ensure_downloaded(bad_root)
+    assert CTCForcedAligner.is_available(bad_root) is False
+
+
+
 
