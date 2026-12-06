@@ -1265,3 +1265,46 @@ def test_cli_media_words_and_subtitle_inspect_acoustics(tmp_path, monkeypatch):
     assert "block_words" not in cdata["blocks"][0] and "raw_mms_words" not in cdata["blocks"][0]
 
 
+def test_rechunk_text_single_word_preserves_mms_timings_and_short_words(tmp_path):
+    import json
+    from src.ui.panels.scripteditor.rechunk_dialog import format_rechunk_summary
+
+    # Câu gồm cả từ lướt cực ngắn 50ms ("là": 0.42..0.47) — tuyệt đối không được nuốt mất hay kéo đè từ sau
+    src = tmp_path / "mms_sentence.json"
+    src.write_text(json.dumps([
+        {
+            "start": 0.10, "end": 1.15, "text": "Đây là ví dụ.", "words_source": "mms",
+            "words": [
+                {"start": 0.10, "end": 0.35, "word": "Đây"},
+                {"start": 0.42, "end": 0.47, "word": "là"},
+                {"start": 0.55, "end": 0.80, "word": "ví"},
+                {"start": 0.85, "end": 1.15, "word": "dụ."},
+            ],
+        }
+    ], ensure_ascii=False), encoding="utf-8")
+
+    out_1w = str(tmp_path / "one_word.json")
+    r = _invoke([
+        "--json", "--subtitle", str(src), "subtitle", "rechunk",
+        "--method", "text", "--max-words", "1", "--max-lines", "1", "-o", out_1w,
+    ])
+    assert r.exit_code == 0, r.output
+    res = json.loads(r.output)
+    assert res["changed"] is True and res["count"] == 4
+
+    saved = json.loads(open(out_1w, encoding="utf-8").read())
+    assert [c["text"] for c in saved] == ["Đây", "là", "ví", "dụ."]
+    # Giữ nguyên mốc MMS từng từ kể cả từ 50ms ("là") và words_source='mms'
+    assert saved[1]["start"] == pytest.approx(0.42, abs=0.01)
+    assert saved[1]["end"] == pytest.approx(0.47, abs=0.01)
+    assert all(c.get("words_source") == "mms" for c in saved)
+    # Không chồng lấn giữa các khối liền kề
+    for i in range(len(saved) - 1):
+        assert saved[i]["end"] <= saved[i + 1]["start"] + 1e-6
+
+    # Tóm tắt hộp thoại Rechunk hiển thị "1 từ / khối"
+    title, detail = format_rechunk_summary({"mode": "text", "max_words": 1, "max_lines": 1, "max_chars_per_line": None})
+    assert title == "Hiển thị" and "1 từ / khối" in detail
+
+
+

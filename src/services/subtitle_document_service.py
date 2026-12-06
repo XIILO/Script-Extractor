@@ -1588,17 +1588,25 @@ class SubtitleDocumentService:
                 samples = AcousticAligner.load_audio_samples(audio_list[0])
                 env = AcousticAligner.create_envelope(samples) if samples is not None else None
 
+        non_empty_blocks = [b for b in blocks if b.text and b.text.strip()]
+        has_existing_mms = bool(non_empty_blocks) and all(
+            b.words and getattr(b, "words_source", "") == "mms" for b in non_empty_blocks
+        )
+        eff_forced_aligned = bool(is_forced_aligned or has_existing_mms)
+        eff_min_dur = 0.020 if max_words <= 1 else min_duration_sec
+
         # language=None: ChunkBuilder tự nhận CJK theo văn bản từng đoạn (trước đây gán cứng "vi")
         new_raw_chunks = ChunkBuilder().build(
             segments=segments, max_words=max_words, max_lines=max_lines, language=None, mode="natural",
             time_offset=0.0, min_pause_duration=0.05, energy_drop_ratio=0.5,
             use_punctuation_break=use_punctuation, timestamp_offset_start=0.0, timestamp_offset_end=0.0,
             audio_source=env, max_chars_per_line=max_chars_per_line, max_cps=max_cps,
-            min_duration_sec=min_duration_sec, max_duration_sec=max_duration_sec, min_gap_sec=min_gap_sec,
-            is_forced_aligned=is_forced_aligned)
-        out_w_src = "mms" if (is_forced_aligned or any(getattr(b, "words_source", "") == "mms" for b in blocks)) else ""
+            min_duration_sec=eff_min_dur, max_duration_sec=max_duration_sec, min_gap_sec=min_gap_sec,
+            is_forced_aligned=eff_forced_aligned)
+        out_w_src = "mms" if (eff_forced_aligned or any(getattr(b, "words_source", "") == "mms" for b in blocks)) else ""
+        min_keep_sec = 0.02 if max_words <= 1 else 0.08
         return [
             SubtitleBlock.from_seconds(c["start"], c["end"], c["text"], words=c.get("words"), words_source=out_w_src)
             for c in new_raw_chunks
-            if c.get("text", "").strip() and (c["end"] - c["start"]) >= 0.08
+            if c.get("text", "").strip() and (c["end"] - c["start"]) >= min_keep_sec
         ]

@@ -291,6 +291,10 @@ def settings_block_edit_cmd(
 @settings_grp.command("rechunk")
 @click.option("--auto-after-gen/--no-auto-after-gen", "auto_rechunk_after_generate", default=None)
 @click.option("--mode", type=click.Choice(["smart", "text", "llm"]), default=None)
+@click.option("--max-words", type=int, default=None, help="Số từ tối đa mỗi khối cho chế độ Hiển thị (1..30; 1 = tách từng từ theo MMS).")
+@click.option("--max-lines", type=int, default=None, help="Số dòng tối đa mỗi khối cho chế độ Hiển thị (1..5).")
+@click.option("--max-chars-per-line", type=int, default=None, help="Ký tự tối đa mỗi dòng (0 = tự do).")
+@click.option("--punctuation/--no-punctuation", "use_punctuation", default=None)
 @click.option("--forced-align/--no-forced-align", "use_mms_align", default=None)
 @click.option("--vad/--no-vad", "use_vad_pacing", default=None)
 @click.option("--merge-runs/--no-merge-runs", default=None)
@@ -309,6 +313,10 @@ def settings_rechunk_cmd(
     ctx: click.Context,
     auto_rechunk_after_generate: bool | None,
     mode: str | None,
+    max_words: int | None,
+    max_lines: int | None,
+    max_chars_per_line: int | None,
+    use_punctuation: bool | None,
     use_mms_align: bool | None,
     use_vad_pacing: bool | None,
     merge_runs: bool | None,
@@ -326,6 +334,10 @@ def settings_rechunk_cmd(
     res = backend.update_rechunk_settings(
         auto_rechunk_after_generate=auto_rechunk_after_generate,
         mode=mode,
+        max_words=max_words,
+        max_lines=max_lines,
+        max_chars_per_line=max_chars_per_line,
+        use_punctuation=use_punctuation,
         use_mms_align=use_mms_align,
         use_vad_pacing=use_vad_pacing,
         merge_runs=merge_runs,

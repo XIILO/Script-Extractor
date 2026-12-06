@@ -592,7 +592,8 @@ class ChunkBuilder:
         min_gap_sec: float = 0.005,
         is_forced_aligned: bool = False,
     ) -> Iterable[dict]:
-        limit = max(2, max_words)
+        limit = max(1, int(max_words or 1))
+        is_single_word_mode = (limit == 1)
         user_pause_sec = float(min_pause_duration or 0.0)
 
         norm_lang = (language or "").strip().lower()
@@ -658,30 +659,35 @@ class ChunkBuilder:
                 snapped_words, envelope, adaptive_pause_duration=adaptive_pause, energy_drop_ratio=energy_drop_ratio
             )
 
-            g_median, g_std = AcousticAligner.gap_statistics(snapped_words)
+            if is_single_word_mode:
+                # Tách từng từ đơn lẻ 1:1 theo đúng mốc gốc (MMS/DTW) — không qua DAG cân bằng hay gộp mồ côi
+                sub_chunks = [[w] for w in snapped_words]
+            else:
+                g_median, g_std = AcousticAligner.gap_statistics(snapped_words)
 
-            max_chars_total = (max_chars_per_line * max_lines) if max_chars_per_line else None
-            # Phân đoạn tối ưu toàn cục qua Động cơ Quy hoạch động Knuth-Plass DAG
-            sub_chunks = self._optimal_partition_dag(
-                words=snapped_words,
-                max_words=limit,
-                acoustic_pause_indices=acoustic_pauses,
-                envelope=envelope,
-                use_punctuation=use_punctuation_break,
-                gap_median=g_median,
-                gap_std=g_std,
-                max_chars_total=max_chars_total,
-                max_cps=max_cps,
-                min_duration_sec=min_duration_sec,
-                max_duration_sec=max_duration_sec,
-            )
+                max_chars_total = (max_chars_per_line * max_lines) if max_chars_per_line else None
+                # Phân đoạn tối ưu toàn cục qua Động cơ Quy hoạch động Knuth-Plass DAG
+                sub_chunks = self._optimal_partition_dag(
+                    words=snapped_words,
+                    max_words=limit,
+                    acoustic_pause_indices=acoustic_pauses,
+                    envelope=envelope,
+                    use_punctuation=use_punctuation_break,
+                    gap_median=g_median,
+                    gap_std=g_std,
+                    max_chars_total=max_chars_total,
+                    max_cps=max_cps,
+                    min_duration_sec=min_duration_sec,
+                    max_duration_sec=max_duration_sec,
+                )
 
+            min_word_span = 0.02 if is_single_word_mode else 0.05
             for chunk_words in sub_chunks:
                 if not chunk_words:
                     continue
 
                 raw_start = max(0.0, chunk_words[0].start + time_offset + timestamp_offset_start)
-                raw_end = max(raw_start + 0.05, chunk_words[-1].end + time_offset + timestamp_offset_end)
+                raw_end = max(raw_start + min_word_span, chunk_words[-1].end + time_offset + timestamp_offset_end)
 
                 text_content = self._format_chunk_lines(
                     chunk_words=chunk_words,
@@ -711,10 +717,10 @@ class ChunkBuilder:
                     })
 
         # Quét dọn dẹp hàn gắn mồ côi thông minh có chọn lọc
-        final_chunks = self._heal_orphan_chunks(raw_chunks, max_words=limit)
-        
-        SAFE_GAP_SEC = max(0.005, float(min_gap_sec))
-        MIN_DURATION = max(0.080, float(min_duration_sec))
+        final_chunks = raw_chunks if is_single_word_mode else self._heal_orphan_chunks(raw_chunks, max_words=limit)
+
+        SAFE_GAP_SEC = 0.0 if is_single_word_mode else max(0.005, float(min_gap_sec))
+        MIN_DURATION = 0.020 if is_single_word_mode else max(0.080, float(min_duration_sec))
         MAX_READABLE_CPS = max(10.0, float(max_cps))  # Chuẩn tốc độ đọc quốc tế Netflix/BBC
 
         for idx in range(len(final_chunks)):
@@ -722,18 +728,19 @@ class ChunkBuilder:
             has_next = (idx < len(final_chunks) - 1)
             nxt_start = final_chunks[idx + 1]["start"] if has_next else (curr["end"] + 1.0)
 
-            # Chốt chặn tốc độ đọc CPS Guard: Mở rộng thời gian vào khoảng lặng nếu nói quá nhanh
-            char_len = len(curr["text"].strip())
-            cur_dur = max(0.05, curr["end"] - curr["start"])
-            current_cps = char_len / cur_dur
+            # Chốt chặn tốc độ đọc CPS Guard: bỏ qua khi chia 1 từ/khối để giữ sát 100% mốc phát âm MMS
+            if not is_single_word_mode:
+                char_len = len(curr["text"].strip())
+                cur_dur = max(0.05, curr["end"] - curr["start"])
+                current_cps = char_len / cur_dur
 
-            if current_cps > MAX_READABLE_CPS:
-                target_dur = char_len / MAX_READABLE_CPS
-                # Không được mở rộng thời gian tràn qua khoảng ngắt VAD (>= 120ms)
-                natural_gap = nxt_start - curr["end"]
-                available_end = (curr["end"] + 0.100) if natural_gap >= 0.120 else (nxt_start - SAFE_GAP_SEC)
-                max_extension = curr["start"] + target_dur
-                curr["end"] = max(curr["end"], min(available_end, max_extension))
+                if current_cps > MAX_READABLE_CPS:
+                    target_dur = char_len / MAX_READABLE_CPS
+                    # Không được mở rộng thời gian tràn qua khoảng ngắt VAD (>= 120ms)
+                    natural_gap = nxt_start - curr["end"]
+                    available_end = (curr["end"] + 0.100) if natural_gap >= 0.120 else (nxt_start - SAFE_GAP_SEC)
+                    max_extension = curr["start"] + target_dur
+                    curr["end"] = max(curr["end"], min(available_end, max_extension))
 
             if has_next:
                 nxt = final_chunks[idx + 1]

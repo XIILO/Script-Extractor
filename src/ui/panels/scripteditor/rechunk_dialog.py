@@ -67,12 +67,13 @@ def format_rechunk_summary(cfg: Dict[str, Any]) -> tuple[str, str]:
     elif mode == "text":
         title = "Hiển thị"
         cpl = cfg.get("max_chars_per_line")
+        mw = int(cfg.get("max_words", 14))
         parts = [
-            f"≤ {int(cfg.get('max_words', 14))} từ",
+            "1 từ / khối" if mw <= 1 else f"≤ {mw} từ",
             f"CPL {cpl}" if cpl else "CPL tự do",
             f"{int(cfg.get('max_lines', 2))} dòng",
         ]
-        if cfg.get("use_punctuation", True):
+        if cfg.get("use_punctuation", True) and mw > 1:
             parts.append("Dấu câu")
     else:
         title = "Nhịp thở · Gộp rồi ngắt" if cfg.get("merge_runs", True) else "Nhịp thở · Chỉ chẻ thêm"

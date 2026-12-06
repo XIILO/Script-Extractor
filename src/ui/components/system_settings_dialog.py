@@ -759,14 +759,14 @@ class SystemSettingsDialog(QDialog):
         ])
 
         # --- Nhóm thông số Hiển thị ---
-        self.spin_rc_text_words = self._rechunk_spin(2, 30, 1, " từ")
+        self.spin_rc_text_words = self._rechunk_spin(1, 30, 1, " từ")
         self.spin_rc_text_cpl = self._rechunk_spin(0, 80, 2, " ký tự", special="Tự do")
-        self.spin_rc_text_lines = self._rechunk_spin(1, 3, 1, " dòng")
+        self.spin_rc_text_lines = self._rechunk_spin(1, 5, 1, " dòng")
         self.chk_rc_text_punct = AppleSwitch()
         self._rc_text_group = _make_mode_subpage("Thông số hiển thị", [
-            self._row("Số từ tối đa / khối", "Giới hạn số từ trong một khối phụ đề.", self.spin_rc_text_words),
+            self._row("Số từ tối đa / khối", "Giới hạn số từ mỗi khối (chọn 1 từ để tách từng từ riêng theo mốc MMS).", self.spin_rc_text_words),
             self._row("Ký tự tối đa / dòng (CPL)", "Giới hạn độ dài mỗi dòng (0 = tự do).", self.spin_rc_text_cpl),
-            self._row("Số dòng tối đa", "Số dòng hiển thị tối đa trên một khối.", self.spin_rc_text_lines),
+            self._row("Số dòng tối đa", "Số dòng hiển thị tối đa trên một khối (1–5 dòng).", self.spin_rc_text_lines),
             self._row("Ngắt theo dấu câu (. , ? !)", "Ưu tiên ngắt tại dấu chấm, phẩy, hỏi, chấm than.", self.chk_rc_text_punct),
         ])
 
