@@ -65,28 +65,134 @@ def configure_headless_logging(quiet: bool = False) -> None:
                 h.setLevel(logging.CRITICAL + 1)
 
 
+def _available_onnx_providers() -> list[str]:
+    try:
+        import onnxruntime as ort
+        return list(ort.get_available_providers())
+    except Exception:
+        return []
+
+
 def list_models() -> dict[str, Any]:
-    """Return available CTranslate2 Whisper models and hardware capability."""
+    """Return available ASR models, aligner/VAD status, and hardware capability."""
     ensure_project_env()
     from src.core.types import RuntimePaths
     from src.engines.base_engine import BaseCTranslate2Engine
+    from src.engines.ctc_aligner import CTCForcedAligner
+    from src.engines.firered_vad import FireRedVadEngine
     from src.engines.model_manager import ModelManager
 
     paths = RuntimePaths.detect()
     mgr = ModelManager(paths.model_dir)
     models = mgr.scan_available_models()
     cuda_ok = BaseCTranslate2Engine.is_cuda_available()
+    display_map = ModelManager.build_display_names(list(models.keys()))
     items = [
-        {"label": label, "size": info.get("size", ""), "path": info.get("path", "")}
+        {
+            "label": label,
+            "display_name": display_map.get(label, label),
+            "size": info.get("size", ""),
+            "path": info.get("path", ""),
+        }
         for label, info in models.items()
     ]
     return {
         "model_dir": paths.model_dir,
         "cuda_available": bool(cuda_ok),
         "default_device": "cuda" if cuda_ok else "cpu",
+        "onnx_providers": _available_onnx_providers(),
+        "forced_aligner_available": bool(CTCForcedAligner.is_available(paths.model_dir)),
+        "vad_available": bool(FireRedVadEngine.is_downloaded()),
         "count": len(items),
         "models": items,
     }
+
+
+def download_aligner() -> dict[str, Any]:
+    """Tải và kiểm tra SHA-256 gói căn mốc từng từ (MMS-300M ONNX) nếu máy chưa có."""
+    ensure_project_env()
+    from src.core.types import RuntimePaths
+    from src.engines.ctc_aligner import CTCForcedAligner
+
+    model_dir = RuntimePaths.detect().model_dir
+    already = CTCForcedAligner.is_available(model_dir)
+    target_dir = CTCForcedAligner.ensure_downloaded(model_dir)
+    return {
+        "available": CTCForcedAligner.is_available(model_dir),
+        "already_present": bool(already),
+        "path": target_dir,
+    }
+
+
+def get_settings() -> dict[str, Any]:
+    """Đọc cấu hình Rechunk và Cắt & Gộp hiện tại (Single Source of Truth chung với GUI)."""
+    ensure_project_env()
+    from src.core.system_settings import SystemSettingsManager
+    from src.core.types import RuntimePaths
+    from src.engines.ctc_aligner import CTCForcedAligner
+    from src.engines.firered_vad import FireRedVadEngine
+
+    mgr = SystemSettingsManager()
+    s = mgr.settings
+    return {
+        "settings_schema_version": getattr(s, "settings_schema_version", 2),
+        "auto_rechunk_after_generate": bool(getattr(s, "auto_rechunk_after_generate", True)),
+        "snap_gap_ms": int(getattr(s, "snap_gap_ms", 800)),
+        "snap_mode": str(getattr(s, "snap_mode", "out") or "out"),
+        "rechunk_config": mgr.get_rechunk_config(
+            has_audio=True,
+            vad_available=FireRedVadEngine.is_downloaded(),
+            mms_available=CTCForcedAligner.is_available(RuntimePaths.detect().model_dir),
+        ),
+        "block_edit_config": mgr.get_block_edit_config(),
+    }
+
+
+def update_block_edit_settings(**updates: Any) -> dict[str, Any]:
+    """Cập nhật cài đặt Cắt & Gộp (C / Ctrl+B / Ctrl+J / sửa chữ) lưu chung với GUI."""
+    ensure_project_env()
+    from src.core.system_settings import SystemSettingsManager
+
+    mgr = SystemSettingsManager()
+    cur = mgr.get_block_edit_config()
+    changed: dict[str, Any] = {}
+    for k, v in updates.items():
+        if v is not None and k in cur:
+            cur[k] = v
+            changed[k] = v
+    mgr.settings.block_edit_config = cur
+    mgr.save()
+    return {"updated": changed, "block_edit_config": mgr.get_block_edit_config()}
+
+
+def update_rechunk_settings(**updates: Any) -> dict[str, Any]:
+    """Cập nhật cài đặt Rechunk lưu chung với GUI."""
+    ensure_project_env()
+    from src.core.system_settings import SystemSettingsManager
+
+    mgr = SystemSettingsManager()
+    cur = dict(getattr(mgr.settings, "rechunk_config", None) or {})
+    changed: dict[str, Any] = {}
+    for k, v in updates.items():
+        if v is None:
+            continue
+        if k == "auto_rechunk_after_generate":
+            mgr.settings.auto_rechunk_after_generate = bool(v)
+            changed[k] = bool(v)
+        elif k == "snap_gap_ms":
+            mgr.settings.snap_gap_ms = int(v)
+            cur["snap_gap_ms"] = int(v)
+            changed[k] = int(v)
+        elif k == "snap_mode":
+            mgr.settings.snap_mode = str(v)
+            cur["snap_mode"] = str(v)
+            changed[k] = str(v)
+        else:
+            cur[k] = v
+            changed[k] = v
+    mgr.settings.rechunk_config = cur
+    mgr.save()
+    return {"updated": changed, "rechunk_config": mgr.get_rechunk_config(has_audio=True, vad_available=True, mms_available=True)}
 
 
 def doctor() -> dict[str, Any]:
@@ -159,11 +265,18 @@ def doctor() -> dict[str, Any]:
         add("firered_vad", False, str(ex))
 
     try:
+        ort_provs = _available_onnx_providers()
+        add("onnxruntime", bool(ort_provs), ", ".join(ort_provs) if ort_provs else "không khả dụng",
+            "Cài đặt onnxruntime-gpu hoặc onnxruntime để chạy VAD & Forced Alignment.")
+    except Exception as ex:
+        add("onnxruntime", False, str(ex))
+
+    try:
         from src.core.types import RuntimePaths
         from src.engines.ctc_aligner import CTCForcedAligner
         fa_ok = CTCForcedAligner.is_available(RuntimePaths.detect().model_dir)
-        add("mms_forced_aligner", fa_ok, "đã có model" if fa_ok else "chưa có model",
-            "Chưa có model MMS-FA tại models/aligner/mms_fa (chỉ cần khi dùng --forced-align).")
+        add("mms_forced_aligner", fa_ok, "đã có model" if fa_ok else "chưa tải (tự tải lần đầu)",
+            "Chạy 'models download-aligner' hoặc bật --forced-align để tự tải gói căn mốc từ (~303 MB).")
     except Exception as ex:
         add("mms_forced_aligner", False, str(ex))
 
@@ -370,6 +483,7 @@ def _transcribe_range(service: Any, path: str, opts: Any, start_ms: int | None, 
 
     off, g1, g2 = ps / 1000.0, s / 1000.0, e / 1000.0
     out = []
+    cache_blocks = []
     for c in chunks:
         cs = max(g1, min(g2, float(c["start"]) + off))
         ce = max(g1, min(g2, float(c["end"]) + off))
@@ -378,7 +492,20 @@ def _transcribe_range(service: Any, path: str, opts: Any, start_ms: int | None, 
         c = dict(c, start=cs, end=ce)
         if c.get("words"):
             c["words"] = shift_words(c["words"], off)
+            cache_blocks.append(c)
         out.append(c)
+    if cache_blocks:
+        try:
+            from src.core.types import SubtitleBlock
+            from src.services import word_timing_store
+            cache_src = "mms" if any(c.get("words_source") == "mms" for c in cache_blocks) else "whisper"
+            word_timing_store.update_range(
+                path,
+                [SubtitleBlock.from_dict(c) for c in cache_blocks],
+                source=cache_src,
+            )
+        except Exception:
+            pass
     return out, audio_dur
 
 
@@ -401,11 +528,12 @@ def transcribe_media(
     start_ms: int | None = None,
     end_ms: int | None = None,
     lang_regions: list[tuple[int, int, str]] | None = None,
-    forced_alignment: bool = False,
+    forced_alignment: bool = True,
     offset_start_ms: int | None = None,
     offset_end_ms: int | None = None,
+    initial_prompt: str = "",
 ) -> dict[str, Any]:
-    """Run headless Whisper CTranslate2 + FireRedVAD transcription (cả file, hoặc chỉ khoảng In/Out)."""
+    """Run headless speech-to-text + VAD + Forced Alignment (cả file, vùng In/Out, hoặc vùng ngôn ngữ)."""
     ensure_project_env()
     from src.core.types import ProcessingOptions, RuntimePaths
     from src.engines.model_manager import ModelManager
@@ -430,30 +558,25 @@ def transcribe_media(
 
     lang = (language or "auto").strip().lower()
     opts = ProcessingOptions(
-        # "auto" = để Whisper tự dò (language_code=None) như mục "Tự động nhận diện" của GUI;
-        # truyền thẳng chuỗi "auto" thì faster-whisper báo mã ngôn ngữ không hợp lệ.
+        # "auto" = tự dò ngôn ngữ trên toàn tệp như GUI
         language_code=None,
         output_format=fmt,
         model_label=model_label,
-        # WhisperEngine nạp model theo đường dẫn (GUI cũng gán path vào model_size)
         model_size=model_path,
         device=device,
         compute_type=compute_type,
-        # 0 = engine tự lấy số nhân thật (src.core.utils.physical_cpu_cores); 8 luồng ảo chậm hơn 4 nhân thật ~15% (đo 30s clip)
         cpu_threads=int(cpu_threads or 0),
         vad_filter=bool(vad_filter),
         vad_threshold=float(vad_threshold),
         min_silence_duration_ms=int(min_silence_ms),
         speech_pad_ms=int(speech_pad_ms),
-        # None = mặc định của ProcessingOptions (như GUI). Truyền 0 làm ChunkBuilder coi mọi khối là vượt trần
-        # (word_count > 0) và ngắt vụn gần như từng cụm từ.
         **({"max_words": int(max_words)} if max_words else {}),
         **({"max_lines": int(max_lines)} if max_lines else {}),
-        # Dời điểm đầu/cuối mỗi khối (ms). None = mặc định ProcessingOptions (đầu 0, đuôi +350ms như GUI)
         **({"timestamp_offset_start": int(offset_start_ms) / 1000.0} if offset_start_ms is not None else {}),
         **({"timestamp_offset_end": int(offset_end_ms) / 1000.0} if offset_end_ms is not None else {}),
         audio_normalization=False,
         forced_alignment=bool(forced_alignment),
+        custom_initial_prompt=(initial_prompt or "").strip(),
     )
     if lang != "auto":
         opts = SubtitleService.options_for_language(opts, lang)
@@ -464,10 +587,16 @@ def transcribe_media(
         raise ValueError("--lang-region và --start-ms/--end-ms không dùng chung được; chọn một.")
     t0 = time.perf_counter()
     if lang_regions:
-        # Giống "Tạo phụ đề vùng đã đánh dấu ngôn ngữ": mỗi vùng chạy riêng đúng ngôn ngữ, khoảng xen giữa theo --language
         chunks, audio_dur = service.transcribe_to_chunks(resolved, opts, regions=[tuple(r) for r in lang_regions])
     elif start_ms is None and end_ms is None:
         chunks, audio_dur = service.transcribe_to_chunks(resolved, opts)
+        if chunks:
+            try:
+                from src.services import word_timing_store
+                cache_src = "mms" if any(c.get("words_source") == "mms" for c in chunks) else "whisper"
+                word_timing_store.save(resolved, chunks, source=cache_src)
+            except Exception:
+                pass
     else:
         chunks, audio_dur = _transcribe_range(service, resolved, opts, start_ms, end_ms)
 

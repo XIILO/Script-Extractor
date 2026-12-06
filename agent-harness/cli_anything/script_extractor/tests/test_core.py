@@ -318,10 +318,19 @@ def test_rechunk_cli_saves_and_validates_options(tmp_path):
 def test_edit_text_keeps_word_timings_in_sync(tmp_path):
     sess = Session()
     sub_core.load_subtitles(sess, _make_words_json(str(tmp_path / "w.json")))
-    sub_core.edit_block(sess, 0, text="hello there")  # cùng 2 từ: giữ mốc, đổi chữ
+    sess.subtitle_blocks[0].words_source = "mms"
+    sub_core.edit_block(sess, 0, text="hello there")  # cùng 2 từ: giữ mốc chính xác & giữ words_source='mms'
     assert [(w.word, w.start) for w in sess.subtitle_blocks[0].words] == [("hello", 0.0), ("there", 0.5)]
-    sub_core.edit_block(sess, 0, text="hello out there")  # khác số từ: bỏ words cũ thay vì khớp nhầm
-    assert sess.subtitle_blocks[0].words is None
+    assert sess.subtitle_blocks[0].words_source == "mms"
+
+    sub_core.edit_block(sess, 0, text="hello out there")  # chèn từ mới: nội suy mượt & gắn nhãn 'interpolated'
+    assert [w.word for w in sess.subtitle_blocks[0].words] == ["hello", "out", "there"]
+    assert sess.subtitle_blocks[0].words[0].start == 0.0 and sess.subtitle_blocks[0].words[2].start == 0.5
+    assert sess.subtitle_blocks[0].words_source == "interpolated"
+
+    # Xoá từ đầu với auto_trim=True -> tự co start về mốc của từ kế tiếp; auto_trim=False -> giữ nguyên start
+    sub_core.edit_block(sess, 0, text="out there", auto_trim=False)
+    assert sess.subtitle_blocks[0].start_ms == 0
     sub_core.replace_text(sess, "again", "once")
     assert sess.subtitle_blocks[1].words[0].word == "once"
 
@@ -927,3 +936,189 @@ def test_transcribe_offsets_and_cli_flags():
     assert res_snap.exit_code == 0 and "--mode" in res_snap.output
     res_exp = runner.invoke(cli, ["subtitle", "export", "--help"])
     assert res_exp.exit_code == 0 and "--metadata" in res_exp.output
+    assert "--no-forced-align" in res.output and "--prompt" in res.output
+
+
+def test_cli_split_merge_block_edit_options_and_words_source_json(tmp_path):
+    import json
+
+    src = tmp_path / "mms.json"
+    src.write_text(json.dumps([
+        {
+            "start": 1.0, "end": 3.6, "text": "Vâng, hôm nay đi",
+            "words_source": "mms",
+            "words": [
+                {"start": 1.0, "end": 1.4, "word": "Vâng,"},
+                {"start": 2.2, "end": 2.6, "word": "hôm"},
+                {"start": 2.65, "end": 3.0, "word": "nay"},
+                {"start": 3.1, "end": 3.6, "word": "đi"},
+            ],
+        }
+    ], ensure_ascii=False), encoding="utf-8")
+
+    out_split = str(tmp_path / "split.json")
+    r = _invoke([
+        "--json", "--subtitle", str(src), "subtitle", "split", "0",
+        "--at-ms", "1650", "--align-target", "right", "--offset-start-ms", "-50", "--no-capitalize",
+        "-o", out_split,
+    ])
+    assert r.exit_code == 0, r.output
+    data = json.loads(r.output)
+    assert data["count"] == 2
+    assert data["blocks"][0]["end_ms"] == 1650
+    assert data["blocks"][1]["start_ms"] == 2150
+    assert data["blocks"][1]["text"].startswith("hôm")
+    assert data["blocks"][1]["words_source"] == "mms"
+
+    # Kiểm tra JSON xuất ra giữ nguyên words_source='mms'
+    saved = json.loads(open(out_split, encoding="utf-8").read())
+    assert saved[1]["words_source"] == "mms"
+
+    # Gộp lại bằng --timing-mode tight_mms & --no-lowercase
+    out_merge = str(tmp_path / "merged.json")
+    r2 = _invoke([
+        "--json", "--subtitle", out_split, "subtitle", "merge", "0", "1",
+        "--timing-mode", "tight_mms", "--no-lowercase", "-o", out_merge,
+    ])
+    assert r2.exit_code == 0, r2.output
+    mdata = json.loads(r2.output)
+    assert mdata["count"] == 1
+    assert mdata["block"]["start_ms"] == 1000 and mdata["block"]["end_ms"] == 3600
+
+    # Cắt theo ký tự (--at-char)
+    r3 = _invoke(["--json", "--subtitle", str(src), "subtitle", "split", "0", "--at-char", "6"])
+    assert r3.exit_code == 0, r3.output
+    assert json.loads(r3.output)["count"] == 2
+
+
+def test_cli_subtitle_align_and_rechunk_extended_options(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import patch
+    import numpy as np
+    from src.audio import media_io
+    from src.services import word_timing_store
+
+    wav = _make_wav(str(tmp_path / "sample.wav"), duration_sec=5.0)
+    monkeypatch.setattr(word_timing_store, "cache_dir", lambda name: str(tmp_path / "cache" / name))
+
+    src = tmp_path / "interp.json"
+    src.write_text(json.dumps([
+        {"start": 0.5, "end": 1.8, "text": "Khối một", "words_source": "mms",
+         "words": [{"start": 0.5, "end": 1.1, "word": "Khối"}, {"start": 1.2, "end": 1.8, "word": "một"}]},
+        {"start": 2.0, "end": 3.5, "text": "Hôm nay\nrất đẹp", "words_source": "interpolated",
+         "words": [
+             {"start": 2.0, "end": 2.3, "word": "Hôm"},
+             {"start": 2.3, "end": 2.7, "word": "nay"},
+             {"start": 2.7, "end": 3.1, "word": "rất"},
+             {"start": 3.1, "end": 3.5, "word": "đẹp"},
+         ]},
+    ], ensure_ascii=False), encoding="utf-8")
+
+    class _FakeAligner:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        @staticmethod
+        def is_available(_root):
+            return True
+
+        @staticmethod
+        def default_model_dir(root):
+            return os.path.join(root, "aligner", "mms_fa")
+
+        def align_blocks(self, _audio, subset):
+            b = subset[0]
+            return [
+                SubtitleBlock.from_seconds(
+                    1.60, 2.90, b.text,
+                    words=[
+                        Word(1.60, 1.90, "Hôm"),
+                        Word(1.95, 2.25, "nay"),
+                        Word(2.30, 2.60, "rất"),
+                        Word(2.65, 2.90, "đẹp"),
+                    ],
+                    source=b.source,
+                    words_source="mms",
+                )
+            ]
+
+    out_aligned = str(tmp_path / "aligned.json")
+    samples = np.zeros(16000 * 5, dtype=np.int16)
+    with patch.object(media_io, "decode_pcm16_range", return_value=samples), \
+         patch("src.engines.ctc_aligner.CTCForcedAligner", _FakeAligner):
+        r = _invoke([
+            "--json", "--subtitle", str(src), "subtitle", "align",
+            "--audio", wav, "--index", "1", "-o", out_aligned,
+        ])
+    assert r.exit_code == 0, r.output
+    data = json.loads(r.output)
+    assert data["aligned_count"] == 1 and data["changed"] is True
+    saved = json.loads(open(out_aligned, encoding="utf-8").read())
+    assert saved[1]["text"] == "Hôm nay\nrất đẹp"
+    assert saved[1]["words_source"] == "mms"
+
+    # Kiểm tra subtitle info báo đúng số lượng mms/interpolated
+    r_info = _invoke(["--json", "--subtitle", out_aligned, "subtitle", "info"])
+    assert r_info.exit_code == 0
+    info = json.loads(r_info.output)
+    assert info["mms_blocks"] == 2 and info["interpolated_blocks"] == 0
+
+    # Kiểm tra rechunk text kèm --offset-start-ms & --auto-snap
+    out_rc = str(tmp_path / "rc.json")
+    r_rc = _invoke([
+        "--json", "--subtitle", out_aligned, "subtitle", "rechunk",
+        "--method", "text", "--max-words", "10", "--offset-end-ms", "50", "--auto-snap", "--snap-mode", "out",
+        "-o", out_rc,
+    ])
+    assert r_rc.exit_code == 0, r_rc.output
+
+
+def test_cli_marker_merge_move_lane_batch_remove_and_settings(tmp_path):
+    import json
+
+    proj = str(tmp_path / "mk.sesproj")
+    assert _invoke(["--json", "project", "new", "--name", "MK", "-o", proj]).exit_code == 0
+    assert _invoke(["--json", "--project", proj, "marker", "add", "--in", "1s", "--name", "A"]).exit_code == 0
+    assert _invoke(["--json", "--project", proj, "marker", "add", "--in", "3s", "--name", "B"]).exit_code == 0
+    assert _invoke(["--json", "--project", proj, "marker", "add", "--in", "6s", "--name", "C"]).exit_code == 0
+    assert _invoke(["--json", "--project", proj, "marker", "edit", "2", "--lock"]).exit_code == 0
+
+    # Gộp marker 0 và 1 thành marker vùng 1s..3s
+    r_mg = _invoke(["--json", "--project", proj, "marker", "merge", "0", "1", "--name", "AB"])
+    assert r_mg.exit_code == 0, r_mg.output
+    mg = json.loads(r_mg.output)
+    assert mg["marker"]["start"] == 1000 and mg["marker"]["end"] == 3000 and mg["count"] == 2
+
+    # Dời tất cả marker mở khoá +500ms (marker khoá C đứng yên ở 6000ms)
+    r_mv = _invoke(["--json", "--project", proj, "marker", "move", "--delta-ms", "500"])
+    assert r_mv.exit_code == 0, r_mv.output
+    mv = json.loads(r_mv.output)
+    assert mv["moved_count"] == 1 and mv["skipped_locked"] == 1
+
+    # Bật/tắt/sync marker lane
+    r_ln = _invoke(["--json", "--project", proj, "marker", "lane", "--disable", "--no-sync"])
+    assert r_ln.exit_code == 0, r_ln.output
+    ln = json.loads(r_ln.output)
+    assert ln["markers_enabled"] is False and ln["markers_synced"] is False
+    assert _invoke(["--json", "--project", proj, "marker", "lane", "--enable", "--sync"]).exit_code == 0
+
+    # Xoá hàng loạt theo vùng 0..10s: xoá AB (mở khoá), bỏ qua C (đang khoá)
+    r_rm = _invoke(["--json", "--project", proj, "marker", "remove", "--in", "0", "--out", "10s"])
+    assert r_rm.exit_code == 0, r_rm.output
+    rm = json.loads(r_rm.output)
+    assert rm["removed_count"] == 1 and rm["skipped_locked"] == 1 and rm["count"] == 1
+
+    # Kiểm tra settings show + doctor onnxruntime + models list display_name
+    r_set = _invoke(["--json", "settings", "show"])
+    assert r_set.exit_code == 0
+    sdata = json.loads(r_set.output)
+    assert "block_edit_config" in sdata and "rechunk_config" in sdata
+
+    r_doc = _invoke(["--json", "doctor"])
+    doc = json.loads(r_doc.output)
+    assert any(c["name"] == "onnxruntime" for c in doc["checks"])
+
+    r_mod = _invoke(["--json", "models", "list"])
+    mdata = json.loads(r_mod.output)
+    assert "forced_aligner_available" in mdata and "onnx_providers" in mdata
+

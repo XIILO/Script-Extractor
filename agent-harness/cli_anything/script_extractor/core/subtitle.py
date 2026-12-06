@@ -96,6 +96,8 @@ def blocks_to_dicts(blocks: list[SubtitleBlock]) -> list[dict[str, Any]]:
             "locked": b.locked,
             "disabled": b.disabled,
             "is_metadata": b.is_metadata,
+            "word_count": len(b.words) if b.words else 0,
+            "words_source": getattr(b, "words_source", "") if b.words else "",
         })
     return out
 
@@ -107,8 +109,10 @@ def _blocks_to_chunks(blocks: list[SubtitleBlock]) -> list[dict[str, Any]]:
             continue
         c: dict[str, Any] = {"start": b.start_ms / 1000.0, "end": b.end_ms / 1000.0, "text": b.text}
         if b.words:
-            # Chỉ JSON ghi trường này (SRT/VTT/TXT bỏ qua) để vòng nạp → sửa → xuất không rơi mốc từ
+            # Chỉ JSON ghi trường này (SRT/VTT/TXT bỏ qua) để vòng nạp → sửa → xuất không rơi mốc từ và nguồn mốc
             c["words"] = [{"start": w.start, "end": w.end, "word": w.word} for w in b.words]
+            if getattr(b, "words_source", ""):
+                c["words_source"] = b.words_source
         chunks.append(c)
     return chunks
 
@@ -124,12 +128,16 @@ def load_subtitles(session: Session, path: str) -> dict[str, Any]:
 def inspect_subtitles(session: Session) -> dict[str, Any]:
     blocks = session.subtitle_blocks
     total_ms = max((b.end_ms for b in blocks if not b.is_metadata), default=0)
+    active = [b for b in blocks if not b.is_metadata]
     return {
         "subtitle_path": session.subtitle_path,
         "count": len(blocks),
         "total_duration_ms": total_ms,
         "disabled_count": sum(1 for b in blocks if b.disabled),
         "locked_count": sum(1 for b in blocks if b.locked),
+        "mms_blocks": sum(1 for b in active if b.words and getattr(b, "words_source", "") == "mms"),
+        "interpolated_blocks": sum(1 for b in active if b.words and getattr(b, "words_source", "") == "interpolated"),
+        "unaligned_blocks": sum(1 for b in active if not b.words),
     }
 
 
@@ -148,6 +156,7 @@ def edit_block(
     end_ms: int | None = None,
     locked: bool | None = None,
     disabled: bool | None = None,
+    auto_trim: bool | None = None,
 ) -> dict[str, Any]:
     blocks = session.subtitle_blocks
     if index < 0 or index >= len(blocks):
@@ -158,8 +167,17 @@ def edit_block(
     session.push_undo()
     b = session.subtitle_blocks[index]
     if text is not None:
-        b.text = text
-        _sync_words(b)
+        if start_ms is None and end_ms is None and b.words:
+            if auto_trim is None:
+                from src.core.system_settings import SystemSettingsManager
+                allow_trim = bool(SystemSettingsManager().get_block_edit_config().get("edit_auto_trim_edges", True))
+            else:
+                allow_trim = bool(auto_trim)
+            SubtitleDocumentService.reconcile_block_text_edit(b, text, allow_edge_trim=allow_trim)
+            b.text = text
+        else:
+            b.text = text
+            _sync_words(b)
     if start_ms is not None:
         b.start = SubtitleBlock.ms_to_srt_time(max(0, int(start_ms)))
     if end_ms is not None:
@@ -171,32 +189,103 @@ def edit_block(
     return blocks_to_dicts(session.subtitle_blocks)[index]
 
 
-def split_block(session: Session, index: int, at_ms: int) -> dict[str, Any]:
+def split_block(
+    session: Session,
+    index: int,
+    at_ms: int | None = None,
+    *,
+    at_char: int | None = None,
+    edit_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if index < 0 or index >= len(session.subtitle_blocks):
         raise IndexError(f"Block index out of range: {index}")
     b = session.subtitle_blocks[index]
-    if not (b.start_ms < at_ms < b.end_ms):
-        raise ValueError(f"at_ms ({at_ms}) must lie strictly inside [{b.start_ms}, {b.end_ms}].")
+    if (at_ms is None) == (at_char is None):
+        raise ValueError("Specify exactly one of at_ms or at_char.")
+    from src.core.system_settings import SystemSettingsManager
+    eff_cfg = SystemSettingsManager().get_block_edit_config()
+    if edit_config:
+        eff_cfg.update({k: v for k, v in edit_config.items() if v is not None})
+
     session.push_undo()
-    new_blocks, new_idx = SubtitleDocumentService.split_block_at_time(session.subtitle_blocks, int(at_ms), min_slice_ms=40)
+    if at_char is not None:
+        old_len = len(session.subtitle_blocks)
+        new_blocks = SubtitleDocumentService.split_block(
+            session.subtitle_blocks, index, int(at_char), edit_config=eff_cfg
+        )
+        new_idx = index + 1 if len(new_blocks) == old_len + 1 else -1
+    else:
+        assert at_ms is not None
+        if not (b.start_ms < at_ms < b.end_ms):
+            session.undo()
+            raise ValueError(f"at_ms ({at_ms}) must lie strictly inside [{b.start_ms}, {b.end_ms}].")
+        new_blocks, new_idx = SubtitleDocumentService.split_block_at_time(
+            session.subtitle_blocks, int(at_ms), min_slice_ms=40, edit_config=eff_cfg
+        )
     if new_idx == -1:
         session.undo()
-        raise ValueError(f"Could not split block {index} at {at_ms}ms.")
+        raise ValueError(f"Could not split block {index}.")
     session.subtitle_blocks = new_blocks
     return {"new_index": new_idx, "count": len(new_blocks), "blocks": blocks_to_dicts(new_blocks)[index:new_idx + 1]}
 
 
-def merge_blocks(session: Session, indices: list[int]) -> dict[str, Any]:
+def merge_blocks(
+    session: Session,
+    indices: list[int],
+    *,
+    edit_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     idx_set = set(indices)
     if len(idx_set) < 2:
         raise ValueError("Provide at least 2 block indices to merge.")
+    from src.core.system_settings import SystemSettingsManager
+    eff_cfg = SystemSettingsManager().get_block_edit_config()
+    if edit_config:
+        eff_cfg.update({k: v for k, v in edit_config.items() if v is not None})
     session.push_undo()
-    new_blocks, merged_idx = SubtitleDocumentService.merge_blocks(session.subtitle_blocks, idx_set)
+    new_blocks, merged_idx = SubtitleDocumentService.merge_blocks(
+        session.subtitle_blocks, idx_set, edit_config=eff_cfg
+    )
     if merged_idx == -1:
         session.undo()
         raise ValueError("Failed to merge selected blocks.")
     session.subtitle_blocks = new_blocks
     return {"merged_index": merged_idx, "count": len(new_blocks), "block": blocks_to_dicts(new_blocks)[merged_idx]}
+
+
+def align_blocks(
+    session: Session,
+    audio_paths: list[str],
+    target_indices: set[int] | None = None,
+) -> dict[str, Any]:
+    """Căn lại mốc từng từ không phá huỷ (giữ nguyên chữ & ngắt dòng, kẹp chống đè hàng xóm)."""
+    audio_list: list[str] = []
+    raw_paths = list(audio_paths)
+    if not raw_paths:
+        clips = list(getattr(getattr(session.sequence, "audio_main", None), "clips", []) or [])
+        raw_paths = list(dict.fromkeys(
+            c["path"] for c in clips if c.get("path") and not c.get("disabled", False)
+        ))
+    for p in raw_paths:
+        abs_p = os.path.abspath(p)
+        if not os.path.isfile(abs_p):
+            raise FileNotFoundError(f"Audio/video file not found: {p}")
+        audio_list.append(abs_p)
+    if not audio_list:
+        raise ValueError("Cần --audio <file audio/video gốc> (hoặc --project có clip A1) để căn mốc từng từ.")
+
+    new_blocks, aligned_count = SubtitleDocumentService.align_blocks_mms(
+        copy.deepcopy(session.subtitle_blocks), audio_list, target_indices=target_indices
+    )
+    changed = aligned_count > 0
+    if changed:
+        session.push_undo()
+        session.subtitle_blocks = new_blocks
+    return {
+        "changed": changed,
+        "aligned_count": aligned_count,
+        "count": len(session.subtitle_blocks),
+    }
 
 
 def snap_blocks(session: Session, gap_ms: int = 800, mode: str = "out",
@@ -319,6 +408,8 @@ def _range_chunks(blocks: list[SubtitleBlock], in_ms: int, out_ms: int, rebase: 
             if kept:
                 c["words"] = [{"start": round(w.start - shift, 3), "end": round(w.end - shift, 3), "word": w.word}
                               for w in kept]
+                if getattr(b, "words_source", ""):
+                    c["words_source"] = b.words_source
         out.append(c)
     return out
 

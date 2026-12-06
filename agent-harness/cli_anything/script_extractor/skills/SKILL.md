@@ -47,18 +47,24 @@ Every time option (`--in/--out`, which are aliases of `--start-ms/--end-ms`, plu
 
 ## Commands
 
-### `doctor`
-`$CLI --json doctor` returns `{"ok", "device", "checks":[{"name","ok","detail","hint"?}]}` covering ctranslate2, nvidia_driver, cublas, cuda_device, pyav, whisper_models, firered_vad and mms_forced_aligner. The exit code is 1 only when a required piece (ctranslate2/pyav/models) is missing.
+### `doctor` & `models` & `settings`
+- `$CLI --json doctor` returns `{"ok", "device", "checks":[{"name","ok","detail","hint"?}]}` covering ctranslate2, nvidia_driver, cublas, cuda_device, pyav, whisper_models, firered_vad, onnxruntime (GPU/CPU providers), and mms_forced_aligner. Exit code is 1 only when a required piece (ctranslate2/pyav/models) is missing.
+- `$CLI --json models list` lists available models (including `display_name`, `label`, `path`), `onnx_providers`, `forced_aligner_available`, and `vad_available`.
+- `$CLI --json models download-aligner` downloads & SHA-256 verifies the offline forced aligner (~303 MB) if missing.
+- `$CLI --json settings show` inspects shared GUI/CLI settings (`rechunk_config`, `block_edit_config`, `auto_rechunk_after_generate`, `snap_gap_ms`, `snap_mode`).
+- `$CLI --json settings block-edit [--split-align both|right|left|none] [--split-offset-start-ms N] [--split-offset-end-ms N] [--split-snap/--no-split-snap] [--split-capitalize/--no-split-capitalize] [--merge-timing keep_outer|tight_mms] [--merge-offset-start-ms N] [--merge-offset-end-ms N] [--merge-lowercase/--no-merge-lowercase] [--edit-auto-trim/--no-edit-auto-trim]` updates Cắt & Gộp rules.
+- `$CLI --json settings rechunk [--auto-after-gen/--no-auto-after-gen] [--mode smart|text|llm] [--forced-align/--no-forced-align] [--vad/--no-vad] [--merge-runs/--no-merge-runs] [--dwell-ms N] [--drop-ratio F] [--hybrid-max-words N] [--offset-start-ms N] [--offset-end-ms N] [--scene-cut/--no-scene-cut] [--auto-snap/--no-auto-snap] [--snap-gap-ms N] [--snap-mode out|in|center]` updates Rechunk defaults.
 
 ### `transcribe run SRC`
 - `--model`: `small`, `large-turbo-v3` (default), a full label from `models list`, or a model directory. An unknown name fails and lists the models that exist.
 - `--language`: `auto` (default) | `vi` | `en` | ... | `auto_vad` | `multi`.
-- `--forced-align`: align exact word timestamps (~15–25 ms) using the offline MMS-300M ONNX forced aligner (`models/aligner/mms_fa`), skipping Whisper DTW.
-- `--offset-start-ms` / `--offset-end-ms`: shift block start/end timestamps in ms (default start `0`, default end `+350` ms, matching GUI).
-- `--in / --out`: Mark In/Out, using the GUI's region logic. Whisper hears ±10 s of context so it doesn't invent text, only words inside the range are kept, and times stay in source time (clamped to the range).
+- `--forced-align / --no-forced-align` (**ON by default**, matching GUI): aligns exact word timestamps (~15–25 ms) with auto-download on first use and automatic DTW fallback for non-Latin languages. Persists to `word_timing_store`.
+- `--prompt TEXT`: custom domain terms / proper names to guide recognition.
+- `--offset-start-ms` / `--offset-end-ms`: shift block start/end timestamps in ms (default start `0`, default end `+2000` ms, matching GUI).
+- `--in / --out`: Mark In/Out, using the GUI's region logic. Listens with ±10 s of context so it doesn't invent text, keeps only words inside the range, preserves source time, and transfers word timings to `word_timing_store`.
 - `--lang-region IN-OUT:LANG` (repeatable, e.g. `--lang-region 0:00-1:02:en --lang-region 1:02-1:42:vi`): the GUI's "marked language regions". Each region is transcribed separately with its own language, and gaps between regions use `--language`. It cannot be combined with `--in/--out`.
 - `--max-words` (default 15) / `--max-lines` (default 2): same defaults as the GUI.
-- `-f srt|vtt|txt|json`, `-o FILE`. The result includes `chunks` (with `words`), `chunk_count`, `elapsed_sec` (real wall time of inference), `audio_duration_sec` (audio actually decoded, context included), `model`, `language` and `range_ms`.
+- `-f srt|vtt|txt|json`, `-o FILE`. The result includes `chunks` (with `words` and `words_source`), `chunk_count`, `elapsed_sec`, `audio_duration_sec`, `model`, `language` and `range_ms`.
 
 ### `media`
 | Command | Purpose |
@@ -68,26 +74,30 @@ Every time option (`--in/--out`, which are aliases of `--start-ms/--end-ms`, plu
 | `cut SRC --in --out -o OUT` | Older shortcut: `.wav` output = PCM, anything else = video+audio copy |
 
 ### `subtitle …` (load with global `--subtitle FILE`, accepts .srt/.vtt/.json)
-Scope options: `snap`, `clean`, `rechunk` and `case` accept `--in/--out` or `--marker N`. This is the GUI's "In/Out (N câu)" scope: blocks that overlap the range. The result then includes a `scope` object.
+Scope options: `align`, `snap`, `clean`, `rechunk` and `case` accept `--in/--out` or `--marker N`. This is the GUI's "In/Out (N câu)" scope: blocks that overlap the range. The result then includes a `scope` object. JSON preserves both `words` and `words_source` (`mms` / `whisper` / `interpolated`).
 
 | Command | Purpose |
 |---|---|
-| `info`, `list [--limit N --offset N]` | Inspect blocks (index, start/end ms, text, locked, disabled) |
+| `info`, `list [--limit N --offset N]` | Inspect blocks (`index`, `start/end`, `word_count`, `words_source`, `locked`, `disabled`, plus `mms_blocks`/`interpolated_blocks`/`unaligned_blocks`) |
+| `align [--audio SRC] [--index N ...] [--in --out \| --marker N]` | Non-destructive word-level re-alignment (keeps exact text & `\n`, clamps against neighbors, updates `word_timing_store`) |
 | `clean [--no-fillers] [--no-hallucinations]` | Remove filler words (ờ, ừm, à, uh, um, ...) and drop hallucinated or repetition-loop blocks. `dropped_blocks` lists each with a reason. |
-| `rechunk` | Same engine as the GUI Rechunk dialog (see below) |
+| `rechunk` | Same engine as the GUI Rechunk dialog (supports `--use-settings`, `--forced-align` across all 3 methods, `--mms-only-missing`, `--offset-start-ms/--offset-end-ms`, `--auto-snap`) |
 | `snap [--gap-ms 800] [--mode out\|in\|center]` | Close gaps ≤ gap-ms: `out` extends previous end (default), `in` pulls next start, `center` meets in the middle |
 | `case sentence\|title\|upper\|lower` | Same as the GUI "Kiểu chữ" menu. `sentence` capitalises the first letter of each caption line and lowers the rest. `title` capitalises each word without breaking apostrophes (`Don't`, not `Don'T`). |
-| `edit IDX [--text T] [--start-ms] [--end-ms] [--lock/--unlock] [--disable/--enable]` | Edit one block (locked blocks refuse edits) |
-| `split IDX --at-ms MS`, `merge IDX IDX...`, `delete IDX...` | Structural edits |
+| `edit IDX [--text T] [--start-ms] [--end-ms] [--lock/--unlock] [--disable/--enable] [--auto-trim/--no-auto-trim]` | Edit one block; reconciles word timings non-destructively (1:1 edits keep exact timings, edge deletions auto-trim, inserted words mark `words_source="interpolated"`) |
+| `split IDX (--at-ms TIME \| --at-char N) [--align-target both\|right\|left\|none] [--offset-start-ms N] [--offset-end-ms N] [--snap-gap/--no-snap-gap] [--capitalize/--no-capitalize]` | Split by time or cursor position, honoring `Cắt & Gộp` settings |
+| `merge IDX IDX... [--timing-mode keep_outer\|tight_mms] [--offset-start-ms N] [--offset-end-ms N] [--lowercase/--no-lowercase]` | Merge blocks, honoring `Cắt & Gộp` settings |
+| `delete IDX...` | Delete unlocked blocks |
 | `replace FIND REPL [--regex] [--match-case]` | Find/replace |
 | `ai-fix-markers [--marker N]` | Fix misheard words or drop hallucinations in range markers using their `--note` comment via LLM (`--project` required) |
 | `export -o FILE [-f fmt] [--in --out \| --marker N] [--keep-time] [--metadata]` | Write the whole file, or one range like the GUI's range export: blocks are cut at the range edges, fragments < 20 ms are dropped, and times are rebased to 0 unless `--keep-time`. Disabled blocks are skipped. `--metadata` (TXT) prepends `Audio/Path/Createdate/Size/Length` when `--project` has source media. Markers and their notes are never written into the subtitle file. |
 
 **`rechunk` methods:**
-- `--method smart` (default when `--audio` is given) splits on breathing pauses measured from the source audio/video. By default it only splits inside existing blocks. **Add `--merge-runs`** to merge fragmented runs first and re-split them. **Add `--forced-align`** to re-align exact word timestamps with MMS-300M ONNX before splitting. Tunables: `--pause-ms 120`, `--drop-ratio 0.45`, `--hybrid-max-words 16`, `--vad`, `--no-protect-connectors`.
+- `--use-settings` loads the GUI's `Cài đặt → Rechunk` profile directly; explicit CLI flags override it.
+- `--method smart` (default when `--audio` is given) splits on breathing pauses measured from the source audio/video. Add `--merge-runs` to merge fragmented runs first. Tunables: `--pause-ms`, `--drop-ratio`, `--hybrid-max-words`, `--vad/--no-vad`, `--no-protect-connectors`.
 - `--method text` (default without audio) re-flows by words, lines and reading speed: `--preset shorts|youtube|netflix`, `--max-words`, `--max-lines`, `--max-chars-per-line`, `--no-punctuation`.
-- `--method llm` splits by meaning. It needs the app's LLM API config (`config/ai_chat_api.json`).
-- `--scene-cut` aligns block edges to video cuts. Locked/disabled blocks are never moved.
+- `--method llm` splits by meaning. Needs the app's LLM API config (`config/ai_chat_api.json`).
+- Shared across all 3 methods: `--forced-align/--no-forced-align` (with `--audio`), `--mms-only-missing`, `--scene-cut/--no-scene-cut`, `--offset-start-ms`, `--offset-end-ms`, `--auto-snap/--no-auto-snap`, `--snap-gap-ms`, `--snap-mode`.
 
 ### Projects, timeline and markers (`--project FILE.sesproj`, auto-saved after each change unless `--no-autosave`)
 ```bash
@@ -96,6 +106,10 @@ $CLI --json --project ep01.sesproj timeline clip-add video.mp4 --at-ms 0
 $CLI --json --project ep01.sesproj marker add --in 1:00 --out 1:20 --name "Intro"   # no --out = point marker
 $CLI --json --project ep01.sesproj marker edit 0 --name "Intro v2" --note "..." --color "#F44336"
 $CLI --json --project ep01.sesproj marker edit 0 --lock            # locked = cannot edit/remove (unlock: --unlock)
+$CLI --json --project ep01.sesproj marker merge 0 1 --name "Combined"
+$CLI --json --project ep01.sesproj marker move 0 1 --delta-ms 500
+$CLI --json --project ep01.sesproj marker remove --in 0:00 --out 0:30
+$CLI --json --project ep01.sesproj marker lane --enable --unlock --target --sync
 $CLI --json --project ep01.sesproj timeline export --marker 0 --mode audio_wav -o out_dir
 $CLI --json --project ep01.sesproj --subtitle subs.json subtitle export --marker 0 -o intro.srt
 ```

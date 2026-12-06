@@ -197,13 +197,149 @@ def models_list_cmd(ctx: click.Context) -> None:
         skin: ReplSkin = ctx.obj["skin"]
         skin.status("Model Dir", res["model_dir"])
         skin.status("CUDA Available", str(res["cuda_available"]))
-        rows = [[m["label"], m["size"], m["path"]] for m in res["models"]]
+        skin.status("Forced Aligner", "ready" if res.get("forced_aligner_available") else "auto-download")
+        skin.status("VAD", "ready" if res.get("vad_available") else "missing")
+        skin.status("ONNX Providers", ", ".join(res.get("onnx_providers") or []) or "-")
+        rows = [[m.get("display_name", m["label"]), m["label"], m["path"]] for m in res["models"]]
         if rows:
-            skin.table(["Label", "Size", "Path"], rows)
+            skin.table(["Display", "Label", "Path"], rows)
         else:
-            skin.warning("No CTranslate2 models found.")
+            skin.warning("No ASR models found.")
 
     _emit(ctx, res, _human)
+
+
+@models_grp.command("download-aligner")
+@click.pass_context
+@_guard
+def models_download_aligner_cmd(ctx: click.Context) -> None:
+    """Tải và xác thực SHA-256 gói căn mốc từng từ (Forced Alignment ~303 MB)."""
+    res = backend.download_aligner()
+    _emit(ctx, res, lambda: ctx.obj["skin"].success(
+        f"Forced aligner sẵn sàng tại {res['path']}" + (" (đã có sẵn)" if res["already_present"] else "")
+    ))
+
+
+# ---------------------------------------------------------------------------
+# settings
+# ---------------------------------------------------------------------------
+@cli.group("settings")
+def settings_grp() -> None:
+    """Inspect and update shared GUI/CLI settings (Rechunk, Cắt & Gộp)."""
+
+
+@settings_grp.command("show")
+@click.pass_context
+@_guard
+def settings_show_cmd(ctx: click.Context) -> None:
+    res = backend.get_settings()
+
+    def _human():
+        skin: ReplSkin = ctx.obj["skin"]
+        skin.status("Auto Rechunk", str(res["auto_rechunk_after_generate"]))
+        skin.status("Snap", f"{res['snap_mode']} <= {res['snap_gap_ms']}ms")
+        rc = res["rechunk_config"]
+        skin.status("Rechunk", f"mode={rc.get('mode')}, align={rc.get('use_mms_align')}, vad={rc.get('use_vad_pacing')}")
+        be = res["block_edit_config"]
+        skin.status("Block Edit", f"split={be.get('split_align_target')}, merge={be.get('merge_timing_mode')}, auto_trim={be.get('edit_auto_trim_edges')}")
+
+    _emit(ctx, res, _human)
+
+
+@settings_grp.command("block-edit")
+@click.option("--split-align", "split_align_target", type=click.Choice(["both", "right", "left", "none"]), default=None)
+@click.option("--split-offset-start-ms", type=int, default=None)
+@click.option("--split-offset-end-ms", type=int, default=None)
+@click.option("--split-snap/--no-split-snap", "split_keep_gap_snap", default=None)
+@click.option("--split-capitalize/--no-split-capitalize", "split_capitalize_second", default=None)
+@click.option("--merge-timing", "merge_timing_mode", type=click.Choice(["keep_outer", "tight_mms"]), default=None)
+@click.option("--merge-offset-start-ms", type=int, default=None)
+@click.option("--merge-offset-end-ms", type=int, default=None)
+@click.option("--merge-lowercase/--no-merge-lowercase", "merge_lowercase_joined", default=None)
+@click.option("--edit-auto-trim/--no-edit-auto-trim", "edit_auto_trim_edges", default=None)
+@click.pass_context
+@_guard
+def settings_block_edit_cmd(
+    ctx: click.Context,
+    split_align_target: str | None,
+    split_offset_start_ms: int | None,
+    split_offset_end_ms: int | None,
+    split_keep_gap_snap: bool | None,
+    split_capitalize_second: bool | None,
+    merge_timing_mode: str | None,
+    merge_offset_start_ms: int | None,
+    merge_offset_end_ms: int | None,
+    merge_lowercase_joined: bool | None,
+    edit_auto_trim_edges: bool | None,
+) -> None:
+    """Cập nhật cài đặt Cắt & Gộp (đồng bộ 2 chiều với tab Cài đặt → Cắt & Gộp của GUI)."""
+    res = backend.update_block_edit_settings(
+        split_align_target=split_align_target,
+        split_offset_start_ms=split_offset_start_ms,
+        split_offset_end_ms=split_offset_end_ms,
+        split_keep_gap_snap=split_keep_gap_snap,
+        split_capitalize_second=split_capitalize_second,
+        merge_timing_mode=merge_timing_mode,
+        merge_offset_start_ms=merge_offset_start_ms,
+        merge_offset_end_ms=merge_offset_end_ms,
+        merge_lowercase_joined=merge_lowercase_joined,
+        edit_auto_trim_edges=edit_auto_trim_edges,
+    )
+    _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Đã cập nhật {len(res['updated'])} mục cài đặt Cắt & Gộp."))
+
+
+@settings_grp.command("rechunk")
+@click.option("--auto-after-gen/--no-auto-after-gen", "auto_rechunk_after_generate", default=None)
+@click.option("--mode", type=click.Choice(["smart", "text", "llm"]), default=None)
+@click.option("--forced-align/--no-forced-align", "use_mms_align", default=None)
+@click.option("--vad/--no-vad", "use_vad_pacing", default=None)
+@click.option("--merge-runs/--no-merge-runs", default=None)
+@click.option("--dwell-ms", type=int, default=None)
+@click.option("--drop-ratio", type=float, default=None)
+@click.option("--hybrid-max-words", type=int, default=None)
+@click.option("--offset-start-ms", type=int, default=None)
+@click.option("--offset-end-ms", type=int, default=None)
+@click.option("--scene-cut/--no-scene-cut", "scene_cut_aware", default=None)
+@click.option("--auto-snap/--no-auto-snap", default=None)
+@click.option("--snap-gap-ms", type=int, default=None)
+@click.option("--snap-mode", type=click.Choice(["out", "in", "center"]), default=None)
+@click.pass_context
+@_guard
+def settings_rechunk_cmd(
+    ctx: click.Context,
+    auto_rechunk_after_generate: bool | None,
+    mode: str | None,
+    use_mms_align: bool | None,
+    use_vad_pacing: bool | None,
+    merge_runs: bool | None,
+    dwell_ms: int | None,
+    drop_ratio: float | None,
+    hybrid_max_words: int | None,
+    offset_start_ms: int | None,
+    offset_end_ms: int | None,
+    scene_cut_aware: bool | None,
+    auto_snap: bool | None,
+    snap_gap_ms: int | None,
+    snap_mode: str | None,
+) -> None:
+    """Cập nhật cài đặt Rechunk mặc định (đồng bộ 2 chiều với tab Cài đặt → Rechunk của GUI)."""
+    res = backend.update_rechunk_settings(
+        auto_rechunk_after_generate=auto_rechunk_after_generate,
+        mode=mode,
+        use_mms_align=use_mms_align,
+        use_vad_pacing=use_vad_pacing,
+        merge_runs=merge_runs,
+        dwell_ms=dwell_ms,
+        drop_ratio=drop_ratio,
+        hybrid_max_words=hybrid_max_words,
+        offset_start_ms=offset_start_ms,
+        offset_end_ms=offset_end_ms,
+        scene_cut_aware=scene_cut_aware,
+        auto_snap=auto_snap,
+        snap_gap_ms=snap_gap_ms,
+        snap_mode=snap_mode,
+    )
+    _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Đã cập nhật {len(res['updated'])} mục cài đặt Rechunk."))
 
 
 @cli.command("doctor")
@@ -306,12 +442,14 @@ def transcribe_grp() -> None:
 @click.option("--lang-region", "lang_regions", multiple=True, metavar="IN-OUT:LANG",
               help="Vùng ngôn ngữ đánh dấu, lặp được (vd --lang-region 0:00-1:00:en --lang-region 1:00-1:42:vi). "
                    "Mỗi vùng chạy riêng đúng ngôn ngữ; phần xen giữa theo --language.")
-@click.option("--forced-align", "forced_align", is_flag=True, default=False,
-              help="Căn chỉnh mốc từ chính xác (~15-25ms) bằng MMS-300M ONNX Forced Aligner.")
+@click.option("--forced-align/--no-forced-align", "forced_align", default=True, show_default=True,
+              help="Căn chỉnh mốc từng từ chính xác (~15-25ms) mặc định bật như GUI (DTW làm dự phòng cho ngôn ngữ phi-Latin).")
+@click.option("--prompt", "initial_prompt", default="",
+              help="Từ khoá / tên riêng / thuật ngữ gợi ý nhận dạng chính xác hơn.")
 @click.option("--offset-start-ms", type=int, default=None,
               help="Dời điểm bắt đầu mỗi khối (ms). Mặc định 0; âm = hiện sớm hơn.")
 @click.option("--offset-end-ms", type=int, default=None,
-              help="Dời điểm kết thúc mỗi khối (ms). Mặc định +350 như GUI; dương = giữ lâu hơn.")
+              help="Dời điểm kết thúc mỗi khối (ms). Mặc định +2000 như GUI; dương = giữ lâu hơn.")
 @click.pass_context
 @_guard
 def transcribe_run_cmd(
@@ -334,6 +472,7 @@ def transcribe_run_cmd(
     end_ms: int | None,
     lang_regions: tuple[str, ...],
     forced_align: bool,
+    initial_prompt: str,
     offset_start_ms: int | None,
     offset_end_ms: int | None,
 ) -> None:
@@ -366,6 +505,7 @@ def transcribe_run_cmd(
         forced_alignment=forced_align,
         offset_start_ms=offset_start_ms,
         offset_end_ms=offset_end_ms,
+        initial_prompt=initial_prompt,
     )
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Transcribed {res['chunk_count']} chunks in {res['elapsed_sec']}s -> {res['output_path'] or '(stdout)'}"))
 
@@ -634,13 +774,66 @@ def marker_add_cmd(ctx: click.Context, start_ms: int, end_ms: int | None, name: 
 
 
 @marker_grp.command("remove")
-@click.argument("index", type=int)
+@click.argument("indices", nargs=-1, type=int)
+@click.option("--in", "--start-ms", "start_ms", type=TIME, default=None, help="Xoá mọi marker mở khoá chạm khoảng In/Out.")
+@click.option("--out", "--end-ms", "end_ms", type=TIME, default=None)
 @click.pass_context
 @_guard
-def marker_remove_cmd(ctx: click.Context, index: int) -> None:
-    res = tl_core.marker_remove(ctx.obj["session"], index)
+def marker_remove_cmd(ctx: click.Context, indices: tuple[int, ...], start_ms: int | None, end_ms: int | None) -> None:
+    """Xoá 1 marker, nhiều marker theo chỉ số, hoặc toàn bộ marker mở khoá trong khoảng --in/--out."""
+    if len(indices) == 1 and start_ms is None and end_ms is None:
+        res = tl_core.marker_remove(ctx.obj["session"], indices[0])
+        _autosave_if_needed(ctx)
+        _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Removed marker #{indices[0]}"))
+        return
+    res = tl_core.marker_remove_batch(ctx.obj["session"], list(indices) if indices else None, start_ms=start_ms, end_ms=end_ms)
     _autosave_if_needed(ctx)
-    _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Removed marker #{index}"))
+    _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Removed {res['removed_count']} marker(s) (skipped locked: {res['skipped_locked']})"))
+
+
+@marker_grp.command("merge")
+@click.argument("idx1", type=int)
+@click.argument("idx2", type=int)
+@click.option("--name", default=None)
+@click.option("--color", default=None)
+@click.option("--note", default=None)
+@click.pass_context
+@_guard
+def marker_merge_cmd(ctx: click.Context, idx1: int, idx2: int, name: str | None, color: str | None, note: str | None) -> None:
+    """Gộp 2 marker thành 1 marker vùng (giống 'Tạo marker vùng từ 2 marker đã chọn' của GUI)."""
+    res = tl_core.marker_merge(ctx.obj["session"], idx1, idx2, name=name, color=color, note=note)
+    _autosave_if_needed(ctx)
+    _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Merged markers #{idx1} & #{idx2} -> #{res['marker']['index']}"))
+
+
+@marker_grp.command("move")
+@click.argument("indices", nargs=-1, type=int)
+@click.option("--delta-ms", type=int, required=True, help="Độ lệch thời gian (ms; âm = sớm hơn, dương = muộn hơn).")
+@click.option("--in", "--start-ms", "start_ms", type=TIME, default=None)
+@click.option("--out", "--end-ms", "end_ms", type=TIME, default=None)
+@click.pass_context
+@_guard
+def marker_move_cmd(ctx: click.Context, indices: tuple[int, ...], delta_ms: int, start_ms: int | None, end_ms: int | None) -> None:
+    """Dời một, nhiều, hoặc một khoảng marker cùng lúc (tự bỏ qua marker khoá)."""
+    res = tl_core.marker_move(ctx.obj["session"], delta_ms, indices=list(indices) if indices else None, start_ms=start_ms, end_ms=end_ms)
+    _autosave_if_needed(ctx)
+    _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Moved {res['moved_count']} marker(s) by {res['delta_ms']:+d}ms"))
+
+
+@marker_grp.command("lane")
+@click.option("--enable/--disable", "enabled", default=None)
+@click.option("--lock/--unlock", "locked", default=None)
+@click.option("--target/--untarget", "targeted", default=None)
+@click.option("--sync/--no-sync", "synced", default=None)
+@click.pass_context
+@_guard
+def marker_lane_cmd(ctx: click.Context, enabled: bool | None, locked: bool | None, targeted: bool | None, synced: bool | None) -> None:
+    """Bật/tắt, khoá, đặt Target hoặc Sync cho dải Marker của sequence."""
+    res = tl_core.marker_lane_state(ctx.obj["session"], enabled=enabled, locked=locked, targeted=targeted, synced=synced)
+    _autosave_if_needed(ctx)
+    _emit(ctx, res, lambda: ctx.obj["skin"].success(
+        f"Marker lane: enabled={res['markers_enabled']}, locked={res['markers_locked']}, targeted={res['markers_targeted']}, synced={res['markers_synced']}"
+    ))
 
 
 @marker_grp.command("edit")
@@ -713,7 +906,11 @@ def sub_load_cmd(ctx: click.Context, path: str) -> None:
 @_guard
 def sub_info_cmd(ctx: click.Context) -> None:
     res = sub_core.inspect_subtitles(ctx.obj["session"])
-    _emit(ctx, res, lambda: ctx.obj["skin"].status("Subtitles", f"count={res['count']}, duration={res['total_duration_ms']}ms, disabled={res['disabled_count']}"))
+    _emit(ctx, res, lambda: ctx.obj["skin"].status(
+        "Subtitles",
+        f"count={res['count']}, duration={res['total_duration_ms']}ms, disabled={res['disabled_count']}, "
+        f"mms={res['mms_blocks']}, interp={res['interpolated_blocks']}, unaligned={res['unaligned_blocks']}",
+    ))
 
 
 @subtitle_grp.command("list")
@@ -724,48 +921,108 @@ def sub_info_cmd(ctx: click.Context) -> None:
 def sub_list_cmd(ctx: click.Context, limit: int, offset: int) -> None:
     res = sub_core.list_blocks(ctx.obj["session"], limit=limit, offset=offset)
     _emit(ctx, res, lambda: ctx.obj["skin"].table(
-        ["#", "Start", "End", "Dis", "Text"],
-        [[str(b["index"]), b["start"], b["end"], "Y" if b["disabled"] else "", b["text"]] for b in res["blocks"]],
+        ["#", "Start", "End", "Src", "Dis", "Text"],
+        [
+            [str(b["index"]), b["start"], b["end"], b.get("words_source") or "-", "Y" if b["disabled"] else "", b["text"]]
+            for b in res["blocks"]
+        ],
     ))
 
 
 @subtitle_grp.command("edit")
 @click.argument("index", type=int)
 @click.option("--text", default=None)
-@click.option("--start-ms", type=int, default=None)
-@click.option("--end-ms", type=int, default=None)
+@click.option("--start-ms", type=TIME, default=None)
+@click.option("--end-ms", type=TIME, default=None)
 @click.option("--lock/--unlock", default=None)
 @click.option("--disable/--enable", default=None)
+@click.option("--auto-trim/--no-auto-trim", default=None,
+              help="Tự co mốc start/end khi xoá từ đầu/cuối (mặc định theo Cài đặt → Cắt & Gộp).")
 @_save_options
 @click.pass_context
 @_guard
-def sub_edit_cmd(ctx: click.Context, index: int, text: str | None, start_ms: int | None, end_ms: int | None, lock: bool | None, disable: bool | None, save_path: str | None, in_place: bool) -> None:
-    res = sub_core.edit_block(ctx.obj["session"], index, text=text, start_ms=start_ms, end_ms=end_ms, locked=lock, disabled=disable)
+def sub_edit_cmd(ctx: click.Context, index: int, text: str | None, start_ms: int | None, end_ms: int | None,
+                 lock: bool | None, disable: bool | None, auto_trim: bool | None,
+                 save_path: str | None, in_place: bool) -> None:
+    res = sub_core.edit_block(ctx.obj["session"], index, text=text, start_ms=start_ms, end_ms=end_ms,
+                              locked=lock, disabled=disable, auto_trim=auto_trim)
     _persist_subtitles(ctx, res, save_path, in_place)
     _sub_report(ctx, res, f"Updated block #{index}")
 
 
 @subtitle_grp.command("split")
 @click.argument("index", type=int)
-@click.option("--at-ms", type=int, required=True)
+@click.option("--at-ms", type=TIME, default=None, help="Mốc thời gian cắt (ms, 1.5s, 0:01.5...).")
+@click.option("--at-char", type=int, default=None, help="Vị trí ký tự cắt theo con trỏ văn bản (như Ctrl+B).")
+@click.option("--align-target", type=click.Choice(["both", "right", "left", "none"]), default=None,
+              help="Nửa nào tự dịch về đúng mốc từ sau khi cắt (mặc định theo Cài đặt → Cắt & Gộp).")
+@click.option("--offset-start-ms", type=int, default=None, help="Offset đầu nửa phải (ms).")
+@click.option("--offset-end-ms", type=int, default=None, help="Offset đuôi nửa trái (ms).")
+@click.option("--snap-gap/--no-snap-gap", "keep_gap_snap", default=None, help="Khít mép hai nửa sau khi cắt.")
+@click.option("--capitalize/--no-capitalize", "capitalize_second", default=None, help="Viết hoa chữ cái đầu nửa phải.")
 @_save_options
 @click.pass_context
 @_guard
-def sub_split_cmd(ctx: click.Context, index: int, at_ms: int, save_path: str | None, in_place: bool) -> None:
-    res = sub_core.split_block(ctx.obj["session"], index, at_ms)
+def sub_split_cmd(ctx: click.Context, index: int, at_ms: int | None, at_char: int | None,
+                  align_target: str | None, offset_start_ms: int | None, offset_end_ms: int | None,
+                  keep_gap_snap: bool | None, capitalize_second: bool | None,
+                  save_path: str | None, in_place: bool) -> None:
+    edit_cfg = {
+        "split_align_target": align_target,
+        "split_offset_start_ms": offset_start_ms,
+        "split_offset_end_ms": offset_end_ms,
+        "split_keep_gap_snap": keep_gap_snap,
+        "split_capitalize_second": capitalize_second,
+    }
+    res = sub_core.split_block(ctx.obj["session"], index, at_ms=at_ms, at_char=at_char, edit_config=edit_cfg)
     _persist_subtitles(ctx, res, save_path, in_place)
     _sub_report(ctx, res, f"Split block #{index} -> total {res['count']} blocks")
 
 
 @subtitle_grp.command("merge")
 @click.argument("indices", nargs=-1, type=int, required=True)
+@click.option("--timing-mode", type=click.Choice(["keep_outer", "tight_mms"]), default=None,
+              help="Mốc thời gian sau khi gộp: keep_outer (mép ngoài cũ) hoặc tight_mms (co sát mốc từ).")
+@click.option("--offset-start-ms", type=int, default=None, help="Offset đầu khối gộp (ms).")
+@click.option("--offset-end-ms", type=int, default=None, help="Offset đuôi khối gộp (ms).")
+@click.option("--lowercase/--no-lowercase", "lowercase_joined", default=None, help="Hạ chữ thường đầu khối nối sau.")
 @_save_options
 @click.pass_context
 @_guard
-def sub_merge_cmd(ctx: click.Context, indices: tuple[int, ...], save_path: str | None, in_place: bool) -> None:
-    res = sub_core.merge_blocks(ctx.obj["session"], list(indices))
+def sub_merge_cmd(ctx: click.Context, indices: tuple[int, ...], timing_mode: str | None,
+                  offset_start_ms: int | None, offset_end_ms: int | None, lowercase_joined: bool | None,
+                  save_path: str | None, in_place: bool) -> None:
+    edit_cfg = {
+        "merge_timing_mode": timing_mode,
+        "merge_offset_start_ms": offset_start_ms,
+        "merge_offset_end_ms": offset_end_ms,
+        "merge_lowercase_joined": lowercase_joined,
+    }
+    res = sub_core.merge_blocks(ctx.obj["session"], list(indices), edit_config=edit_cfg)
     _persist_subtitles(ctx, res, save_path, in_place)
     _sub_report(ctx, res, f"Merged into block #{res['merged_index']}")
+
+
+@subtitle_grp.command("align")
+@click.option("--audio", "audio_paths", multiple=True, help="File audio/video gốc (bỏ trống sẽ lấy từ --project).")
+@click.option("--index", "block_indices", multiple=True, type=int, help="Chỉ căn lại các khối có chỉ số này (lặp được).")
+@_range_options
+@_save_options
+@click.pass_context
+@_guard
+def sub_align_cmd(ctx: click.Context, audio_paths: tuple[str, ...], block_indices: tuple[int, ...],
+                  start_ms, end_ms, marker_idx, save_path: str | None, in_place: bool) -> None:
+    """Căn lại mốc từng từ không phá huỷ (giữ nguyên chữ/ngắt dòng, kẹp chống đè hàng xóm — như chuột phải GUI)."""
+    if block_indices and (start_ms is not None or end_ms is not None or marker_idx is not None):
+        raise click.UsageError("Chỉ dùng một trong --index hoặc --in/--out/--marker.")
+    if block_indices:
+        targets: set[int] | None = set(block_indices)
+        scope: dict[str, Any] = {"scope": {"indices": sorted(targets)}}
+    else:
+        targets, scope = _scope(ctx, start_ms, end_ms, marker_idx)
+    res = sub_core.align_blocks(ctx.obj["session"], list(audio_paths), target_indices=targets) | scope
+    _persist_subtitles(ctx, res, save_path, in_place)
+    _sub_report(ctx, res, f"Aligned word timings on {res['aligned_count']} block(s)")
 
 
 @subtitle_grp.command("snap")
@@ -805,57 +1062,100 @@ def sub_clean_cmd(ctx: click.Context, no_fillers: bool, no_hallucinations: bool,
 @subtitle_grp.command("rechunk")
 @click.option("--method", type=click.Choice(["smart", "text", "llm"]), default=None,
               help="smart = nhịp thở theo audio; text = chuẩn hiển thị (số từ/dòng/CPS); llm = ngắt theo nghĩa. "
-                   "Mặc định: smart nếu có --audio, ngược lại text.")
-@click.option("--audio", "audio_paths", multiple=True, help="File audio/video gốc (bắt buộc với smart, cần cho --scene-cut).")
+                   "Mặc định: theo --use-settings, hoặc smart nếu có --audio, ngược lại text.")
+@click.option("--use-settings", is_flag=True, help="Nạp toàn bộ cấu hình mặc định từ Cài đặt → Rechunk của GUI.")
+@click.option("--audio", "audio_paths", multiple=True, help="File audio/video gốc (bắt buộc với smart, cần cho --scene-cut và --forced-align).")
 @click.option("--preset", type=click.Choice(["shorts", "youtube", "netflix"]), default=None,
               help="[text] Bộ chuẩn hiển thị có sẵn; các tuỳ chọn số cụ thể vẫn ghi đè được.")
 @click.option("--max-words", type=int, default=None, help="[text/llm] Số từ tối đa mỗi khối (mặc định 14 / 12).")
 @click.option("--max-lines", type=int, default=None, help="[text/llm] Số dòng tối đa (mặc định 2).")
 @click.option("--max-chars-per-line", type=int, default=None, help="[text/llm] Ký tự mỗi dòng (mặc định 42, 0 = không giới hạn).")
 @click.option("--no-punctuation", is_flag=True, help="[text] Không ưu tiên ngắt ở dấu câu.")
-@click.option("--pause-ms", type=int, default=120, show_default=True, help="[smart] Khoảng nghỉ tối thiểu giữa cụm từ.")
-@click.option("--drop-ratio", type=float, default=0.45, show_default=True, help="[smart] Độ sụt năng lượng (0..1).")
-@click.option("--hybrid-max-words", type=int, default=16, show_default=True, help="[smart] Trần số từ, quá thì chẻ bằng DP (0 = không giới hạn).")
-@click.option("--merge-runs", is_flag=True, help="[smart] Gộp các khối liền mạch rồi ngắt lại từ đầu (cho kịch bản đã vụn).")
-@click.option("--vad", "use_vad", is_flag=True, help="[smart] Dùng FireRedVAD bắt khoảng nghỉ khi có nhạc nền.")
-@click.option("--forced-align", "use_mms_align", is_flag=True, help="[smart] Căn lại mốc từng từ bằng MMS-300M ONNX trước khi tách nhịp thở.")
+@click.option("--pause-ms", type=int, default=None, help="[smart] Khoảng nghỉ tối thiểu giữa cụm từ (mặc định 120, hoặc theo --use-settings).")
+@click.option("--drop-ratio", type=float, default=None, help="[smart] Độ sụt năng lượng (0..1; mặc định 0.45).")
+@click.option("--hybrid-max-words", type=int, default=None, help="[smart] Trần số từ, quá thì chẻ mềm (0 = không giới hạn).")
+@click.option("--merge-runs/--no-merge-runs", "merge_runs", default=None, help="[smart] Gộp các khối liền mạch rồi ngắt lại từ đầu.")
+@click.option("--vad/--no-vad", "use_vad", default=None, help="[smart] Lọc nhạc nền để bắt khoảng nghỉ giọng nói.")
+@click.option("--forced-align/--no-forced-align", "use_mms_align", default=None,
+              help="Căn chỉnh mốc từng từ trước khi chia câu (dùng chung cho cả smart / text / llm khi có --audio).")
+@click.option("--mms-only-missing", is_flag=True, help="Chỉ căn mốc những khối chưa có mốc từ chuẩn hoặc mới chèn từ (interpolated/whisper).")
 @click.option("--no-protect-connectors", is_flag=True, help="[smart] Cho phép ngắt ngay sau từ nối tiếng Việt.")
-@click.option("--scene-cut", is_flag=True, help="Căn mốc khối vào điểm chuyển cảnh của video (--audio là video).")
+@click.option("--scene-cut/--no-scene-cut", "scene_cut", default=None, help="Căn mốc khối vào điểm chuyển cảnh của video (--audio là video).")
+@click.option("--offset-start-ms", type=int, default=None, help="Dời điểm bắt đầu mỗi khối sau rechunk (ms).")
+@click.option("--offset-end-ms", type=int, default=None, help="Dời điểm kết thúc mỗi khối sau rechunk (ms).")
+@click.option("--auto-snap/--no-auto-snap", "auto_snap", default=None, help="Tự động nối khít các khối liền kề sau khi chia câu.")
+@click.option("--snap-gap-ms", type=int, default=None, help="Ngưỡng nối khít (ms) khi bật --auto-snap.")
+@click.option("--snap-mode", type=click.Choice(["out", "in", "center"]), default=None, help="Kiểu nối khít khi bật --auto-snap.")
 @_range_options
 @_save_options
 @click.pass_context
 @_guard
-def sub_rechunk_cmd(ctx: click.Context, method: str | None, audio_paths: tuple[str, ...], preset: str | None,
+def sub_rechunk_cmd(ctx: click.Context, method: str | None, use_settings: bool, audio_paths: tuple[str, ...], preset: str | None,
                     max_words: int | None, max_lines: int | None, max_chars_per_line: int | None, no_punctuation: bool,
-                    pause_ms: int, drop_ratio: float, hybrid_max_words: int, merge_runs: bool, use_vad: bool,
-                    use_mms_align: bool, no_protect_connectors: bool, scene_cut: bool, start_ms, end_ms, marker_idx,
-                    save_path: str | None, in_place: bool) -> None:
+                    pause_ms: int | None, drop_ratio: float | None, hybrid_max_words: int | None, merge_runs: bool | None,
+                    use_vad: bool | None, use_mms_align: bool | None, mms_only_missing: bool,
+                    no_protect_connectors: bool, scene_cut: bool | None,
+                    offset_start_ms: int | None, offset_end_ms: int | None,
+                    auto_snap: bool | None, snap_gap_ms: int | None, snap_mode: str | None,
+                    start_ms, end_ms, marker_idx, save_path: str | None, in_place: bool) -> None:
     from src.services.subtitle_document_service import SubtitleDocumentService
+    from src.core.system_settings import SystemSettingsManager
 
-    method = method or ("smart" if audio_paths else "text")
+    cfg_base: dict[str, Any] = {}
+    if use_settings:
+        cfg_base = SystemSettingsManager().get_rechunk_config(has_audio=bool(audio_paths), vad_available=True, mms_available=True)
+
+    method = method or (cfg_base.get("mode") if use_settings else None) or ("smart" if audio_paths else "text")
     if preset and method != "text":
         raise click.UsageError("--preset chỉ dùng với --method text.")
-    cpl = 42 if max_chars_per_line is None else max_chars_per_line
+
+    eff_mms = bool(use_mms_align) if use_mms_align is not None else bool(cfg_base.get("use_mms_align", False))
+    eff_scene = bool(scene_cut) if scene_cut is not None else bool(cfg_base.get("scene_cut_aware", False))
+    eff_off_s = int(offset_start_ms) if offset_start_ms is not None else int(cfg_base.get("offset_start_ms", 0))
+    eff_off_e = int(offset_end_ms) if offset_end_ms is not None else int(cfg_base.get("offset_end_ms", 0))
+    eff_auto_snap = bool(auto_snap) if auto_snap is not None else bool(cfg_base.get("auto_snap", False))
+    eff_snap_gap = int(snap_gap_ms) if snap_gap_ms is not None else int(cfg_base.get("snap_gap_ms", 800))
+    eff_snap_mode = snap_mode or str(cfg_base.get("snap_mode", "out") or "out")
+
+    cpl = (int(cfg_base.get("max_chars_per_line", 42) or 42) if use_settings else 42) if max_chars_per_line is None else max_chars_per_line
     # Quy đổi tham số giống ScriptEditorPanel._apply_rechunk để CLI cho cùng kết quả với GUI
     if method == "smart":
         params: dict[str, Any] = dict(
-            pause_ms=pause_ms, energy_drop_ratio=drop_ratio, protect_connectors=not no_protect_connectors,
-            merge_runs=merge_runs, use_vad_pacing=use_vad, use_mms_align=use_mms_align,
-            hybrid_max_words=hybrid_max_words,
+            pause_ms=int(pause_ms if pause_ms is not None else cfg_base.get("dwell_ms", 120)),
+            energy_drop_ratio=float(drop_ratio if drop_ratio is not None else cfg_base.get("drop_ratio", 0.45)),
+            protect_connectors=(not no_protect_connectors) if no_protect_connectors else bool(cfg_base.get("protect_connectors", True)),
+            merge_runs=bool(merge_runs) if merge_runs is not None else bool(cfg_base.get("merge_runs", False)),
+            use_vad_pacing=bool(use_vad) if use_vad is not None else bool(cfg_base.get("use_vad_pacing", False)),
+            hybrid_max_words=int(hybrid_max_words if hybrid_max_words is not None else cfg_base.get("hybrid_max_words", 16)),
         )
     elif method == "llm":
-        params = dict(max_words=max_words or 12, max_lines=max_lines or 2, max_chars_per_line=cpl or 42)
+        params = dict(
+            max_words=max_words or int(cfg_base.get("llm_max_words", 12)),
+            max_lines=max_lines or int(cfg_base.get("llm_max_lines", 2)),
+            max_chars_per_line=cpl or int(cfg_base.get("llm_max_chars_per_line", 42)),
+        )
     else:
         p = SubtitleDocumentService.RECHUNK_PRESETS.get(preset or "", {})
         if max_chars_per_line is None and "max_chars_per_line" in p:
             cpl = p["max_chars_per_line"]
         params = dict(
-            max_words=max_words or p.get("max_words", 14), max_lines=max_lines or p.get("max_lines", 2),
-            use_punctuation=not no_punctuation, max_chars_per_line=cpl or None,
+            max_words=max_words or p.get("max_words", int(cfg_base.get("max_words", 14))),
+            max_lines=max_lines or p.get("max_lines", int(cfg_base.get("max_lines", 2))),
+            use_punctuation=(not no_punctuation) if no_punctuation else bool(cfg_base.get("use_punctuation", True)),
+            max_chars_per_line=cpl or None,
             max_cps=float(p.get("max_cps", 21.0)), min_duration_sec=float(p.get("min_duration_sec", 0.120)),
             max_duration_sec=p.get("max_duration_sec"), min_gap_sec=float(p.get("min_gap_sec", 0.005)),
         )
-    params["scene_cut_aware"] = bool(scene_cut and audio_paths)
+    params.update(
+        use_mms_align=bool(eff_mms and audio_paths),
+        mms_only_missing_words=bool(mms_only_missing),
+        scene_cut_aware=bool(eff_scene and audio_paths),
+        offset_start_ms=eff_off_s,
+        offset_end_ms=eff_off_e,
+        auto_snap=eff_auto_snap,
+        snap_gap_ms=eff_snap_gap,
+        snap_mode=eff_snap_mode,
+    )
 
     targets, scope = _scope(ctx, start_ms, end_ms, marker_idx)
     res = sub_core.rechunk(ctx.obj["session"], list(audio_paths), method, target_indices=targets, **params) | scope
@@ -983,15 +1283,16 @@ def repl(ctx: click.Context) -> None:
     skin.print_banner()
     pt_session = skin.create_prompt_session()
     help_map = {
-        "models list": "List available Whisper CTranslate2 models",
-        "media probe <path>": "Inspect media duration and streams",
-        "media cut <path> --start-ms S --end-ms E -o OUT": "Extract WAV or lossless media segment",
-        "transcribe run <audio> [-o out.srt]": "Transcribe audio/video with Whisper + FireRedVAD",
+        "models list|download-aligner": "Inspect models, hardware, or download forced aligner",
+        "settings show|block-edit|rechunk": "Inspect or update shared GUI/CLI settings",
+        "doctor": "Check GPU/CPU, ONNX providers, models, VAD, and forced aligner",
+        "media probe|cut|export": "Inspect, cut, or export audio/video ranges",
+        "transcribe run <audio> [-o out.json]": "Transcribe audio/video (forced-align ON by default)",
         "project new|open|info|save": "Manage .sesproj project files",
         "pool list|add|remove": "Manage Media Pool assets",
-        "timeline info|track-*|clip-*": "Edit multi-track sequence",
-        "marker list|add|remove": "Manage sequence markers",
-        "subtitle load|list|edit|split|merge|snap|rechunk|replace|case|export": "Edit & export subtitles (-o FILE / --in-place to save)",
+        "timeline info|track-*|clip-*|export": "Edit multi-track sequence & export media",
+        "marker list|add|edit|remove|merge|move|lane": "Manage sequence markers & batch operations",
+        "subtitle load|info|list|edit|split|merge|align|snap|clean|rechunk|replace|case|ai-fix-markers|export": "Edit, align & export subtitles (-o FILE / --in-place)",
         "session status|undo|redo": "Inspect or undo/redo session state",
         "exit / quit": "Exit REPL",
     }

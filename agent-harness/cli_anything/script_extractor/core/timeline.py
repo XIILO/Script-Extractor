@@ -292,6 +292,161 @@ def marker_remove(session: Session, index: int) -> dict[str, Any]:
     return {"removed": removed, "count": len(session.sequence.markers)}
 
 
+def marker_remove_batch(
+    session: Session,
+    indices: list[int] | None = None,
+    *,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+) -> dict[str, Any]:
+    """Xoá nhiều marker cùng lúc (theo danh sách chỉ số hoặc vùng In/Out), tự bỏ qua marker đang khoá."""
+    if getattr(session.sequence, "markers_locked", False):
+        raise ValueError("Dải Marker đang bị khoá.")
+    markers = session.sequence.markers
+    if indices:
+        target_idxs = sorted({int(i) for i in indices})
+        for i in target_idxs:
+            _marker_at(session, i)
+    elif start_ms is not None or end_ms is not None:
+        s = 0 if start_ms is None else int(start_ms)
+        e = (1 << 62) if end_ms is None else int(end_ms)
+        if e <= s:
+            raise ValueError(f"Khoảng không hợp lệ: Out ({e}ms) phải lớn hơn In ({s}ms).")
+        target_idxs = [
+            i for i, m in enumerate(markers)
+            if int(m.get("end", m["start"])) >= s and int(m["start"]) <= e
+        ]
+    else:
+        raise ValueError("Cần chỉ định danh sách chỉ số marker hoặc khoảng --in/--out.")
+
+    unlocked_idxs = [i for i in target_idxs if not markers[i].get("locked")]
+    skipped_locked = len(target_idxs) - len(unlocked_idxs)
+    if not unlocked_idxs:
+        if skipped_locked:
+            raise ValueError("Tất cả marker trong phạm vi đều đang bị khoá.")
+        return {"removed": [], "removed_count": 0, "skipped_locked": 0, "count": len(markers)}
+
+    session.push_undo()
+    del_set = set(unlocked_idxs)
+    removed = [markers[i] for i in unlocked_idxs]
+    session.sequence.markers[:] = [m for i, m in enumerate(markers) if i not in del_set]
+    return {
+        "removed": removed,
+        "removed_count": len(removed),
+        "skipped_locked": skipped_locked,
+        "count": len(session.sequence.markers),
+    }
+
+
+def marker_merge(
+    session: Session,
+    idx1: int,
+    idx2: int,
+    *,
+    name: str | None = None,
+    color: str | None = None,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Gộp 2 marker thành 1 marker vùng bao từ mốc nhỏ nhất đến lớn nhất (giống GUI)."""
+    if idx1 == idx2:
+        raise ValueError("Cần 2 chỉ số marker khác nhau để gộp thành marker vùng.")
+    m1 = _marker_at(session, idx1)
+    m2 = _marker_at(session, idx2)
+    _guard_marker_unlocked(session, m1)
+    _guard_marker_unlocked(session, m2)
+    s = min(int(m1["start"]), int(m2["start"]))
+    e = max(int(m1.get("end", m1["start"])), int(m2.get("end", m2["start"])))
+    if e <= s:
+        raise ValueError("Hai marker có cùng mốc thời gian — không thể tạo marker vùng có độ dài > 0.")
+    session.push_undo()
+    merged = {
+        "start": s,
+        "end": e,
+        "name": name if name is not None else (m1.get("name") or m2.get("name") or "Marker vùng"),
+        "color": color if color is not None else (m1.get("color") or m2.get("color") or "#4CAF50"),
+        "note": note if note is not None else "\n".join(
+            p for p in ((m1.get("note") or "").strip(), (m2.get("note") or "").strip()) if p
+        ),
+    }
+    session.sequence.markers[:] = [
+        m for i, m in enumerate(session.sequence.markers) if i not in (idx1, idx2)
+    ]
+    session.sequence.markers.append(merged)
+    session.sequence.markers.sort(key=lambda x: int(x["start"]))
+    return {"marker": dict(merged, index=session.sequence.markers.index(merged)), "count": len(session.sequence.markers)}
+
+
+def marker_move(
+    session: Session,
+    delta_ms: int,
+    *,
+    indices: list[int] | None = None,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+) -> dict[str, Any]:
+    """Dời một hoặc nhiều marker cùng lúc theo delta_ms (âm = sớm hơn, dương = muộn hơn), bỏ qua marker khoá."""
+    if getattr(session.sequence, "markers_locked", False):
+        raise ValueError("Dải Marker đang bị khoá.")
+    markers = session.sequence.markers
+    if indices:
+        target_idxs = sorted({int(i) for i in indices})
+        for i in target_idxs:
+            _marker_at(session, i)
+    elif start_ms is not None or end_ms is not None:
+        s = 0 if start_ms is None else int(start_ms)
+        e = (1 << 62) if end_ms is None else int(end_ms)
+        if e <= s:
+            raise ValueError(f"Khoảng không hợp lệ: Out ({e}ms) phải lớn hơn In ({s}ms).")
+        target_idxs = [
+            i for i, m in enumerate(markers)
+            if int(m.get("end", m["start"])) >= s and int(m["start"]) <= e
+        ]
+    else:
+        target_idxs = list(range(len(markers)))
+
+    unlocked_idxs = [i for i in target_idxs if not markers[i].get("locked")]
+    skipped_locked = len(target_idxs) - len(unlocked_idxs)
+    if not unlocked_idxs:
+        return {"moved_count": 0, "skipped_locked": skipped_locked, "delta_ms": int(delta_ms)}
+
+    min_s = min(int(markers[i]["start"]) for i in unlocked_idxs)
+    shift = max(-min_s, int(delta_ms))
+    session.push_undo()
+    for i in unlocked_idxs:
+        m = session.sequence.markers[i]
+        m["start"] = int(m["start"]) + shift
+        m["end"] = int(m.get("end", m["start"])) + shift
+    session.sequence.markers.sort(key=lambda x: int(x["start"]))
+    return {"moved_count": len(unlocked_idxs), "skipped_locked": skipped_locked, "delta_ms": shift}
+
+
+def marker_lane_state(
+    session: Session,
+    *,
+    enabled: bool | None = None,
+    locked: bool | None = None,
+    targeted: bool | None = None,
+    synced: bool | None = None,
+) -> dict[str, Any]:
+    """Cập nhật trạng thái dải Marker của sequence (bật/tắt, khoá, Target, Sync theo clip)."""
+    seq = session.sequence
+    session.push_undo()
+    if enabled is not None:
+        seq.markers_enabled = bool(enabled)
+    if locked is not None:
+        seq.markers_locked = bool(locked)
+    if targeted is not None:
+        seq.markers_targeted = bool(targeted)
+    if synced is not None:
+        seq.markers_synced = bool(synced)
+    return {
+        "markers_enabled": bool(getattr(seq, "markers_enabled", True)),
+        "markers_locked": bool(getattr(seq, "markers_locked", False)),
+        "markers_targeted": bool(getattr(seq, "markers_targeted", True)),
+        "markers_synced": bool(getattr(seq, "markers_synced", True)),
+    }
+
+
 def marker_edit(session: Session, index: int, *, name: str | None = None, color: str | None = None,
                 note: str | None = None, start_ms: int | None = None, end_ms: int | None = None,
                 locked: bool | None = None) -> dict[str, Any]:
