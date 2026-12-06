@@ -454,25 +454,67 @@ class SubtitleService:
 
         asr_opts = dataclasses.replace(options, word_timestamps=False) if (aligner is not None and not regions) else options
         already_aligned = False
+        precomputed_group_flags: list[bool] | None = None
 
         if keep_ms and asr_samples is not None:
             keep_opts = asr_opts
             keep_aligner = aligner
-            if auto_lang or asr_opts.auto_vad_language:
+            k1_s, k2_s = keep_ms[0] / 1000.0, keep_ms[1] / 1000.0
+            use_keep_multi_regions = False
+            if asr_opts.auto_vad_language:
+                # Người dùng chủ động chọn "Tự động đa ngôn ngữ (VAD phân vùng)": không gộp vùng In/Out về 1 ngôn ngữ
+                use_keep_multi_regions = True
+            elif auto_lang:
                 # Dò trên chính vùng In/Out, không phải 30s đầu của đoạn cắt (gồm ~10s ngữ cảnh khác ngôn ngữ)
-                k_lang, _ = self._probe_language(asr_samples, asr_opts, name, on_progress, cancel_event,
-                                                 span_sec=(keep_ms[0] / 1000.0, keep_ms[1] / 1000.0))
+                k_lang, k_mixed = self._probe_language(
+                    asr_samples, asr_opts, name, on_progress, cancel_event, span_sec=(k1_s, k2_s)
+                )
                 if k_lang:
                     keep_opts = self.options_for_language(asr_opts, k_lang)
                     if k_lang.lower() in _NON_LATIN_LANGS:
                         keep_opts = dataclasses.replace(keep_opts, word_timestamps=True)
                         keep_aligner = None
-            groups = self._transcribe_keep(
-                asr_samples, keep_ms, keep_opts, on_progress, cancel_event,
-                align_samples=samples, aligner=keep_aligner,
-            )
-            already_aligned = (keep_aligner is not None)
-            duration = len(asr_samples) / 16000.0
+                elif k_mixed:
+                    use_keep_multi_regions = True
+            elif asr_opts.multilingual:
+                # Whisper 30s đa ngôn ngữ: giữ DTW dự phòng cho đoạn phi-Latin
+                keep_opts = dataclasses.replace(asr_opts, word_timestamps=True)
+
+            if use_keep_multi_regions:
+                raw_groups, duration = self._transcribe_auto_regions(
+                    asr_samples, asr_opts, name, on_progress, cancel_event
+                )
+                groups = []
+                aligned_group_flags_keep: list[bool] = []
+                for g_segs, g_lang in raw_groups:
+                    did_align = False
+                    if (
+                        keep_aligner is not None
+                        and samples is not None
+                        and g_segs
+                        and (g_lang or "").lower() not in _NON_LATIN_LANGS
+                    ):
+                        ov = [sg for sg in g_segs if sg.text and sg.text.strip() and sg.end >= k1_s - 0.5 and sg.start <= k2_s + 0.5]
+                        if ov:
+                            try:
+                                g_segs = keep_aligner.align_segments(samples, ov)
+                                did_align = any(keep_aligner.is_alignable_text(s.text) and bool(s.words) for s in g_segs)
+                            except Exception as ex:
+                                logger.warning(f"  [FORCED ALIGN] Lỗi căn chỉnh vùng đa ngữ ({ex}), giữ mốc Whisper.")
+                    kept_g = self._segments_inside(g_segs, k1_s, k2_s, g_lang)
+                    if kept_g:
+                        groups.append((kept_g, g_lang))
+                        aligned_group_flags_keep.append(did_align)
+                already_aligned = True
+                precomputed_group_flags = aligned_group_flags_keep
+            else:
+                groups = self._transcribe_keep(
+                    asr_samples, keep_ms, keep_opts, on_progress, cancel_event,
+                    align_samples=samples, aligner=keep_aligner,
+                )
+                already_aligned = (keep_aligner is not None)
+                precomputed_group_flags = None
+                duration = len(asr_samples) / 16000.0
         elif regions and asr_samples is not None:
             groups = self._transcribe_regions(asr_samples, regions, asr_opts, on_progress, cancel_event)
             duration = len(asr_samples) / 16000.0
@@ -521,7 +563,11 @@ class SubtitleService:
             duration = info.duration
 
         was_forced_aligned = already_aligned
-        aligned_group_flags: list[bool] = [already_aligned] * len(groups)
+        aligned_group_flags: list[bool] = (
+            list(precomputed_group_flags)
+            if precomputed_group_flags is not None
+            else [already_aligned] * len(groups)
+        )
         if aligner is not None and not already_aligned:
             try:
                 on_progress("Đang căn chỉnh mốc từ chính xác (MMS Forced Alignment)...")

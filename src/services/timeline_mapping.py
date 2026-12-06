@@ -44,15 +44,56 @@ def region_job(clip: dict, g1: float, g2: float, lang: Optional[str] = None) -> 
             "g1": int(g1), "g2": int(g2), "speed": speed}
 
 
-def in_out_region_jobs(clips: Iterable[dict], in_ms: int, out_ms: int) -> list[dict]:
-    """Tạo phụ đề > Vùng In/Out: mỗi clip (đang bật) chạm vùng thành 1 việc, giữ ngôn ngữ theo Cài đặt (lang=None)."""
+def in_out_region_jobs(
+    clips: Iterable[dict],
+    in_ms: int,
+    out_ms: int,
+    regions_provider: Optional[Callable[[str], list]] = None,
+    clip_lang_provider: Optional[Callable[[str], Optional[str]]] = None,
+) -> list[dict]:
+    """
+    Tạo phụ đề > Vùng In/Out: mỗi clip (đang bật) chạm vùng thành việc nhận dạng.
+    Nếu clip có đánh dấu vùng ngôn ngữ (regions_provider) giao với [in_ms, out_ms) thì tách theo đúng
+    ngôn ngữ đã đánh dấu; phần chưa đánh dấu dùng ngôn ngữ riêng của clip (clip_lang_provider) hoặc Cài đặt (None).
+    """
     jobs = []
     for c in clips:
         if c.get("disabled", False):
             continue
         g1, g2 = max(in_ms, c["start_ms"]), min(out_ms, c["end_ms"])
-        if g2 > g1:
-            jobs.append(region_job(c, g1, g2))
+        if g2 <= g1:
+            continue
+        default_lang = clip_lang_provider(c["path"]) if clip_lang_provider else None
+        raw_regions = (regions_provider(c["path"]) if regions_provider else None) or []
+        if not raw_regions:
+            jobs.append(region_job(c, g1, g2, lang=default_lang))
+            continue
+
+        # Quy vùng ngôn ngữ (giờ media) sang giờ timeline rồi giao với [g1, g2)
+        marked: list[tuple[int, int, str]] = []
+        for rs_ms, re_ms, r_lang in sorted((int(r[0]), int(r[1]), r[2]) for r in raw_regions):
+            if not r_lang:
+                continue
+            rg1 = max(g1, int(round(media_to_timeline_ms(c, rs_ms))))
+            rg2 = min(g2, int(round(media_to_timeline_ms(c, re_ms))))
+            if rg2 - rg1 >= 300:
+                marked.append((rg1, rg2, r_lang))
+
+        if not marked:
+            jobs.append(region_job(c, g1, g2, lang=default_lang))
+            continue
+
+        cursor = g1
+        for rg1, rg2, r_lang in sorted(marked, key=lambda x: x[0]):
+            rg1 = max(cursor, rg1)
+            if rg2 <= rg1:
+                continue
+            if rg1 - cursor >= 300:
+                jobs.append(region_job(c, cursor, rg1, lang=default_lang))
+            jobs.append(region_job(c, rg1, rg2, lang=r_lang))
+            cursor = rg2
+        if g2 - cursor >= 300:
+            jobs.append(region_job(c, cursor, g2, lang=default_lang))
     return jobs
 
 

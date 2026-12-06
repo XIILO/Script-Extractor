@@ -15,6 +15,23 @@ FILLER_RE = re.compile(r'\b(ờ|ừm|ừ|à|ơ|hả|hử|kiểu như|thì là m�
 EDGE_PUNCTUATION = " \t.,!?…:;-–—\"'“”‘’()[]。，！？"
 
 
+# Cụm đặc trưng của initial_prompt hệ thống (PUNCTUATION_PROMPT_MAP): Whisper v3 turbo đôi khi nhại lại
+# ở đoạn lặng hoặc khác ngôn ngữ khi tắt DTW / không dùng VAD -> luôn lọc bỏ kể cả khi hallucinations.json cũ đã tồn tại.
+_PROMPT_ECHO_RE = re.compile(
+    r"(?:"
+    r"dấu\s+câu\s+rõ\s+ràng\s*,?\s*ngữ\s+pháp\s+hoàn\s+chỉnh"
+    r"|nội\s+dung\s+thuyết\s+minh\s+và\s+trao\s+đổi"
+    r"|phát\s+âm\s+chuẩn\s+xác\s*,?\s*dấu\s+câu"
+    r"|precise\s+punctuation\s*,?\s*capitalization"
+    r"|clearly\s+enunciated\s+with\s+precise\s+punctuation"
+    r"|文本转录标点符号规范"
+    r"|正確な発音、適切な句読点"
+    r"|정확한\s+발음과\s+문맥에\s+맞는\s+문장\s+부호"
+    r")",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
 class TextSanitizer:
     """
     Service tĩnh chịu trách nhiệm dọn dẹp, chuẩn hóa và triệt tiêu ảo giác (Thread-safe & Hot-reloading).
@@ -147,6 +164,9 @@ class TextSanitizer:
             return False
 
         if cls.is_repetition_loop(clean_text):
+            return True
+
+        if _PROMPT_ECHO_RE.search(clean_text):
             return True
 
         regex = cls._get_hallucination_regex()

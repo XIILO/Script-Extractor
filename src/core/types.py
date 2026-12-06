@@ -181,10 +181,16 @@ class ProcessingOptions:
     @property
     def initial_prompt(self) -> str | None:
         prompt = self.custom_initial_prompt.strip()
-        # Chỉ ghép câu dẫn dấu câu khi người dùng chỉ định rõ ngôn ngữ đơn lẻ.
-        # Khi để "Tự động nhận diện" (language_code=None) hoặc đa ngôn ngữ, việc ép prompt tiếng Việt
-        # khiến Whisper nhận diện sai hoặc sinh ảo giác/mất đoạn thoại trên clip tiếng Anh / đa ngữ.
-        if self.punctuation_enhanced and self.language_code and not self.multilingual and not self.auto_vad_language:
+        # Chỉ ghép câu dẫn dấu câu khi chỉ định rõ ngôn ngữ đơn lẻ VÀ đang bật word_timestamps (DTW có
+        # hallucination_silence_threshold bảo vệ). Khi tắt DTW (mặc định với MMS-300M), Whisper v3 tự sinh dấu câu
+        # đầy đủ và không bơm câu dẫn mẫu để tránh model nhại lại prompt ở đoạn lặng / khác ngôn ngữ.
+        if (
+            self.punctuation_enhanced
+            and self.word_timestamps
+            and self.language_code
+            and not self.multilingual
+            and not self.auto_vad_language
+        ):
             lang_key = self.language_code.lower()
             p_prompt = PUNCTUATION_PROMPT_MAP.get(lang_key)
             if p_prompt:

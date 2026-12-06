@@ -812,6 +812,51 @@ def test_block_edit_settings_tab_roundtrip(tmp_path):
         mgr.save = orig_save
 
 
+def test_in_out_region_jobs_respects_marked_language_regions_and_clip_lang():
+    from src.services import timeline_mapping
+
+    clips = [{"path": "ep1.MOV", "start_ms": 0, "end_ms": 68000, "in_ms": 0, "speed": 1.0, "disabled": False}]
+
+    # 1. Vùng In/Out trùng đúng vùng ngôn ngữ "en" đã đánh dấu -> phải giữ lang="en", không bị reset về None
+    jobs_exact = timeline_mapping.in_out_region_jobs(
+        clips, 30798, 49293,
+        regions_provider=lambda _p: [(30798, 49293, "en")],
+        clip_lang_provider=lambda _p: None,
+    )
+    assert len(jobs_exact) == 1
+    assert jobs_exact[0]["lang"] == "en"
+    assert jobs_exact[0]["s"] == 30798 and jobs_exact[0]["e"] == 49293
+
+    # 2. Vùng In/Out bao trùm cả phần chưa đánh dấu và vùng "en" -> tự tách thành 3 việc đúng ngôn ngữ
+    jobs_split = timeline_mapping.in_out_region_jobs(
+        clips, 20000, 55000,
+        regions_provider=lambda _p: [(30798, 49293, "en")],
+        clip_lang_provider=lambda _p: "vi",
+    )
+    assert [(j["s"], j["e"], j["lang"]) for j in jobs_split] == [
+        (20000, 30798, "vi"),
+        (30798, 49293, "en"),
+        (49293, 55000, "vi"),
+    ]
+
+
+def test_prompt_echo_filtered_and_no_synthetic_prompt_when_dtw_off():
+    from src.core.types import ProcessingOptions
+    from src.processors.text_sanitizer import TextSanitizer
+
+    # Khi tắt DTW (mặc định với MMS-300M), không bơm câu dẫn mẫu (tránh Whisper v3 turbo nhại lại prompt)
+    opts_mms = ProcessingOptions(language_code="vi", word_timestamps=False, custom_initial_prompt="")
+    assert opts_mms.initial_prompt is None
+    # Từ khoá người dùng tự nhập vẫn được truyền đầy đủ
+    opts_custom = ProcessingOptions(language_code="vi", word_timestamps=False, custom_initial_prompt="Premiere Pro")
+    assert opts_custom.initial_prompt == "Premiere Pro"
+
+    # Bộ lọc TextSanitizer luôn chặn câu nhại lại prompt hệ thống
+    assert TextSanitizer.is_hallucination("Xác, dấu câu rõ ràng, ngữ pháp hoàn chỉnh.") is True
+    assert TextSanitizer.is_hallucination("Thì chúng ta đã có từ vựng liên quan đến education.") is False
+
+
+
 
 
 

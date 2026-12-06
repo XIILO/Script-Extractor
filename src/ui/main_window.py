@@ -2705,7 +2705,14 @@ class AppWindow(QMainWindow):
             base_p = (options.custom_initial_prompt or "").strip()
             merged = f"{base_p} {extra_prompt}".strip() if base_p else extra_prompt
             options = dataclasses.replace(options, custom_initial_prompt=merged[:220])
-        jobs = timeline_mapping.in_out_region_jobs(self.media_studio.timeline_sequence.audio_main.clips, in_ms, out_ms)
+        tree = self.queue_panel.tree_widget
+        jobs = timeline_mapping.in_out_region_jobs(
+            self.media_studio.timeline_sequence.audio_main.clips,
+            in_ms,
+            out_ms,
+            regions_provider=tree.get_language_regions,
+            clip_lang_provider=tree.get_language,
+        )
         if not jobs:
             event_bus.notify.emit("warning", "Vùng In/Out không chạm clip nào trên A1 (track lời thoại).", 3000)
             return
