@@ -1577,12 +1577,12 @@ QLabel#panelFooterStatus {
 QProgressBar#panelFooterProgress {
     background-color: @{surface_high};
     border: none;
-    border-radius: 1px;
+    border-radius: 2px;
 }
 
 QProgressBar#panelFooterProgress::chunk {
     background-color: @{primary};
-    border-radius: 1px;
+    border-radius: 2px;
 }
 
 /* --- InlineCard: Khối nền phẳng không viền đồng bộ VirtualBlock / #datagridSection --- */

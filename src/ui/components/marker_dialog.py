@@ -42,7 +42,7 @@ class MarkerDialog(QDialog):
         lay.addRow("Màu:", self.cmb_color)
 
         self.txt_note = QPlainTextEdit(marker.get("note", ""))
-        self.txt_note.setPlaceholderText("Ghi chú / Comment cho AI (LLM) sửa phụ đề trong vùng này, hoặc từ khóa gợi ý cho Whisper...")
+        self.txt_note.setPlaceholderText("Ghi chú / Comment cho AI sửa phụ đề trong vùng này, hoặc từ khóa gợi ý nhận dạng...")
         self.txt_note.setFixedHeight(80)
         lay.addRow("Ghi chú:", self.txt_note)
 

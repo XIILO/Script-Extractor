@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QSize, QVariantAnimation, QEasingCurve
 from PySide6.QtGui import QKeySequence, QPainter, QPixmap
 from src.ui import design_tokens as T
 from src.ui.icons import get_icon
-from src.ui.shortcut_engine import PowerToysKeySequenceEdit
+from src.ui.shortcut_engine import PowerToysKeySequenceEdit, ShortcutSearchEdit, normalize_sequence_code
 from src.ui.theme_manager import theme
 from src.ui.components.apple_switch import AppleSwitch
 from src.ui.components.scrub_spinbox import ScrubSpinBox
@@ -610,7 +610,7 @@ class SystemSettingsDialog(QDialog):
         lbl_title.setObjectName("settingsPageTitle")
         top_lay.addWidget(lbl_title)
         lbl_sub = QLabel(
-            "Mô hình Whisper nhả chữ, ngôn ngữ, phần cứng và bộ lọc giọng nói (căn mốc từ MMS-300M chỉnh tại mục Rechunk).",
+            "Lõi nhận dạng giọng nói AI, ngôn ngữ, phần cứng và bộ lọc tạp âm (căn mốc từng từ chỉnh tại mục Rechunk).",
             top,
         )
         lbl_sub.setObjectName("settingsHint")
@@ -632,7 +632,7 @@ class SystemSettingsDialog(QDialog):
         btn_browse.clicked.connect(self._action_browse_model_dir)
         model_lay.addWidget(self.txt_model_dir)
         model_lay.addWidget(btn_browse)
-        self._add_group(top_lay, "", [self._row("Thư mục model", RESTART_HINT, model_box)])
+        self._add_group(top_lay, "", [self._row("Thư mục gói AI", RESTART_HINT, model_box)])
         outer.addWidget(top)
 
         if self._ai_panel is not None:
@@ -665,7 +665,7 @@ class SystemSettingsDialog(QDialog):
     def _page_rechunk(self) -> QWidget:
         page, lay = self._make_page(
             "Rechunk",
-            "Nơi cấu hình duy nhất cho chia lại câu, căn mốc từ (MMS), dời mốc và nối khối (Snap).",
+            "Nơi cấu hình duy nhất cho chia lại câu, căn mốc từng từ, dời mốc và nối khối (Snap).",
         )
         # Giữ rãnh thanh cuộn 5px ổn định để bề ngang các card không giật trái/phải khi đổi nhóm cao/thấp
         page.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
@@ -695,12 +695,12 @@ class SystemSettingsDialog(QDialog):
         mms_ctrl_lay.addWidget(self.chk_rc_mms)
 
         mms_desc = (
-            "Whisper chỉ nhả chữ thuần, MMS-300M căn mốc từng từ (~15–25ms) 1 lần và lưu cache cho mọi thao tác."
+            "Tách biệt nhận dạng chữ và căn mốc âm học từng từ (~15–25ms) 1 lần, tự lưu đệm cho mọi thao tác."
             if mms_ok
-            else "Chưa tải trên máy — tự tải ~303 MB ở lần chạy đầu tiên (hoặc bấm Tải ngay)."
+            else "Chưa tải trên máy — tự tải gói dữ liệu căn mốc (~303 MB) ở lần chạy đầu tiên (hoặc bấm Tải ngay)."
         )
         mms_row = self._row(
-            "Forced Alignment (MMS-300M)",
+            "Căn mốc từng từ chính xác",
             mms_desc,
             mms_ctrl_box,
         )
@@ -754,7 +754,7 @@ class SystemSettingsDialog(QDialog):
             self._row("Khoảng nghỉ tối thiểu", "Thời lượng tối thiểu của khoảng lặng giữa các cụm từ.", self.spin_rc_dwell),
             self._row("Độ sụt năng lượng", "Độ sâu sụt giảm so với đỉnh phát âm liền trước.", self.spin_rc_drop),
             self._row("Trần độ dài (Hybrid)", "Câu vượt quá số từ này sẽ tự động chẻ mềm.", self.spin_rc_cap),
-            self._row("Lọc nhạc nền (FireRedVAD)", "Bắt khoảng nghỉ giọng nói kể cả khi có nhạc nền.", self.chk_rc_vad),
+            self._row("Lọc nhạc nền thông minh", "Bắt khoảng nghỉ giọng nói kể cả khi có nhạc nền.", self.chk_rc_vad),
             self._row("Bảo vệ từ nối tiếng Việt", "Tránh ngắt câu giữa từ ghép hoặc ngay sau từ nối.", self.chk_rc_protect),
         ])
 
@@ -815,7 +815,7 @@ class SystemSettingsDialog(QDialog):
     def _page_block_edit(self) -> QWidget:
         page, lay = self._make_page(
             "Cắt & Gộp",
-            "Tùy chỉnh cách căn mốc từ (MMS), dời offset đầu/đuôi và giữ định dạng khi cắt (C / Ctrl+B), gộp (Ctrl+J) hoặc sửa chữ.",
+            "Tùy chỉnh cách căn mốc từng từ, dời offset đầu/đuôi và giữ định dạng khi cắt (C / Ctrl+B), gộp (Ctrl+J) hoặc sửa chữ.",
         )
 
         # --- Nhóm 1: Cắt / Tách khối ---
@@ -834,12 +834,12 @@ class SystemSettingsDialog(QDialog):
         self._add_group(lay, "Cắt / Tách khối (Phím C & Ctrl+B)", [
             self._row(
                 "Căn mốc sau khi cắt",
-                "Chọn nửa nào tự dịch về đúng mốc từ MMS sau khi cắt khối.",
+                "Chọn nửa nào tự dịch về đúng mốc từ sau khi cắt khối.",
                 self.cmb_be_split_align,
             ),
             self._row(
                 "Dời đầu nửa phải (Offset Start)",
-                "Cộng vào mốc bắt đầu của khối tách ra (0 ms = giữ đúng mốc MMS).",
+                "Cộng vào mốc bắt đầu của khối tách ra (0 ms = giữ đúng mốc từ).",
                 self.spin_be_split_off_start,
             ),
             self._row(
@@ -863,7 +863,7 @@ class SystemSettingsDialog(QDialog):
         self.cmb_be_merge_timing = QComboBox()
         self.cmb_be_merge_timing.setFixedSize(CONTROL_W, CONTROL_H)
         self.cmb_be_merge_timing.addItem("Giữ biên ngoài hai khối", "keep_outer")
-        self.cmb_be_merge_timing.addItem("Co sát mốc từ MMS", "tight_mms")
+        self.cmb_be_merge_timing.addItem("Co sát mốc từ", "tight_mms")
 
         self.spin_be_merge_off_start = self._rechunk_spin(-1000, 1000, 10, " ms", special="0 ms")
         self.spin_be_merge_off_end = self._rechunk_spin(-1000, 2000, 10, " ms", special="0 ms")
@@ -872,7 +872,7 @@ class SystemSettingsDialog(QDialog):
         self._add_group(lay, "Gộp khối (Ctrl+J)", [
             self._row(
                 "Mốc thời gian sau khi gộp",
-                "Giữ nguyên mép ngoài cũ hoặc co sát theo mốc từ MMS đầu và cuối.",
+                "Giữ nguyên mép ngoài cũ hoặc co sát theo mốc từ đầu và cuối.",
                 self.cmb_be_merge_timing,
             ),
             self._row(
@@ -970,13 +970,37 @@ class SystemSettingsDialog(QDialog):
         return page
 
     def _page_shortcuts(self) -> QWidget:
-        page, lay = self._make_page("Phím tắt", "Bấm vào ô rồi nhấn tổ hợp phím mới. Để trống thì dùng phím mặc định.")
-        self.txt_shortcut_filter = QLineEdit()
-        self.txt_shortcut_filter.setPlaceholderText("Tìm phím tắt theo tên hoặc tổ hợp phím...")
-        self.txt_shortcut_filter.setClearButtonEnabled(True)
-        self.txt_shortcut_filter.textChanged.connect(self._filter_shortcuts)
-        lay.addWidget(self.txt_shortcut_filter)
+        page, lay = self._make_page(
+            "Phím tắt",
+            "Bấm vào thanh tìm kiếm rồi gõ tên hoặc nhấn trực tiếp tổ hợp phím hiện tại (VD: Ctrl+J, F5, Space). Bật 'Bắt phím' để tìm cả phím đơn (C, I, O, M...).",
+        )
+        search_bar = QHBoxLayout()
+        search_bar.setContentsMargins(0, 0, 0, 0)
+        search_bar.setSpacing(8)
+
+        self.txt_shortcut_filter = ShortcutSearchEdit()
+        self.txt_shortcut_filter.setFixedHeight(CONTROL_H)
+        self.txt_shortcut_filter.shortcut_query_changed.connect(self._filter_shortcuts)
+        search_bar.addWidget(self.txt_shortcut_filter, 1)
+
+        self.btn_shortcut_capture = QPushButton("Bắt phím")
+        self.btn_shortcut_capture.setIcon(get_icon("zap", "text_secondary", 14))
+        self.btn_shortcut_capture.setCheckable(True)
+        self.btn_shortcut_capture.setCursor(Qt.PointingHandCursor)
+        self.btn_shortcut_capture.setFixedHeight(CONTROL_H)
+        self.btn_shortcut_capture.setToolTip(
+            "Bật để bấm trực tiếp bất kỳ phím đơn (C, I, O, M, Space, [...) hoặc tổ hợp phím cần tìm"
+        )
+        self.btn_shortcut_capture.toggled.connect(self.txt_shortcut_filter.set_capture_mode)
+        self.txt_shortcut_filter.capture_mode_changed.connect(self._on_shortcut_capture_toggled)
+        search_bar.addWidget(self.btn_shortcut_capture, 0)
+        lay.addLayout(search_bar)
         lay.addSpacing(T.SPACING_XS)
+
+        self._lbl_shortcut_empty = QLabel("Không có chức năng nào khớp phím tắt này.")
+        self._lbl_shortcut_empty.setObjectName("settingsHint")
+        self._lbl_shortcut_empty.setVisible(False)
+        lay.addWidget(self._lbl_shortcut_empty)
 
         self._shortcut_group_widgets.clear()
         for group_title, items in SHORTCUT_GROUPS:
@@ -996,19 +1020,45 @@ class SystemSettingsDialog(QDialog):
         lay.addStretch(1)
         return page
 
-    def _filter_shortcuts(self, query: str):
-        q = query.strip().lower()
+    def _on_shortcut_capture_toggled(self, active: bool):
+        if hasattr(self, "btn_shortcut_capture"):
+            self.btn_shortcut_capture.blockSignals(True)
+            self.btn_shortcut_capture.setChecked(active)
+            self.btn_shortcut_capture.setText("Đang bắt..." if active else "Bắt phím")
+            self.btn_shortcut_capture.setIcon(get_icon("zap", "primary" if active else "text_secondary", 14))
+            self.btn_shortcut_capture.blockSignals(False)
+
+    def _filter_shortcuts(self, query: str, captured_codes: list[int] | None = None):
+        q = (query or "").strip().lower()
+        q_compact = q.replace(" ", "")
+        code_set = set(captured_codes) if captured_codes else None
+        # Nếu người dùng gõ tay đúng dạng tổ hợp phím (VD "ctrl+j", "f5", "space", "del"), chuẩn hoá luôn để đối chiếu chính xác
+        typed_code = None if code_set else (normalize_sequence_code(query.strip()) if q_compact else None)
+        total_visible = 0
         for lbl, card, entries in self._shortcut_group_widgets:
             any_visible = False
             for row, _key_name, display_text, kse in entries:
-                seq_str = kse.keySequence().toString().lower()
-                matched = (not q) or (q in display_text.lower()) or (q in seq_str)
+                seq_raw = kse.keySequence().toString(QKeySequence.PortableText)
+                seq_str = seq_raw.lower()
+                seq_code = normalize_sequence_code(seq_raw)
+                if code_set is not None:
+                    matched = (seq_code in code_set) or (bool(q) and seq_str == q)
+                else:
+                    matched = (
+                        (not q)
+                        or (q in display_text.lower())
+                        or (q_compact in seq_str.replace(" ", ""))
+                        or (typed_code is not None and seq_code == typed_code)
+                    )
                 row.setVisible(matched)
                 if matched:
                     any_visible = True
+                    total_visible += 1
             if lbl is not None:
                 lbl.setVisible(any_visible)
             card.setVisible(any_visible)
+        if hasattr(self, "_lbl_shortcut_empty"):
+            self._lbl_shortcut_empty.setVisible(bool(q) and total_visible == 0)
 
     # ------------------------------------------------------------------ Dữ liệu
     def _load_page_values(self, idx: int):
@@ -1050,9 +1100,9 @@ class SystemSettingsDialog(QDialog):
                 self.btn_dl_mms.setVisible(not mms_ready)
                 if getattr(self, "_lbl_rc_mms_desc", None) is not None:
                     self._lbl_rc_mms_desc.setText(
-                        "Whisper chỉ nhả chữ thuần, MMS-300M căn mốc từng từ (~15–25ms) 1 lần và lưu cache cho mọi thao tác."
+                        "Tách biệt nhận dạng chữ và căn mốc âm học từng từ (~15–25ms) 1 lần, tự lưu đệm cho mọi thao tác."
                         if mms_ready
-                        else "Chưa tải trên máy — tự tải ~303 MB ở lần chạy đầu tiên (hoặc bấm Tải ngay)."
+                        else "Chưa tải trên máy — tự tải gói dữ liệu căn mốc (~303 MB) ở lần chạy đầu tiên (hoặc bấm Tải ngay)."
                     )
             self.chk_rc_protect.setChecked(bool(rc.get("protect_connectors", True)))
 
@@ -1106,7 +1156,7 @@ class SystemSettingsDialog(QDialog):
                 raw_seq = sc_data.get(key_name, DEFAULT_SHORTCUTS.get(key_name, ""))
                 edit.setKeySequence(QKeySequence(raw_seq))
             if hasattr(self, "txt_shortcut_filter"):
-                self._filter_shortcuts(self.txt_shortcut_filter.text())
+                self._filter_shortcuts(self.txt_shortcut_filter.text(), self.txt_shortcut_filter.captured_codes)
 
     def _load_values_to_ui(self):
         for idx in range(len(SETTINGS_PAGES)):
@@ -1195,7 +1245,7 @@ class SystemSettingsDialog(QDialog):
 
         def _on_prog(msg: str):
             if hasattr(self, "btn_dl_mms"):
-                short = msg.replace("Đang tải model MMS-300M ", "").strip("().")
+                short = msg.replace("Đang tải gói dữ liệu căn mốc từ ", "").strip("().")
                 self.btn_dl_mms.setText(short[:24] or "Đang tải...")
 
         def _on_done(ok: bool, err: str):
@@ -1205,14 +1255,14 @@ class SystemSettingsDialog(QDialog):
                     self.btn_dl_mms.setVisible(False)
                 if getattr(self, "_lbl_rc_mms_desc", None) is not None:
                     self._lbl_rc_mms_desc.setText(
-                        "Whisper chỉ nhả chữ thuần, MMS-300M căn mốc từng từ (~15–25ms) 1 lần và lưu cache cho mọi thao tác."
+                        "Tách biệt nhận dạng chữ và căn mốc âm học từng từ (~15–25ms) 1 lần, tự lưu đệm cho mọi thao tác."
                     )
-                event_bus.notify.emit("success", "Đã tải xong model MMS-300M Forced Alignment.", 3000)
+                event_bus.notify.emit("success", "Đã tải xong gói dữ liệu căn mốc từng từ.", 3000)
             else:
                 if hasattr(self, "btn_dl_mms"):
                     self.btn_dl_mms.setEnabled(True)
                     self.btn_dl_mms.setText("Thử tải lại")
-                event_bus.notify.emit("warning", f"Tải model MMS-300M thất bại: {err}", 4000)
+                event_bus.notify.emit("warning", f"Tải gói dữ liệu căn mốc thất bại: {err}", 4000)
 
         sigs.progress.connect(_on_prog)
         sigs.done.connect(_on_done)

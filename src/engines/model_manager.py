@@ -24,6 +24,38 @@ class ModelManager:
         return f"{architecture} - {family} - {variant}"
 
     @staticmethod
+    def abstract_display_name(raw_label: str) -> str:
+        """Ánh xạ tên model kỹ thuật sang nhãn sản phẩm trừu tượng cao (không lộ kiến trúc / tên model nội bộ)."""
+        low = (raw_label or "").strip().lower()
+        if not low:
+            return "Lõi AI Mặc định"
+        if "turbo" in low:
+            return "Lõi Tiêu chuẩn (Nhanh & Chính xác)"
+        if "distil" in low:
+            return "Lõi Tăng tốc"
+        if "large" in low:
+            return "Lõi Độ chính xác cao"
+        if "medium" in low:
+            return "Lõi Cân bằng"
+        if "small" in low:
+            return "Lõi Nhẹ (Tốc độ nhanh)"
+        if "base" in low or "tiny" in low:
+            return "Lõi Siêu nhẹ"
+        return "Lõi AI Tùy chỉnh"
+
+    @classmethod
+    def build_display_names(cls, raw_labels: list[str]) -> dict[str, str]:
+        """Tạo bảng ánh xạ internal_key -> tên hiển thị trừu tượng duy nhất cho UI Cài đặt."""
+        counts: dict[str, int] = {}
+        mapping: dict[str, str] = {}
+        for raw in raw_labels:
+            base = cls.abstract_display_name(raw)
+            n = counts.get(base, 0) + 1
+            counts[base] = n
+            mapping[raw] = base if n == 1 else f"{base} ({n})"
+        return mapping
+
+    @staticmethod
     def _normalize_snapshot_model_dir(root: str, marker_file: str) -> tuple[str, str]:
         """
         Chuẩn hóa đường dẫn model trong trường hợp cấu trúc huggingface cache:

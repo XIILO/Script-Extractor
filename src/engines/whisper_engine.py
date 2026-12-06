@@ -491,9 +491,8 @@ class WhisperEngine(BaseCTranslate2Engine):
         cancel_event: Any,
     ) -> tuple[list[TranscriptionSegment], TranscriptionInfo]:
         notify = on_progress or (lambda msg, val=None: None)
-        display_model_name = options.model_label or os.path.basename(options.model_size) or "Whisper Model"
-        audio_filename = os.path.basename(audio_path) if isinstance(audio_path, str) else "Mảng PCM trong RAM"
-        notify(f"Đang chuẩn bị [{display_model_name}] cho: {audio_filename}")
+        audio_filename = os.path.basename(audio_path) if isinstance(audio_path, str) else "đoạn âm thanh"
+        notify(f"Đang chuẩn bị nhận dạng giọng nói cho: {audio_filename}")
 
         audio_input = self._load_and_normalize_audio(audio_path, audio_filename, options.audio_normalization)
         req_dev = options.device or "auto"
@@ -512,7 +511,7 @@ class WhisperEngine(BaseCTranslate2Engine):
                 logger.warning(f"[VAD-Check] Không tính được năng lượng âm thanh ({ex}), chỉ dựa vào VAD.")
             try:
                 from src.engines.firered_vad import FireRedVadEngine
-                notify("Đang phân tích khoảng thoại với FireRedVAD...")
+                notify("Đang lọc tạp âm và phân tách đoạn thoại...")
                 fine_vad_intervals = FireRedVadEngine.instance().detect_speech_timestamps(
                     audio_input,
                     threshold=float(_opt(options.vad_threshold, 0.50)),
@@ -541,7 +540,7 @@ class WhisperEngine(BaseCTranslate2Engine):
                     )
             except Exception as ex:
                 logger.warning(f"[FireRedVAD] Không khả dụng ({ex}), chạy Whisper trực tiếp không qua VAD.")
-                notify("FireRedVAD không khả dụng — chạy trực tiếp không qua VAD...")
+                notify("Bộ lọc giọng nói chưa sẵn sàng — chạy nhận dạng trực tiếp...")
                 whisper_kwargs["vad_filter"] = False
                 whisper_kwargs["vad_parameters"] = None
                 fine_vad_intervals = []
@@ -555,7 +554,7 @@ class WhisperEngine(BaseCTranslate2Engine):
                     notify(f"Tự động hạ kiểu tính toán về '{comp}'...")
 
                 model = self.get_model(model_path=options.model_size, device=dev, compute_type=comp, cpu_threads=options.cpu_threads)
-                notify(f"Đang trích xuất với [{display_model_name}]...")
+                notify("Đang nhận dạng giọng nói sang văn bản...")
                 start_time = time.time()
                 segments, info = self._run_inference_auto(
                     model, audio_input, whisper_kwargs, notify, cancel_event,
@@ -690,7 +689,7 @@ class WhisperEngine(BaseCTranslate2Engine):
 
         try:
             from src.engines.firered_vad import FireRedVadEngine
-            notify("Đang phân tách đoạn thoại bằng FireRedVAD để nhận diện ngôn ngữ...")
+            notify("Đang phân tách đoạn thoại để nhận diện ngôn ngữ...")
             intervals = FireRedVadEngine.instance().detect_speech_timestamps(
                 audio_input,
                 threshold=threshold,

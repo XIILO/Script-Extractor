@@ -367,7 +367,7 @@ class SubtitleService:
             if not overlapping:
                 return raw_segs
             try:
-                on_progress("Đang căn chỉnh mốc từ chính xác (MMS Forced Alignment)...")
+                on_progress("Đang căn chỉnh mốc từng từ chính xác...")
                 t_fa = time.perf_counter()
                 out = aligner.align_segments(align_samples, overlapping)
                 logger.info(f"  [FORCED ALIGN] Keep [{k1:.1f}s..{k2:.1f}s]: căn chỉnh {len(out)} đoạn trong {time.perf_counter() - t_fa:.2f}s")
@@ -570,7 +570,7 @@ class SubtitleService:
         )
         if aligner is not None and not already_aligned:
             try:
-                on_progress("Đang căn chỉnh mốc từ chính xác (MMS Forced Alignment)...")
+                on_progress("Đang căn chỉnh mốc từng từ chính xác...")
                 t_fa = time.perf_counter()
                 new_groups = []
                 new_flags = []

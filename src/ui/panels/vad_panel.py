@@ -181,7 +181,7 @@ class AutoVADPanel(QWidget):
         vad_lay.setContentsMargins(10, 10, 10, 10)
         vad_lay.setSpacing(10)
 
-        grp_settings = QGroupBox("Cấu hình AI FireRedVAD (Kéo chuột trái ↔ trên ô số để chỉnh nhanh)")
+        grp_settings = QGroupBox("Cấu hình bộ lọc giọng nói AI (Kéo chuột trái ↔ trên ô số để chỉnh nhanh)")
         form_lay = QFormLayout(grp_settings)
         form_lay.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         form_lay.setHorizontalSpacing(12)
@@ -246,7 +246,7 @@ class AutoVADPanel(QWidget):
         self.spin_speech_pad.setSingleStep(25)
         self.spin_speech_pad.setValue(150)
         self.spin_speech_pad.setSuffix(" ms")
-        self.spin_speech_pad.setToolTip("Đệm an toàn đối xứng mặc định của bộ lọc FireRedVAD.")
+        self.spin_speech_pad.setToolTip("Đệm an toàn đối xứng mặc định của bộ lọc giọng nói AI.")
         self.spin_speech_pad.valueChanged.connect(self._on_param_changed)
         self.spin_speech_pad.scrub_finished.connect(self._trigger_immediate_apply)
         form_lay.addRow("Đệm bảo vệ âm thoại:", self.spin_speech_pad)

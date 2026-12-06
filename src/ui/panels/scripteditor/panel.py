@@ -482,9 +482,27 @@ class ScriptEditorPanel(QWidget):
         if self.vm.start_rechunk(audio_source=active_audios, target_indices=targets, **params):
             if self.media_studio:
                 self.media_studio.set_timeline_edit_locked(True, "Đang tái cấu trúc phụ đề — tạm khoá chỉnh sửa timeline.")
+            from src.ui.components.panel_footer import ExecutionPlan, PROGRESS_BUSY
+            rc_steps = [("prep", "Chuẩn bị dữ liệu khối & âm thanh")]
+            if params.get("use_mms_align"):
+                rc_steps.append(("align", "Căn chỉnh mốc thời gian từng từ"))
+            rc_steps.append(("rechunk", f"Chia lại câu ({cfg['label']})"))
+            if params.get("auto_snap"):
+                rc_steps.append(("export", "Nối khít khối (Snap) & cập nhật Timeline"))
+            else:
+                rc_steps.append(("export", "Cập nhật kịch bản & Timeline"))
+            plan = ExecutionPlan(
+                title=f"Kế hoạch chia lại câu ({scope_text.lower()})",
+                steps=rc_steps,
+                meta=[("Phương pháp", cfg.get("label", "Tự động"))],
+            )
+            plan.set_step("rechunk" if not params.get("use_mms_align") else "align")
+            self.footer.set_execution_plan(plan)
+            self.footer.set_activity(f"Đang tái cấu trúc: {scope_text.lower()}...", PROGRESS_BUSY)
             event_bus.notify.emit("info", f"Đang tái cấu trúc: {scope_text.lower()}...", 1500)
 
     def _on_rechunk_finished(self, old_count: int, new_count: int, error: str):
+        self.footer.clear_activity()
         if error:
             event_bus.notify.emit("warning", error, 3500)
             return
@@ -510,7 +528,7 @@ class ScriptEditorPanel(QWidget):
         if not active_audios:
             event_bus.notify.emit(
                 "warning",
-                "Chưa có file âm thanh/video liên kết để căn mốc từ MMS. Hãy liên kết nguồn media trước.",
+                "Chưa có file âm thanh/video liên kết để căn mốc từng từ. Hãy liên kết nguồn media trước.",
                 3500,
             )
             return
@@ -521,15 +539,29 @@ class ScriptEditorPanel(QWidget):
         self._mms_align_label = label
         if self.vm.start_mms_align(audio_source=active_audios, target_indices=valid):
             if self.media_studio:
-                self.media_studio.set_timeline_edit_locked(True, "Đang căn lại mốc từ MMS — tạm khoá chỉnh sửa timeline.")
-            event_bus.notify.emit("info", f"Đang căn lại mốc từ MMS ({label})...", 1800)
+                self.media_studio.set_timeline_edit_locked(True, "Đang căn lại mốc từng từ — tạm khoá chỉnh sửa timeline.")
+            from src.ui.components.panel_footer import ExecutionPlan, PROGRESS_BUSY
+            plan = ExecutionPlan(
+                title=f"Kế hoạch căn lại mốc từng từ ({label})",
+                steps=[
+                    ("prep", "Giải mã vùng âm thanh mục tiêu"),
+                    ("align", "Căn chỉnh mốc thời gian từng từ"),
+                    ("export", "Kẹp chống đè & đồng bộ lên Timeline"),
+                ],
+                meta=[("Phạm vi", label)],
+            )
+            plan.set_step("align")
+            self.footer.set_execution_plan(plan)
+            self.footer.set_activity(f"Đang căn lại mốc từng từ ({label})...", PROGRESS_BUSY)
+            event_bus.notify.emit("info", f"Đang căn lại mốc từng từ ({label})...", 1800)
 
     def _on_mms_align_finished(self, aligned_count: int, error: str):
+        self.footer.clear_activity()
         if error:
             event_bus.notify.emit("warning", error, 3500)
             return
         if aligned_count <= 0:
-            event_bus.notify.emit("info", "Không có khối nào được căn lại mốc từ MMS.", 2500)
+            event_bus.notify.emit("info", "Không có khối nào được căn lại mốc từng từ.", 2500)
             return
         if self.editor_stack.currentIndex() == 1:
             self._set_doc_editor_text(self.vm._build_document_text())
@@ -537,7 +569,7 @@ class ScriptEditorPanel(QWidget):
         suffix = f" ({lbl})" if lbl else ""
         event_bus.notify.emit(
             "success",
-            f"Đã căn lại mốc từ MMS cho {aligned_count} khối{suffix} (Ctrl+Z để hoàn tác).",
+            f"Đã căn lại mốc từng từ cho {aligned_count} khối{suffix} (Ctrl+Z để hoàn tác).",
             3000,
         )
 

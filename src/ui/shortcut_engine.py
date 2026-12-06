@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QKeyCombination, QSize, Qt
+from PySide6.QtCore import QEvent, QKeyCombination, QSize, Qt, Signal
 from PySide6.QtGui import QKeyEvent, QKeySequence
 from PySide6.QtWidgets import QKeySequenceEdit, QLineEdit, QToolButton
 
@@ -399,3 +399,147 @@ class PowerToysKeySequenceEdit(QKeySequenceEdit):
         self.setKeySequence(QKeySequence(comb))
         self.editingFinished.emit()
         event.accept()
+
+
+class ShortcutSearchEdit(QLineEdit):
+    """
+    Ô tìm kiếm phím tắt lai (Hybrid):
+    - Mặc định vừa gõ tên chức năng bằng tiếng Việt, vừa bắt trực tiếp mọi tổ hợp phím tắt
+      (Ctrl/Alt/Meta + phím, F1-F24, Delete, Shift+mũi tên, hoặc Space khi ô đang trống) để lọc thẳng chức năng tương ứng.
+    - Khi bật chế độ Bắt phím (`capture_mode=True`): mọi phím đơn (C, I, O, M, [, ], 1, Shift+K...)
+      cũng được bắt ngay như tổ hợp phím tắt và lọc khớp chính xác phím tắt đó.
+    """
+
+    capture_mode_changed = Signal(bool)
+    shortcut_query_changed = Signal(str, object)  # (chuỗi hiển thị, list[int] | None)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._capture_mode: bool = False
+        self._captured_codes: list[int] | None = None
+        self._setting_capture_text: bool = False
+        self.setClearButtonEnabled(True)
+        self._sync_placeholder()
+        self.textChanged.connect(self._on_text_changed)
+
+    @property
+    def capture_mode(self) -> bool:
+        return self._capture_mode
+
+    @property
+    def captured_codes(self) -> list[int] | None:
+        return list(self._captured_codes) if self._captured_codes is not None else None
+
+    def set_capture_mode(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if self._capture_mode == enabled:
+            return
+        self._capture_mode = enabled
+        self._sync_placeholder()
+        self.capture_mode_changed.emit(enabled)
+        if enabled:
+            self.setFocus(Qt.OtherFocusReason)
+
+    def _sync_placeholder(self) -> None:
+        if self._capture_mode:
+            self.setPlaceholderText("Đang bắt phím tắt — bấm trực tiếp bất kỳ phím / tổ hợp phím nào (Esc để thoát)...")
+        else:
+            self.setPlaceholderText("Gõ tên chức năng hoặc bấm trực tiếp tổ hợp phím tắt hiện tại (VD: Ctrl+J, F5, Space)...")
+
+    def _on_text_changed(self, text: str) -> None:
+        if not self._setting_capture_text:
+            self._captured_codes = None
+        self.shortcut_query_changed.emit(text, self.captured_codes)
+
+    def _should_auto_capture(self, event: QKeyEvent) -> bool:
+        key_int = int(event.key())
+        vk = int(event.nativeVirtualKey() or 0)
+        if key_int in MODIFIER_ONLY_KEYS or vk in IGNORED_VIRTUAL_KEYS:
+            return False
+        mods = clean_modifiers(event.modifiers())
+        if self._capture_mode:
+            return key_int != int(Qt.Key_Escape)
+        # Tổ hợp có Ctrl / Alt / Meta: luôn bắt trực tiếp để tìm phím tắt (kể cả Ctrl+C / Ctrl+V / Ctrl+A / Ctrl+Z)
+        if mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            return True
+        # Phím chức năng F1-F24 hoặc Delete khi ô trống / đang giữ tổ hợp bắt được
+        if int(Qt.Key_F1) <= key_int <= int(Qt.Key_F24):
+            return True
+        if key_int == int(Qt.Key_Delete) and (not self.text() or self._captured_codes is not None):
+            return True
+        # Space khi ô đang trống hoặc đang hiển thị phím tắt vừa bắt
+        if key_int == int(Qt.Key_Space) and (not self.text() or self._captured_codes is not None):
+            return True
+        # Shift + mũi tên / Home / End / phím số (Shift+1, Shift+3, Shift+Left, Shift+Right) khi ô trống hoặc đang ở kết quả bắt phím
+        if (mods & Qt.ShiftModifier) and (not self.text() or self._captured_codes is not None):
+            if key_int in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_Tab, Qt.Key_Backtab):
+                return True
+        return False
+
+    def _apply_captured_event(self, event: QKeyEvent) -> bool:
+        comb = canonical_key_combination(event)
+        if comb is None:
+            return False
+        codes = key_candidates_from_event(event)
+        if not codes:
+            codes = [comb.toCombined()]
+        label = QKeySequence(comb).toString(QKeySequence.PortableText)
+        if not label:
+            return False
+        self._captured_codes = codes
+        self._setting_capture_text = True
+        try:
+            self.setText(label)
+            self.selectAll()
+        finally:
+            self._setting_capture_text = False
+        # Nếu text giống hệt lần trước, textChanged không phát -> phát thủ công để bảo đảm lọc khớp
+        self.shortcut_query_changed.emit(label, list(codes))
+        return True
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.ShortcutOverride and isinstance(event, QKeyEvent):
+            if self._should_auto_capture(event):
+                event.accept()
+                return True
+        return super().event(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key_int = int(event.key())
+        mods = clean_modifiers(event.modifiers())
+
+        if key_int == int(Qt.Key_Escape) and mods == Qt.NoModifier:
+            if self._capture_mode:
+                self.set_capture_mode(False)
+                event.accept()
+                return
+            if self.text():
+                self.clear()
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
+        if key_int in MODIFIER_ONLY_KEYS:
+            event.accept()
+            return
+
+        if self._should_auto_capture(event):
+            if self._apply_captured_event(event):
+                event.accept()
+                return
+
+        # Nếu đang hiển thị tổ hợp vừa bắt mà người dùng bấm Backspace hoặc gõ chữ thường -> xoá tổ hợp cũ để gõ tìm kiếm mới sạch sẽ
+        if self._captured_codes is not None:
+            if key_int in (int(Qt.Key_Backspace), int(Qt.Key_Delete)):
+                self._captured_codes = None
+                self.clear()
+                event.accept()
+                return
+            if event.text() and event.text().isprintable():
+                self._captured_codes = None
+                self.blockSignals(True)
+                self.clear()
+                self.blockSignals(False)
+
+        super().keyPressEvent(event)

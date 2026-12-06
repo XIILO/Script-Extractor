@@ -169,22 +169,28 @@ class WhisperPanel(BaseConfigPanel):
             preset_lay.addWidget(btn)
 
         self.combo_models = QComboBox()
-        model_labels = list(self.available_models.keys()) if self.available_models else ["Chưa tìm thấy Model"]
-        self.combo_models.addItems(model_labels)
+        if self.available_models:
+            from src.engines.model_manager import ModelManager
+            raw_keys = list(self.available_models.keys())
+            display_map = ModelManager.build_display_names(raw_keys)
+            for raw_key in raw_keys:
+                self.combo_models.addItem(display_map[raw_key], raw_key)
+        else:
+            self.combo_models.addItem("Chưa tìm thấy gói dữ liệu AI", "")
         self._size_control(self.combo_models)
 
         self.combo_lang = QComboBox()
         self.combo_lang.addItems(list(WHISPER_LANGUAGE_OPTIONS.keys()))
         self.combo_lang.setToolTip(
             "• Tự động nhận diện: dò ngôn ngữ 1 lần ở ~30 giây đầu.\n"
-            "• Tự động đa ngôn ngữ (VAD phân vùng): tách đoạn thoại rồi gom vùng.\n"
-            "• Tự động đa ngôn ngữ (Whisper 30s): dò lại theo từng cửa sổ 30 giây."
+            "• Tự động đa ngôn ngữ (Phân vùng thoại): tách đoạn thoại rồi gom vùng.\n"
+            "• Tự động đa ngôn ngữ (Quét từng đoạn 30s): dò lại theo từng cửa sổ 30 giây."
         )
         self._size_control(self.combo_lang)
 
         lay_core, _ = self._build_section_rows([
             ("Mẫu cấu hình", "Lưu và chuyển nhanh các bộ thông số.", preset_row),
-            ("Mô hình AI", "Model lớn cho độ chính xác cao hơn.", self.combo_models),
+            ("Chế độ lõi AI", "Chế độ cao cấp cho độ chính xác cao hơn; chế độ nhẹ chạy nhanh hơn.", self.combo_models),
             ("Ngôn ngữ gốc", "Chọn cố định hoặc tự nhận diện đa ngôn ngữ.", self.combo_lang),
         ])
         sec_core.set_content_layout(lay_core)
@@ -222,7 +228,7 @@ class WhisperPanel(BaseConfigPanel):
         self.combo_vad_model = QComboBox()
         for label in VAD_MODELS.keys():
             self.combo_vad_model.addItem(label)
-        self.combo_vad_model.setToolTip("FireRedVAD (ONNX ~2.4 MB): tách thoại chính xác cao kể cả khi có nhạc nền.")
+        self.combo_vad_model.setToolTip("Bộ lọc giọng nói AI: tách thoại chính xác cao kể cả khi có nhạc nền.")
         self._size_control(self.combo_vad_model)
 
         self.spin_vad_threshold = QDoubleSpinBox()
@@ -420,8 +426,11 @@ class WhisperPanel(BaseConfigPanel):
                     self._on_preset_selected()
 
     def _collect_raw_ui_values(self) -> dict:
+        selected_model_key = self.combo_models.currentData()
+        if selected_model_key is None:
+            selected_model_key = self.combo_models.currentText()
         return {
-            "model_label": self.combo_models.currentText(),
+            "model_label": selected_model_key,
             "language": self.combo_lang.currentText(),
             "checked_formats": ["srt"],
             "break_mode": "Ngắt tự nhiên",
@@ -470,8 +479,13 @@ class WhisperPanel(BaseConfigPanel):
     def _apply_parsed_config_to_ui(self, p: dict):
         self._is_syncing_constraints = True
         try:
-            if p.get("model_label") and p["model_label"] in [self.combo_models.itemText(i) for i in range(self.combo_models.count())]:
-                self.combo_models.setCurrentText(p["model_label"])
+            target_model = p.get("model_label")
+            if target_model:
+                idx_m = self.combo_models.findData(target_model)
+                if idx_m >= 0:
+                    self.combo_models.setCurrentIndex(idx_m)
+                elif target_model in [self.combo_models.itemText(i) for i in range(self.combo_models.count())]:
+                    self.combo_models.setCurrentText(target_model)
             if p.get("device_label"):
                 self.combo_device.setCurrentText(p["device_label"])
             if p.get("compute_type"):

@@ -84,10 +84,10 @@ def format_rechunk_summary(cfg: Dict[str, Any]) -> tuple[str, str]:
         if cap > 0:
             parts.append(f"Hybrid ≤ {cap} từ")
         if cfg.get("use_vad_pacing"):
-            parts.append("FireRedVAD")
+            parts.append("Lọc nhạc nền")
 
     if cfg.get("use_mms_align"):
-        parts.append("MMS-300M")
+        parts.append("Căn mốc từng từ")
 
     off_s = int(cfg.get("offset_start_ms", 0))
     off_e = int(cfg.get("offset_end_ms", 0))

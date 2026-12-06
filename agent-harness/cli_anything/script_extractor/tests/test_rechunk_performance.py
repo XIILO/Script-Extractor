@@ -1006,6 +1006,165 @@ def test_align_blocks_mms_updates_only_selected_blocks_non_destructively(tmp_pat
     assert any(w.word == "rất" and abs(w.start - 2.70) < 1e-3 for w in cached_words)
 
 
+def test_abstract_model_labels_and_hover_execution_plan():
+    from src.engines.model_manager import ModelManager
+    from src.core.types import VAD_MODELS, WHISPER_LANGUAGE_OPTIONS
+    from src.ui.components.panel_footer import ExecutionPlan, PanelFooter
+
+    _app = QApplication.instance() or QApplication([])
+
+    # 1. Tên hiển thị model phải trừu tượng cao, tuyệt đối không lộ tên kỹ thuật nội bộ
+    raw = [
+        "CTranslate2 - Whisper_v3 - large-turbo-v3",
+        "CTranslate2 - Whisper_v3 - small",
+        "CTranslate2 - Whisper_v3 - large-v3",
+    ]
+    dmap = ModelManager.build_display_names(raw)
+    assert len(set(dmap.values())) == 3
+    forbidden = ("whisper", "ctranslate", "large", "turbo", "small", "mms", "firered", "onnx")
+    for disp in dmap.values():
+        low = disp.lower()
+        assert not any(tok in low for tok in forbidden), f"Lộ tên model kỹ thuật: {disp}"
+
+    for lbl in list(VAD_MODELS.keys()) + list(WHISPER_LANGUAGE_OPTIONS.keys()):
+        low = lbl.lower()
+        assert not any(tok in low for tok in ("whisper", "firered", "onnx", "mms")), f"Lộ tên model: {lbl}"
+
+    # 2. ExecutionPlan hiển thị rõ các bước khi hover thanh tiến trình & chuyển bước chính xác theo trạng thái
+    plan = ExecutionPlan(
+        title="Kế hoạch trích xuất phụ đề (2 tệp)",
+        steps=[
+            ("prep", "Chuẩn bị & giải mã âm thanh"),
+            ("vad", "Lọc tạp âm & phân tách đoạn thoại"),
+            ("asr", "Nhận dạng giọng nói sang văn bản"),
+            ("align", "Căn chỉnh mốc thời gian từng từ"),
+            ("export", "Hoàn tất & đồng bộ lên Timeline"),
+        ],
+        meta=[("Thiết bị", "GPU tăng tốc"), ("Ngôn ngữ", "Tự động nhận diện")],
+        files=["clip_01.mp4", "clip_02.mp4"],
+    )
+    footer = PanelFooter("Hủy", "Hủy", lambda: None)
+    footer.set_execution_plan(plan)
+    footer.set_activity("Đang lọc tạp âm và phân tách đoạn thoại...", 20)
+    plan.advance_from_message("Đang căn chỉnh mốc từng từ chính xác...", 72)
+    plan.update_file_status("clip_01.mp4", "done")
+    plan.update_file_status("clip_02.mp4", "processing")
+    footer.refresh_plan_tooltip()
+
+    tip = footer.progress.toolTip()
+    assert tip == footer.lbl_status.toolTip() == footer.activity_box.toolTip()
+    assert "Kế hoạch trích xuất phụ đề (2 tệp)" in tip
+    assert "Căn chỉnh mốc thời gian từng từ" in tip
+    assert "72%" in tip
+    assert "Hàng đợi tệp (1/2)" in tip
+    assert "clip_02.mp4" in tip
+    assert not any(tok in tip.lower() for tok in ("whisper", "mms", "firered", "ctranslate", "onnx"))
+    # Các bước trước 'align' đã xong, 'align' đang chạy, 'export' còn chờ
+    assert [s.status for s in plan.steps] == ["done", "done", "done", "active", "pending"]
+    footer.clear_activity()
+    assert footer._plan is None
+
+
+def test_shortcut_settings_live_key_combo_search():
+    from PySide6.QtCore import Qt, QEvent
+    from PySide6.QtGui import QKeyEvent
+    from src.ui.components.system_settings_dialog import SystemSettingsDialog, SHORTCUTS_PAGE_INDEX
+
+    _app = QApplication.instance() or QApplication([])
+    dlg = SystemSettingsDialog(start_page=SHORTCUTS_PAGE_INDEX)
+    try:
+        def _visible_keys():
+            out = []
+            for _lbl, _card, entries in dlg._shortcut_group_widgets:
+                for row, key_name, _disp, _kse in entries:
+                    if not row.isHidden():
+                        out.append(key_name)
+            return out
+
+        # 1. Bấm trực tiếp Ctrl+J ngay trong ô tìm kiếm (chế độ mặc định) -> chỉ hiện 'join_blocks'
+        ev_ctrl_j = QKeyEvent(QEvent.KeyPress, Qt.Key_J, Qt.ControlModifier)
+        dlg.txt_shortcut_filter.keyPressEvent(ev_ctrl_j)
+        assert dlg.txt_shortcut_filter.text() == "Ctrl+J"
+        assert _visible_keys() == ["join_blocks"]
+
+        # 2. Bấm Space (khi đang ở kết quả bắt phím) -> chỉ hiện 'play_pause'
+        ev_space = QKeyEvent(QEvent.KeyPress, Qt.Key_Space, Qt.NoModifier, " ")
+        dlg.txt_shortcut_filter.keyPressEvent(ev_space)
+        assert dlg.txt_shortcut_filter.text() == "Space"
+        assert _visible_keys() == ["play_pause"]
+
+        # 3. Bật chế độ 'Bắt phím' rồi bấm phím đơn C -> chỉ hiện 'razor_cut' (không lẫn chữ 'c' tiếng Việt)
+        dlg.btn_shortcut_capture.setChecked(True)
+        assert dlg.txt_shortcut_filter.capture_mode is True
+        ev_c = QKeyEvent(QEvent.KeyPress, Qt.Key_C, Qt.NoModifier, "c")
+        dlg.txt_shortcut_filter.keyPressEvent(ev_c)
+        assert dlg.txt_shortcut_filter.text() == "C"
+        assert _visible_keys() == ["razor_cut"]
+
+        # 4. Bấm Esc thoát chế độ bắt phím, xoá lọc và gõ văn bản tiếng Việt bình thường
+        ev_esc = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+        dlg.txt_shortcut_filter.keyPressEvent(ev_esc)
+        assert dlg.txt_shortcut_filter.capture_mode is False
+        dlg.txt_shortcut_filter.setText("gộp")
+        assert "join_blocks" in _visible_keys()
+    finally:
+        dlg.close()
+
+
+def test_marker_track_marquee_select_drag_copy_paste_and_batch_delete():
+    from PySide6.QtCore import QPointF
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+
+    _app = QApplication.instance() or QApplication([])
+    c = VisualTimelineCanvas()
+    c.resize(1000, 260)
+    c.duration_ms = 10_000
+    c.view_start_ms = 0.0
+    c.zoom_level = 1.0
+    m1 = {"start": 1000, "end": 1000, "name": "M1", "color": "#ff9f0a", "note": "", "locked": False}
+    m2 = {"start": 3000, "end": 4200, "name": "M2", "color": "#30d158", "note": "fix", "locked": False}
+    m3 = {"start": 6000, "end": 6000, "name": "M3", "color": "#0a84ff", "note": "", "locked": True}
+    m4 = {"start": 8500, "end": 8500, "name": "M4", "color": "#ff453a", "note": "", "locked": False}
+    c.sequence.markers = [m1, m2, m3, m4]
+
+    lane_y = c.RULER_HEIGHT + 6.0
+    # 1. Kéo bôi vùng chọn trên track Marker từ 500ms (x=50) đến 6500ms (x=650) -> chọn M1, M2, M3 (bỏ qua M4)
+    c._begin_marker_marquee(QPointF(50.0, lane_y), additive=False)
+    c._update_marquee(QPointF(650.0, lane_y), additive=False)
+    sel_objs = [m for m, _cl in c.selected_markers]
+    assert sel_objs == [m1, m2, m3]
+    assert c._marquee_mode == "markers"
+    assert c._marquee_rect is not None
+
+    # 2. Kéo bôi thêm (additive=True) phủ M4 -> tổng 4 marker được chọn
+    c._begin_marker_marquee(QPointF(800.0, lane_y), additive=True)
+    c._update_marquee(QPointF(900.0, lane_y), additive=True)
+    assert len(c.selected_markers) == 4
+    c._marquee_origin = c._marquee_rect = None
+
+    # 3. Kéo nhóm các marker đang chọn (M1, M2, M4 không khoá dịch +500ms; M3 khoá đứng yên)
+    c._select_marker_for_interaction((m1, None, 1000.0, 1000.0, "body"), 100.0)
+    c._drag_marker(150.0)  # +50px trên 1000px = +500ms
+    assert m1["start"] == 1500 and m2["start"] == 3500 and m2["end"] == 4700 and m4["start"] == 9000
+    assert m3["start"] == 6000  # bị khoá -> không đổi
+
+    # 4. Copy & Paste nhiều marker đang chọn tại playhead 2000ms
+    c._set_selected_markers([(m1, None), (m2, None)])
+    copy_msg = c.copy_selection()
+    assert "2 marker" in copy_msg
+    c.current_pos_ms = 2000
+    paste_msg = c.paste_at_playhead()
+    assert "2 marker" in paste_msg
+    assert len(c.sequence.markers) == 6
+
+    # 5. Xoá hàng loạt (Delete): chọn M1 (mở), M2 (mở), M3 (khoá) -> xoá M1 & M2, giữ nguyên M3
+    c._set_selected_markers([(m1, None), (m2, None), (m3, None)])
+    assert c.delete_selection() is True
+    assert m1 not in c.sequence.markers and m2 not in c.sequence.markers
+    assert m3 in c.sequence.markers
+
+
+
 
 
 

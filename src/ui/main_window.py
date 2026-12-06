@@ -34,7 +34,7 @@ from src.ui.components.toast_notification import ToastManager
 from src.ui.components.config_overlay import ConfigDrawerOverlay
 from src.ui.components.welcome_dashboard import WelcomeDashboard
 from src.ui.components.app_shell import SidebarNav
-from src.ui.components.panel_footer import PanelFooter, PROGRESS_BUSY
+from src.ui.components.panel_footer import PanelFooter, ExecutionPlan, PROGRESS_BUSY
 from src.ui.components.panel_header import PanelHeader
 from src.ui.menu_manager import StudioMenuManager
 
@@ -308,6 +308,7 @@ class AppWindow(QMainWindow):
         self.auto_edit_panel = AutoEditStudioPanel(base_dir=self.paths.base_dir, ai_chat_panel=self.ai_chat_panel, parent=self.side_stack)
         self._wrap_page(self.auto_edit_panel)
         self._footers = (self.media_footer, self.script_editor_panel.footer, self.audio_footer, self.auto_edit_panel.footer)
+        self._active_plan: ExecutionPlan | None = None
 
         # === LẮP RÁP: PANEL BÊN -> PREVIEW CENTER (MAX) ===
         self.main_h_splitter.addWidget(self.side_panel)
@@ -1176,6 +1177,8 @@ class AppWindow(QMainWindow):
     def _on_rechunk_timeline_unlock(self, *_args):
         if not self.task_manager.is_running:
             self.media_studio.set_timeline_edit_locked(False)
+            if self._active_plan is not None:
+                self._clear_activity()
         QTimer.singleShot(0, self.timeline_history.commit)
 
     def _record_history_domain(self, domain: str):
@@ -2369,7 +2372,7 @@ class AppWindow(QMainWindow):
         about_text = (
             f"<b>{APP_TITLE}</b><br>"
             "Phiên bản Studio Enterprise cấp độ Doanh nghiệp.<br><br>"
-            "🚀 Kiến trúc: CTranslate2 + Faster-Whisper GPU Engine<br>"
+            "🚀 Kiến trúc: Lõi xử lý giọng nói AI tăng tốc phần cứng<br>"
             "🎨 Giao diện: Apple Human Interface Guidelines & Springs Physics<br>"
             "⚡ Tối ưu: Zero VRAM Leakage & Sub-second Response"
         )
@@ -2578,6 +2581,16 @@ class AppWindow(QMainWindow):
         logger.info(f"[AutoRechunk] Tự động tái cấu trúc sau tạo phụ đề (mode={cfg.get('mode')}, {scope_label})")
         if panel.editor_stack.currentIndex() == 0:
             panel.vm.update_blocks_cache(panel.virtual_list.get_blocks())
+        plan = ExecutionPlan(
+            title=f"Kế hoạch chia lại câu tự động ({scope_label})",
+            steps=[
+                ("rechunk", "Phân tích nhịp thoại & chia lại khối phụ đề"),
+                ("export", "Hoàn tất & cập nhật lên Timeline"),
+            ],
+            meta=[("Phương pháp", cfg.get("label", "Tự động"))],
+        )
+        self._set_activity_plan(plan)
+        self._show_activity(f"Đang chia lại câu tự động ({scope_label})...", PROGRESS_BUSY)
         panel._apply_rechunk(cfg, target_indices, scope_label)
 
     def _place_extracted_captions(self, run_paths: list[str]):
@@ -3056,7 +3069,7 @@ class AppWindow(QMainWindow):
             return None
         dynamic_config = self.dynamic_panel.get_config()
         model_key = dynamic_config.get("model_size") or dynamic_config.get("model_label")
-        if not model_key or model_key == "Chưa tìm thấy Model":
+        if not model_key or model_key in ("Chưa tìm thấy Model", "Chưa tìm thấy gói dữ liệu AI"):
             event_bus.notify.emit("error", "Vui lòng chọn Model AI trong Cài đặt!", 3000)
             return None
         dynamic_config["model_size"] = model_key
@@ -3089,6 +3102,15 @@ class AppWindow(QMainWindow):
                 event_bus.notify.emit("warning", "Hệ thống đang xử lý. Vui lòng thử lại sau.", 2500)
                 return
             self._region_jobs = ready
+            self._set_activity_plan(
+                self._build_transcription_plan(
+                    f"Kế hoạch nhận dạng vùng ({len(ready)} đoạn)",
+                    options,
+                    files=[j["path"] for j in ready],
+                    include_auto_rechunk=True,
+                )
+            )
+            self._show_activity("Đang khởi chạy nhận dạng vùng đã chọn...", PROGRESS_BUSY)
             self.task_manager.start_processing(
                 queue_snapshot=[{"path": j["wav"], "language": j["lang"],
                                  "keep_ms": [j["lead"], j["lead"] + j["e"] - j["s"]]} for j in ready],
@@ -3100,6 +3122,14 @@ class AppWindow(QMainWindow):
             self._clear_activity()
             event_bus.notify.emit("error", f"Lỗi cắt âm thanh: {err}", 3000)
 
+        self._set_activity_plan(
+            self._build_transcription_plan(
+                f"Kế hoạch nhận dạng vùng ({len(jobs)} đoạn)",
+                options,
+                files=[j["path"] for j in jobs],
+                include_auto_rechunk=True,
+            )
+        )
         self._show_activity(activity, PROGRESS_BUSY)
         run_in_background(extract, on_extracted, on_failed)
 
@@ -3215,7 +3245,7 @@ class AppWindow(QMainWindow):
         # Kiểm tra model TRƯỚC khi tốn công cắt âm thanh
         dynamic_config = self.dynamic_panel.get_config()
         model_key = dynamic_config.get("model_size") or dynamic_config.get("model_label")
-        if not model_key or model_key == "Chưa tìm thấy Model":
+        if not model_key or model_key in ("Chưa tìm thấy Model", "Chưa tìm thấy gói dữ liệu AI"):
             event_bus.notify.emit("error", "Vui lòng chọn Model AI trong Cài đặt!", 3000)
             return
         dynamic_config["model_size"] = model_key
@@ -3251,6 +3281,15 @@ class AppWindow(QMainWindow):
             self._regen_start_ms = start_ms
             self._regen_end_ms = end_ms
             self._regen_temp_file = segment_wav
+            self._set_activity_plan(
+                self._build_transcription_plan(
+                    f"Kế hoạch nhận dạng lại đoạn ({start_ms / 1000:.1f}s – {end_ms / 1000:.1f}s)",
+                    options,
+                    files=None,
+                    include_auto_rechunk=False,
+                )
+            )
+            self._show_activity("Đang nhận dạng lại đoạn đã chọn...", PROGRESS_BUSY)
             self.task_manager.start_processing(
                 queue_snapshot=[segment_wav],
                 options=options,
@@ -3264,6 +3303,14 @@ class AppWindow(QMainWindow):
             self._clear_activity()
             event_bus.notify.emit("error", f"Lỗi cắt âm thanh: {err}", 3000)
 
+        self._set_activity_plan(
+            self._build_transcription_plan(
+                f"Kế hoạch nhận dạng lại đoạn ({start_ms / 1000:.1f}s – {end_ms / 1000:.1f}s)",
+                options,
+                files=None,
+                include_auto_rechunk=False,
+            )
+        )
         self._show_activity("Đang cắt đoạn âm thanh cần nhận dạng lại...", PROGRESS_BUSY)
         run_in_background(extract, on_extracted, on_failed)
 
@@ -3290,7 +3337,7 @@ class AppWindow(QMainWindow):
 
         dynamic_config = self.dynamic_panel.get_config()
         model_key = dynamic_config.get("model_size") or dynamic_config.get("model_label")
-        if not model_key or model_key == "Chưa tìm thấy Model":
+        if not model_key or model_key in ("Chưa tìm thấy Model", "Chưa tìm thấy gói dữ liệu AI"):
             self._sync_primary_action_state()
             event_bus.notify.emit("error", "Vui lòng chọn Model AI trong Cài đặt!", 3000)
             self._toggle_config_overlay()
@@ -3304,6 +3351,16 @@ class AppWindow(QMainWindow):
         options = ProcessingOptions.from_dict(dynamic_config)
         self._run_paths = [it["path"] for it in ordered_queue]
 
+        self._set_activity_plan(
+            self._build_transcription_plan(
+                f"Kế hoạch trích xuất phụ đề ({len(ordered_queue)} tệp)",
+                options,
+                files=self._run_paths,
+                include_auto_rechunk=True,
+            )
+        )
+        self._show_activity("Đang khởi chạy tiến trình trích xuất phụ đề...", PROGRESS_BUSY)
+
         self.task_manager.start_processing(
             queue_snapshot=ordered_queue,
             options=options,
@@ -3312,6 +3369,54 @@ class AppWindow(QMainWindow):
         )
         self._set_ui_running_lock(True)
         self._sync_primary_action_state()
+
+    def _build_transcription_plan(
+        self,
+        title: str,
+        options: ProcessingOptions,
+        files: list[str] | None = None,
+        *,
+        include_auto_rechunk: bool = True,
+    ) -> ExecutionPlan:
+        """Dựng kế hoạch thực thi trừu tượng cấp cao để hiển thị khi hover vào thanh tiến trình."""
+        from src.core.system_settings import SystemSettingsManager
+        from src.engines.base_engine import BaseCTranslate2Engine
+
+        steps: list[tuple[str, str]] = [("prep", "Chuẩn bị & giải mã âm thanh")]
+        if getattr(options, "vad_filter", False) or getattr(options, "auto_vad_language", False):
+            steps.append(("vad", "Lọc tạp âm & phân tách đoạn thoại"))
+        if getattr(options, "auto_vad_language", False) or getattr(options, "multilingual", False) or not getattr(options, "language_code", None):
+            steps.append(("lang", "Nhận diện ngôn ngữ tự động"))
+        steps.append(("asr", "Nhận dạng giọng nói sang văn bản"))
+        if getattr(options, "forced_alignment", False):
+            steps.append(("align", "Căn chỉnh mốc thời gian từng từ"))
+        if include_auto_rechunk and getattr(SystemSettingsManager().settings, "auto_rechunk_after_generate", True):
+            steps.append(("rechunk", "Chia lại câu & tối ưu hiển thị"))
+        steps.append(("export", "Hoàn tất & đồng bộ lên Timeline"))
+
+        req_dev = (getattr(options, "device", "auto") or "auto").strip().lower()
+        use_gpu = req_dev != "cpu" and BaseCTranslate2Engine.is_cuda_available()
+        dev_txt = "GPU tăng tốc" if use_gpu else "CPU"
+        if getattr(options, "auto_vad_language", False):
+            lang_txt = "Đa ngôn ngữ (phân vùng)"
+        elif getattr(options, "multilingual", False):
+            lang_txt = "Đa ngôn ngữ (quét đoạn)"
+        elif getattr(options, "language_code", None):
+            lang_txt = str(options.language_code).upper()
+        else:
+            lang_txt = "Tự động nhận diện"
+
+        return ExecutionPlan(
+            title=title,
+            steps=steps,
+            meta=[("Thiết bị", dev_txt), ("Ngôn ngữ", lang_txt)],
+            files=files,
+        )
+
+    def _set_activity_plan(self, plan: ExecutionPlan | None):
+        self._active_plan = plan
+        for footer in self._footers:
+            footer.set_execution_plan(plan)
 
     def _on_notify(self, level: str, message: str, duration_ms: int = 3000):
         # duration 0 = trạng thái "đang làm" kéo dài: hiện ở chân trang thay vì toast không tự tắt
@@ -3324,6 +3429,8 @@ class AppWindow(QMainWindow):
         self.toast_manager.show_toast(level, message, duration_ms)
 
     def _show_activity(self, message: str, progress: int | None = None):
+        if getattr(self, "_active_plan", None) is not None:
+            self._active_plan.advance_from_message(message, progress)
         # Hiện ở chân MỌI trang: người dùng chuyển trang khi đang chạy vẫn thấy tiến trình
         for footer in self._footers:
             footer.set_activity(message, progress)
@@ -3335,14 +3442,19 @@ class AppWindow(QMainWindow):
             self._clear_activity()
 
     def _clear_activity(self):
+        self._active_plan = None
         for footer in self._footers:
             footer.clear_activity()
 
     def _update_progress(self, msg, val=None):
-        self._show_activity(msg, int(val) if val is not None else 0)
+        self._show_activity(msg, int(val) if val is not None else PROGRESS_BUSY)
 
     def _on_file_status(self, audio_path: str, status_code: str, detail: str | None):
         self.queue_panel.set_file_status(audio_path, status_code, detail)
+        if getattr(self, "_active_plan", None) is not None:
+            self._active_plan.update_file_status(audio_path, status_code)
+            for footer in self._footers:
+                footer.refresh_plan_tooltip()
 
     def _set_ui_running_lock(self, is_running: bool):
         if hasattr(self.dynamic_panel, "set_running_state"):

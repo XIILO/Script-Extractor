@@ -38,7 +38,7 @@ CONNECT_MODES = {
 FORMATS = ["srt", "vtt", "txt", "json"]
 
 VAD_MODELS = {
-    "FireRedVAD (ONNX)": "firered",
+    "Bộ lọc giọng nói AI (Tiêu chuẩn)": "firered",
 }
 
 PUNCTUATION_PROMPT_MAP = {
@@ -82,8 +82,8 @@ LANGUAGE_AUTO_VAD = "auto_vad"
 # Danh sách lựa chọn ngôn ngữ cho bảng Cài đặt chung (giữ nguyên LANGUAGES cho menu vùng/clip để không lẫn mã đặc biệt)
 WHISPER_LANGUAGE_OPTIONS = {
     "Tự động nhận diện": None,
-    "Tự động đa ngôn ngữ (VAD phân vùng)": LANGUAGE_AUTO_VAD,
-    "Tự động đa ngôn ngữ (Whisper 30s)": LANGUAGE_MULTI,
+    "Tự động đa ngôn ngữ (Phân vùng thoại)": LANGUAGE_AUTO_VAD,
+    "Tự động đa ngôn ngữ (Quét từng đoạn 30s)": LANGUAGE_MULTI,
     **{k: v for k, v in LANGUAGES.items() if v is not None},
 }
 

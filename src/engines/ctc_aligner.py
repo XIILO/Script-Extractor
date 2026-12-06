@@ -90,10 +90,10 @@ class CTCForcedAligner:
                 last_err: Optional[Exception] = None
                 for attempt in range(3):
                     if cancel_event is not None and cancel_event.is_set():
-                        raise InterruptedError("Đã hủy tải model MMS-300M.")
+                        raise InterruptedError("Đã hủy tải gói dữ liệu căn mốc từ.")
                     try:
                         if on_progress:
-                            on_progress(f"Đang tải model MMS-300M ({fname})...")
+                            on_progress("Đang tải gói dữ liệu căn mốc từ...")
                         logger.info(f"[CTCAligner] Đang tải '{fname}' từ {url} -> '{target_dir}'")
                         req = urllib.request.Request(url, headers={"User-Agent": "ScriptExtractor/1.0"})
                         h = hashlib.sha256()
@@ -103,7 +103,7 @@ class CTCForcedAligner:
                             total = int(resp.headers.get("Content-Length") or approx_size or 0)
                             while True:
                                 if cancel_event is not None and cancel_event.is_set():
-                                    raise InterruptedError("Đã hủy tải model MMS-300M.")
+                                    raise InterruptedError("Đã hủy tải gói dữ liệu căn mốc từ.")
                                 chunk = resp.read(262144)
                                 if not chunk:
                                     break
@@ -115,7 +115,7 @@ class CTCForcedAligner:
                                     pct = min(100, int(downloaded * 100 / total))
                                     mb_done = downloaded / (1024 * 1024)
                                     mb_tot = total / (1024 * 1024)
-                                    on_progress(f"Đang tải model MMS-300M ({pct}% — {mb_done:.0f}/{mb_tot:.0f} MB)...")
+                                    on_progress(f"Đang tải gói dữ liệu căn mốc từ ({pct}% — {mb_done:.0f}/{mb_tot:.0f} MB)...")
                                     last_emit = now
                         actual_sha = h.hexdigest().lower()
                         if expected_sha and actual_sha != expected_sha.lower():

@@ -136,7 +136,7 @@ def populate_caption_edit_menu(
 
     act_align_mms = menu.addAction(
         get_icon("waveform", "text_secondary"),
-        f"Căn lại mốc từ MMS ({smart_label})",
+        f"Căn lại mốc từng từ ({smart_label})",
         lambda: on_action("align_mms", smart_indices, smart_label),
     )
     if is_locked:

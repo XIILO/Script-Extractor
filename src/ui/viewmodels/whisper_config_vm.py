@@ -152,7 +152,15 @@ class WhisperConfigViewModel(QObject):
         if effective_hallucination <= 0.0:
             effective_hallucination = _D.hallucination_silence_threshold
 
-        raw_lang = WHISPER_LANGUAGE_OPTIONS.get(raw_ui.get("language"), None)
+        raw_lang_lbl = raw_ui.get("language")
+        if raw_lang_lbl in WHISPER_LANGUAGE_OPTIONS:
+            raw_lang = WHISPER_LANGUAGE_OPTIONS[raw_lang_lbl]
+        elif raw_lang_lbl == "Tự động đa ngôn ngữ (Whisper 30s)":
+            raw_lang = LANGUAGE_MULTI
+        elif raw_lang_lbl == "Tự động đa ngôn ngữ (VAD phân vùng)":
+            raw_lang = LANGUAGE_AUTO_VAD
+        else:
+            raw_lang = None
         return {
             "model_label": model_label,
             "model_size": model_path,

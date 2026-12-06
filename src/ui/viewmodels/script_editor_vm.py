@@ -1108,7 +1108,7 @@ class ScriptEditorViewModel(QObject):
         from src.core.logger import logger
         self._finish_rechunk_job()
         logger.error(f"[MMS Align] UI nhận lỗi: {error}")
-        msg = f"{error} Kịch bản giữ nguyên." if isinstance(error, RechunkAudioError) else f"Lỗi căn mốc từ MMS: {error}"
+        msg = f"{error} Kịch bản giữ nguyên." if isinstance(error, RechunkAudioError) else f"Lỗi căn lại mốc từng từ: {error}"
         self.mms_align_finished.emit(0, msg)
 
     def inject_regenerated_blocks(self, start_ms: int, end_ms: int, new_blocks: List[SubtitleBlock]) -> int:

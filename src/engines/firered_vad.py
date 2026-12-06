@@ -113,7 +113,7 @@ class FireRedVadEngine:
             if os.path.isfile(dst):
                 continue
             if on_progress:
-                on_progress(f"Đang tải FireRedVAD ({idx}/2): {fname}...", None)
+                on_progress(f"Đang tải gói bộ lọc giọng nói ({idx}/2)...", None)
             logger.info(f"[FireRedVAD] Đang tải '{fname}' từ '{FIRERED_VAD_REPO}' -> '{target_dir}'")
             hf_hub_download(
                 repo_id=FIRERED_VAD_REPO,
