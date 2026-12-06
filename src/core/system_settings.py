@@ -43,6 +43,8 @@ DEFAULT_SHORTCUTS: Dict[str, str] = {
     "jump_end": "Shift+3",
     "toggle_fullscreen": "F",
     # Khối phụ đề
+    "caption_mark_in": "1",
+    "caption_mark_out": "3",
     "razor_cut": "C",
     "split_block": "Ctrl+B",
     "join_blocks": "Ctrl+J",

@@ -272,7 +272,8 @@ class AppWindow(QMainWindow):
                     self.media_studio.selection_deleted, canvas_h.markers_changed, canvas_h.clips_trimmed,
                     self.media_studio.link_requested, canvas_h.track_state_changed, canvas_h.tracks_changed,
                     canvas_h.subtitles_batch_changed, self.media_studio.blocks_moved_to_track,
-                    self.media_studio.blocks_pasted, self.media_studio.blocks_duplicated):
+                    self.media_studio.blocks_pasted, self.media_studio.blocks_duplicated,
+                    self.media_studio.caption_block_created):
             sig.connect(lambda *_: QTimer.singleShot(0, self.timeline_history.commit))
 
         # Điều phối lịch sử Undo/Redo toàn cục theo đúng thứ tự thời gian giữa các vùng
@@ -463,6 +464,8 @@ class AppWindow(QMainWindow):
         # Phím có Ctrl/Alt/Meta hoặc Fx được phép chạy kể cả khi con trỏ nằm trong ô chữ khối phụ đề
         # (nếu người dùng tự đổi sang phím chữ đơn như 'C' hay 'V' thì tự động nhường khi đang gõ chữ)
         timeline_specs = (
+            ("caption_mark_in", lambda: self._timeline_trim(lambda c: c.set_caption_mark_in()), True, False),
+            ("caption_mark_out", lambda: self._timeline_trim(lambda c: c.set_caption_mark_out()), True, False),
             ("razor_cut", self._safe_razor_cut, False, False),
             ("jump_prev", lambda: self._jump_subtitle_boundary("prev"), True, True),
             ("jump_next", lambda: self._jump_subtitle_boundary("next"), True, True),

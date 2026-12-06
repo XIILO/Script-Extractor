@@ -69,6 +69,7 @@ class VisualTimelineCanvas(QWidget):
     clips_trimmed = Signal()                      # Trim hoặc bật/tắt clip: dựng lại phần phát & lưu lịch sử
     snap_toggled = Signal(bool)                   # Đồng bộ trạng thái bật/tắt hít nam châm với thanh công cụ
     caption_action_requested = Signal(str, object, str)  # (action, target_indices: set[int] | None, scope_label_or_key)
+    caption_block_created = Signal(int, int)      # (start_ms, end_ms): tạo khối phụ đề mới từ phím 1 (In) -> 3 (Out)
 
     SPEED_PRESETS = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
     # Như Premiere: V = chọn, A = chọn theo track về sau, Shift+A = về trước (Shift+bấm: chỉ một track)
@@ -101,6 +102,7 @@ class VisualTimelineCanvas(QWidget):
         self.selected_marker: tuple[dict, dict | None] | None = None  # (marker, clip chứa nó hoặc None = sequence)
         self.selected_markers: list[tuple[dict, dict | None]] = []
         self._pending_marker_in: int | None = None
+        self._pending_caption_in: int | None = None
         self._marker_drag: dict | None = None
         self._hovering_marker: bool = False
         # Kéo nhóm: [(clip, start gốc)] + câu C1 dời cùng; _clip_candidate là clip dưới chuột (đổi track khi kéo một clip)
@@ -237,6 +239,8 @@ class VisualTimelineCanvas(QWidget):
         self.selected_blocks = set()
         self.selected_edge = None
         self.selected_marker = None
+        self._pending_marker_in = None
+        self._pending_caption_in = None
         self._marker_drag = None
         self._sub_drag_target_track = None
         self._relayout()
@@ -779,6 +783,12 @@ class VisualTimelineCanvas(QWidget):
             r_cut = self._cut_preview_dirty_rect(self._cut_preview)
             if not r_cut.isEmpty():
                 self.update(r_cut)
+        if self._pending_caption_in is not None:
+            self._update_pending_caption_band()
+
+    def _update_pending_caption_band(self):
+        cap_top, cap_bottom = self._row(self._active_caption_track())
+        self.update(0, max(0, int(cap_top) - 2), self.width(), int(cap_bottom - cap_top) + 4)
 
     def set_subtitle_blocks(self, blocks_data: list):
         normalized = []
@@ -1395,6 +1405,10 @@ class VisualTimelineCanvas(QWidget):
         self._set_selection(clips, blocks)
 
     def clear_selection(self):
+        if self._pending_caption_in is not None or self._pending_marker_in is not None:
+            self._pending_caption_in = None
+            self._pending_marker_in = None
+            self.update()
         if self.selected_marker is not None:
             self.selected_marker = None
             self.update()
@@ -2146,6 +2160,61 @@ class VisualTimelineCanvas(QWidget):
         self._pending_marker_in = None
         err, _ = self._create_range_marker(t_in, t_out, open_dialog=open_dialog)
         return err
+
+    def set_caption_mark_in(self, ms: int | None = None) -> str:
+        """Phím 1: đặt điểm đầu (Mark In) cho khối phụ đề mới tại playhead trên track phụ đề đang chọn."""
+        if self._guard_edit_lock():
+            return self._edit_lock_reason or "Đang xử lý AI — tạm khoá chỉnh sửa timeline."
+        active_cap = self._active_caption_track()
+        cap_name = getattr(active_cap, "name", "C1")
+        if getattr(active_cap, "locked", False):
+            self._warn_item_locked()
+            return f"Track {cap_name} đang bị khoá — không thể thêm khối phụ đề."
+        if self._is_track_disabled(active_cap):
+            self._warn_item_disabled()
+            return f"Track {cap_name} đang bị ẩn/tắt — bật lại trước khi thêm khối phụ đề."
+        pos = max(0, int(self.current_pos_ms if ms is None else ms))
+        if self.duration_ms > 0:
+            pos = min(int(self.duration_ms), pos)
+        self._pending_caption_in = pos
+        self.update()
+        event_bus.notify.emit(
+            "info",
+            f"Đã đặt điểm đầu khối phụ đề tại {self._fmt_ms(pos)} ({cap_name}) — di chuyển playhead và bấm 3 để tạo khối.",
+            2400,
+        )
+        return ""
+
+    def set_caption_mark_out(self, ms: int | None = None) -> str:
+        """Phím 3: chốt điểm cuối (Mark Out) tại playhead và tạo ngay khối phụ đề mới từ điểm đầu (phím 1)."""
+        if self._guard_edit_lock():
+            return self._edit_lock_reason or "Đang xử lý AI — tạm khoá chỉnh sửa timeline."
+        active_cap = self._active_caption_track()
+        cap_name = getattr(active_cap, "name", "C1")
+        if getattr(active_cap, "locked", False):
+            self._warn_item_locked()
+            return f"Track {cap_name} đang bị khoá — không thể thêm khối phụ đề."
+        if self._is_track_disabled(active_cap):
+            self._warn_item_disabled()
+            return f"Track {cap_name} đang bị ẩn/tắt — bật lại trước khi thêm khối phụ đề."
+        if self._pending_caption_in is None:
+            return "Hãy bấm phím 1 để đặt điểm đầu khối phụ đề trước khi bấm phím 3."
+        t_in = int(self._pending_caption_in)
+        t_out = max(0, int(self.current_pos_ms if ms is None else ms))
+        if self.duration_ms > 0:
+            t_out = min(int(self.duration_ms), t_out)
+        s_ms, e_ms = min(t_in, t_out), max(t_in, t_out)
+        if e_ms == s_ms:
+            return "Điểm cuối trùng điểm đầu — hãy di chuyển playhead tới vị trí khác rồi bấm 3."
+        if e_ms - s_ms < 50:
+            return "Khối phụ đề quá ngắn (< 50ms) — hãy di chuyển playhead xa hơn rồi bấm 3."
+        if any(not (e_ms <= bs or s_ms >= be) for bs, be in self.sub_blocks):
+            return f"Khoảng {self._fmt_ms(s_ms)} – {self._fmt_ms(e_ms)} bị chồng lên khối phụ đề hiện có trên {cap_name}."
+        self._pending_caption_in = None
+        self.edit_begin.emit()
+        self.caption_block_created.emit(s_ms, e_ms)
+        self.update()
+        return ""
 
     def merge_selected_markers_to_range(self, open_dialog: bool = True) -> str:
         """Gộp 2 marker đang chọn (Ctrl+Click) thành một Marker vùng duy nhất."""
@@ -4896,6 +4965,8 @@ class VisualTimelineCanvas(QWidget):
                 r_cut = self._cut_preview_dirty_rect(self._cut_preview)
                 if not r_cut.isEmpty():
                     self.update(r_cut)
+            if self._pending_caption_in is not None:
+                self._update_pending_caption_band()
 
         now_perf = time.perf_counter()
         if force_emit or (now_perf - self._last_seek_emit_perf >= self._scrub_emit_min_sec):
@@ -5191,6 +5262,51 @@ class VisualTimelineCanvas(QWidget):
                                 elided_b = fm_g.elidedText(badge, Qt.ElideRight, int(gw - 8))
                                 painter.setPen(self._sub_text_pen)
                                 painter.drawText(QRectF(gx1 + 4, ty, gw - 8, th), Qt.AlignLeft | Qt.AlignVCenter, elided_b)
+
+            # Đang đánh dấu tạo khối phụ đề mới (phím 1 -> 3): vẽ mốc đầu và khối xem trước bám theo playhead
+            if self._pending_caption_in is not None and v_dur > 0 and cap_h > 4:
+                t_in = int(self._pending_caption_in)
+                t_cur = int(self.current_pos_ms)
+                s_p, e_p = min(t_in, t_cur), max(t_in, t_cur)
+                overlaps = (e_p > s_p) and any(not (e_p <= bs or s_p >= be) for bs, be in self.sub_blocks)
+                accent = QColor("#ef4444") if overlaps else theme.qcolor("primary")
+                px_in = ((t_in - v_start) / v_dur) * float(w)
+
+                if e_p > s_p:
+                    gx1 = ((s_p - v_start) / v_dur) * float(w)
+                    gx2 = ((e_p - v_start) / v_dur) * float(w)
+                    gw = max(4.0, gx2 - gx1)
+                    if gx2 >= -4 and gx1 <= w + 4:
+                        g_fill = QColor(accent)
+                        g_fill.setAlpha(72)
+                        painter.fillRect(QRectF(gx1, float(cap_y), gw, float(cap_h)), g_fill)
+                        painter.setPen(QPen(accent, 1.5, Qt.DashLine))
+                        painter.setBrush(Qt.NoBrush)
+                        painter.drawRect(QRectF(gx1 + 0.5, float(cap_y) + 0.5, max(2.0, gw - 1.0), float(cap_h) - 1.0))
+                        if gw >= 44.0:
+                            dur_lbl = "Chồng khối" if overlaps else f"+{(e_p - s_p) / 1000.0:.2f}s (3)"
+                            painter.setFont(self._font_cap)
+                            fm_p = painter.fontMetrics()
+                            elided_p = fm_p.elidedText(dur_lbl, Qt.ElideRight, int(gw - 8))
+                            painter.setPen(accent if overlaps else self._sub_text_pen)
+                            painter.drawText(QRectF(gx1 + 4.0, float(cap_y), gw - 8.0, float(cap_h)), Qt.AlignLeft | Qt.AlignVCenter, elided_p)
+
+                if -12.0 <= px_in <= w + 12.0:
+                    painter.setPen(QPen(accent, 2.0))
+                    painter.drawLine(QPointF(px_in, float(cap_y) - 1.0), QPointF(px_in, float(cap_y + cap_h) + 1.0))
+                    # Vạch mờ kéo xuống vùng sóng âm giúp căn chuẩn điểm vào câu thoại
+                    guide_col = QColor(accent)
+                    guide_col.setAlpha(130)
+                    painter.setPen(QPen(guide_col, 1.0, Qt.DashLine))
+                    painter.drawLine(QPointF(px_in, float(cap_y + cap_h)), QPointF(px_in, float(h)))
+                    if e_p == s_p:
+                        tag_rect = QRectF(px_in + 3.0, float(cap_y) + 2.0, 22.0, float(cap_h) - 4.0)
+                        painter.setPen(Qt.NoPen)
+                        painter.setBrush(accent)
+                        painter.drawRoundedRect(tag_rect, 3.0, 3.0)
+                        painter.setFont(self._font_cap)
+                        painter.setPen(theme.qcolor("on_primary"))
+                        painter.drawText(tag_rect, Qt.AlignCenter, "IN")
 
             # 2. Vùng Highlight: đậm trên C1, phủ nhạt qua mọi track để thấy đoạn video/âm thanh tương ứng
             if self.highlighted_range is not None and self.duration_ms > 0:

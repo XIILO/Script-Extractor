@@ -1049,6 +1049,26 @@ class ScriptEditorViewModel(QObject):
         self._apply_blocks(combined)
         return len(new_blocks)
 
+    def add_caption_block(self, start_ms: int, end_ms: int, text: str = "") -> int:
+        """Thêm 1 khối phụ đề mới theo khoảng [start_ms, end_ms] (tạo 1 bước Undo), trả về chỉ số clean_index."""
+        s_ms = max(0, int(min(start_ms, end_ms)))
+        e_ms = max(0, int(max(start_ms, end_ms)))
+        if e_ms <= s_ms:
+            return -1
+        self.save_snapshot()
+        blk = SubtitleBlock.from_seconds(s_ms / 1000.0, e_ms / 1000.0, text)
+        combined = self._blocks + [blk]
+        combined.sort(key=lambda x: (0 if getattr(x, "is_header_metadata", False) or x.is_metadata else 1, x.start_ms))
+        self._apply_blocks(combined)
+        clean_idx = 0
+        for item in self._blocks:
+            if getattr(item, "is_header_metadata", False) or item.is_metadata:
+                continue
+            if item is blk:
+                return clean_idx
+            clean_idx += 1
+        return -1
+
     def _clean_indices(self) -> List[int]:
         """Vị trí thật của các khối không phải metadata (thứ tự khớp khối trên timeline)."""
         return [i for i, b in enumerate(self._blocks) if not b.is_metadata and not getattr(b, "is_header_metadata", False)]

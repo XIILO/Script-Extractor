@@ -83,6 +83,8 @@ SHORTCUT_GROUPS = (
         ("toggle_fullscreen", "Toàn màn hình khung xem video"),
     )),
     ("Khối phụ đề", (
+        ("caption_mark_in", "Đặt điểm đầu khối phụ đề mới tại playhead"),
+        ("caption_mark_out", "Chốt điểm cuối & tạo khối phụ đề mới tại playhead"),
         ("razor_cut", "Cắt khối tại playhead"),
         ("split_block", "Tách khối tại con trỏ"),
         ("join_blocks", "Gộp các khối đang chọn"),

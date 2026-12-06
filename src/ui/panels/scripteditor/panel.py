@@ -72,6 +72,8 @@ class ScriptEditorPanel(QWidget):
             studio.blocks_duplicated.connect(self._on_timeline_blocks_duplicated)
         if hasattr(studio, "blocks_pasted"):
             studio.blocks_pasted.connect(self._on_timeline_blocks_pasted)
+        if hasattr(studio, "caption_block_created"):
+            studio.caption_block_created.connect(self._on_timeline_caption_block_created)
         if hasattr(studio, "block_selected"):
             studio.block_selected.connect(self._on_timeline_block_selected)
 
@@ -631,6 +633,24 @@ class ScriptEditorPanel(QWidget):
         n = self.vm.paste_blocks(items)
         if n:
             event_bus.notify.emit("success", f"Đã dán {n} khối phụ đề tại playhead (Ctrl+Z để hoàn tác)", 1500)
+
+    def _on_timeline_caption_block_created(self, start_ms: int, end_ms: int):
+        clean_idx = self.vm.add_caption_block(start_ms, end_ms, "")
+        if clean_idx < 0:
+            return
+        if self.media_studio is not None:
+            canvas = self.media_studio.audio_station.timeline_canvas
+            canvas.selected_clips = []
+            canvas.selected_markers = []
+            canvas.selected_marker = None
+            canvas.selected_blocks = {clean_idx}
+            canvas.update()
+        full_idx = self._clean_to_full_block_index(clean_idx)
+        if full_idx != -1:
+            self.virtual_list.select_and_center(full_idx, ensure_center=False)
+        s_txt = SubtitleBlock.ms_to_srt_time(start_ms)[:8]
+        e_txt = SubtitleBlock.ms_to_srt_time(end_ms)[:8]
+        event_bus.notify.emit("success", f"Đã tạo khối phụ đề #{clean_idx + 1} ({s_txt} – {e_txt})", 1800)
 
     def _on_block_scrub_started(self, index: int, edge: str):
         self.vm.start_scrub_session(index)
