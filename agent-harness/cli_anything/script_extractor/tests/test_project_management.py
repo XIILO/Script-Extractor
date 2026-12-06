@@ -540,3 +540,95 @@ def test_media_pool_drag_preserves_visual_sorted_order(tmp_path):
     dragged2 = [os.path.basename(u.toLocalFile()) for u in mime2.urls()]
     assert dragged2 == ["clip_2.wav", "clip_10.wav", "clip_1.wav"]
     tree.close()
+
+
+def test_transition_skeleton_matches_media_pool_and_settings_subelements(tmp_path):
+    """Đảm bảo skeleton lớp phủ transition khớp chính xác vị trí QStyle/contentsRect ở Media Pool và Settings."""
+    from PySide6.QtCore import QPoint, QRect, Qt
+    from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
+    from src.ui.components.asset_tree_widget import AssetTreeWidget
+    from src.ui.components.system_settings_dialog import SystemSettingsDialog
+    from src.ui.components.transition_veil import SnapshotTransition
+
+    _app = _get_app()
+
+    # 1. Settings: nhãn Cài đặt (có QSS padding 16px) và nav item (có QSS padding 10px) phải khớp subElementRect
+    dlg = SystemSettingsDialog(start_page=0)
+    dlg.resize(900, 620)
+    dlg.show()
+    _app.processEvents()
+    try:
+        fx = SnapshotTransition(dlg)
+        fx._region = QRect(0, 0, dlg.width(), dlg.height())
+        _regions, blocks = fx._skeleton_blocks()
+
+        # Kiểm tra QLabel#settingsNavHeader khớp contentsRect (x=16, không bị lệch về x=0)
+        lbl_nav = dlg.findChild(type(dlg.findChildren(object)[0]), "settingsNavHeader")
+        if lbl_nav is None:
+            from PySide6.QtWidgets import QLabel
+            lbl_nav = dlg.findChild(QLabel, "settingsNavHeader")
+        assert lbl_nav is not None
+        cr = lbl_nav.contentsRect()
+        exp_nav_x = lbl_nav.mapTo(dlg, cr.topLeft()).x()
+        exp_nav_cy = lbl_nav.mapTo(dlg, cr.center()).y()
+        assert any(
+            abs(r.left() - exp_nav_x) <= 2.0 and abs(r.center().y() - exp_nav_cy) <= 2.0
+            for r, _rad, kind in blocks if kind == "block"
+        ), f"settingsNavHeader skeleton lệch khỏi x={exp_nav_x}, cy={exp_nav_cy}"
+
+        # Kiểm tra item đầu của settingsNav khớp SE_ItemViewItemDecoration (không bị lệch trái)
+        nav = dlg.nav
+        idx0 = nav.model().index(0, 0)
+        opt = QStyleOptionViewItem()
+        nav.initViewItemOption(opt)
+        opt.rect = nav.visualRect(idx0)
+        opt.index = idx0
+        opt.text = str(idx0.data() or "")
+        opt.icon = idx0.data(Qt.DecorationRole)
+        opt.features |= QStyleOptionViewItem.HasDecoration | QStyleOptionViewItem.HasDisplay
+        dec_r = nav.style().subElementRect(QStyle.SE_ItemViewItemDecoration, opt, nav)
+        dec_host = nav.viewport().mapTo(dlg, dec_r.topLeft())
+        assert any(
+            abs(r.left() - dec_host.x()) <= 2.0 and abs(r.top() - dec_host.y()) <= 2.0
+            for r, _rad, kind in blocks if kind == "block"
+        ), f"settingsNav icon skeleton lệch khỏi ({dec_host.x()}, {dec_host.y()})"
+        fx.close()
+    finally:
+        dlg.close()
+
+    # 2. Media Pool: cột Thời lượng căn phải (AlignRight) phải có khối skeleton bám mép phải ô
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    fp = tmp_path / "sample_clip.wav"
+    fp.write_bytes(b"\x00" * 512)
+    host = QWidget()
+    host.resize(340, 260)
+    hlay = QVBoxLayout(host)
+    hlay.setContentsMargins(0, 0, 0, 0)
+    tree = AssetTreeWidget(parent=host)
+    hlay.addWidget(tree)
+    tree.add_file_item(str(fp), "sample_clip.wav")
+    host.show()
+    _app.processEvents()
+    tree._do_auto_fit_columns()
+    _app.processEvents()
+    try:
+        fx2 = SnapshotTransition(host)
+        fx2._region = QRect(0, 0, host.width(), host.height())
+        _regions2, blocks2 = fx2._skeleton_blocks()
+        idx_dur = tree.model().index(0, 1)
+        cr_dur = tree.visualRect(idx_dur)
+        vp_off = tree.viewport().mapTo(host, QPoint(0, 0))
+        dur_right = vp_off.x() + cr_dur.right()
+        dur_cy = vp_off.y() + cr_dur.center().y()
+        # Khối thời lượng phải nằm nửa bên phải của ô (căn phải), không bị dính mép trái
+        dur_blocks = [
+            r for r, _rad, kind in blocks2
+            if kind == "block" and abs(r.center().y() - dur_cy) <= 3.0
+            and r.left() >= vp_off.x() + cr_dur.left() - 2
+            and r.right() <= dur_right + 2
+        ]
+        assert dur_blocks, "Không tìm thấy khối skeleton cho cột Thời lượng"
+        assert abs(dur_blocks[0].right() - dur_right) <= 10.0, f"Cột Thời lượng bị lệch trái: {dur_blocks[0]} vs right={dur_right}"
+        fx2.close()
+    finally:
+        host.close()

@@ -612,8 +612,9 @@ class AppWindow(QMainWindow):
         if not self._side_collapsed():
             return self.side_panel
         split = self.main_h_splitter
-        return lambda: QRect(split.mapTo(self, QPoint(0, 0)),
-                             QSize(min(self._last_side_width, split.width()), split.height()))
+        max_side = max(self.SIDE_PANEL_MIN_W, split.width() - self.media_studio.minimumWidth() - split.handleWidth())
+        est_w = min(max(self.SIDE_PANEL_MIN_W, self._last_side_width), min(max_side, split.width()))
+        return lambda: QRect(split.mapTo(self, QPoint(0, 0)), QSize(est_w, split.height()))
 
     def _settings_scope(self):
         if self.stack.currentIndex() != 1 or self._settings_return_home:

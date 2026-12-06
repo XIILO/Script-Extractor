@@ -24,7 +24,8 @@ from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF,
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPalette, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication,
-    QComboBox, QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollBar, QSplitterHandle, QTextEdit, QWidget,
+    QComboBox, QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QScrollBar, QSplitterHandle, QStyle,
+    QStyleOptionHeader, QStyleOptionViewItem, QTextEdit, QWidget,
 )
 
 from src.ui.theme_manager import theme
@@ -400,6 +401,11 @@ class SnapshotTransition(QWidget):
             if rt is not None and callable(render_vp) and rt.isActive():
                 rt.stop()
                 render_vp()
+            aft = getattr(w, "_auto_fit_timer", None)
+            do_fit = getattr(w, "_do_auto_fit_columns", None)
+            if aft is not None and callable(do_fit) and aft.isActive():
+                aft.stop()
+                do_fit()
             for c in w.children():
                 if isinstance(c, QWidget) and not c.isWindow():
                     activate_tree(c)
@@ -415,6 +421,10 @@ class SnapshotTransition(QWidget):
         host = self._host
         self._settle_layouts()
         R = self._region
+        # Đồng bộ lại hình học lớp phủ theo vị trí toàn cục hiện tại của host để không bao giờ lệch toạ độ
+        target_geom = QRect(host.mapToGlobal(R.topLeft()), R.size())
+        if self.geometry() != target_geom:
+            self.setGeometry(target_geom)
         dpr = host.devicePixelRatioF()
         pm = QPixmap(max(1, round(R.width() * dpr)), max(1, round(R.height() * dpr)))
         pm.setDevicePixelRatio(dpr)
@@ -555,7 +565,16 @@ class SnapshotTransition(QWidget):
                     continue
                 rf = QRectF(r)
                 if isinstance(c, QAbstractButton):
-                    blocks.append((rf.adjusted(2, 2, -2, -2), min(rf.height() / 2.0, 8.0), "block"))
+                    if has_visible_kids(c):
+                        # Nút chứa widget con (vd tiêu đề CollapsibleSection có QLabel + AppleSwitch): đệ quy theo con
+                        if rf.width() * rf.height() >= min_region:
+                            kids = [QRectF(g) for k in c.children()
+                                    if isinstance(k, QWidget) and not k.isWindow() and k.isVisible()
+                                    and (g := geom(k, r)) is not None]
+                            regions.append((rf, kids))
+                        visit(c, r)
+                    else:
+                        blocks.append((rf.adjusted(2, 2, -2, -2), min(rf.height() / 2.0, 8.0), "block"))
                 elif isinstance(c, (QLineEdit, QComboBox, QAbstractSpinBox, QProgressBar)):
                     blocks.append((rf.adjusted(1, 1, -1, -1), min(rf.height() / 2.0, 8.0), "block"))
                 elif isinstance(c, QAbstractSlider):
@@ -565,7 +584,9 @@ class SnapshotTransition(QWidget):
                     if rf.width() * rf.height() >= 2400:
                         # Nhãn lớn có nền riêng (khung "Chưa có nguồn Video Preview" nền tối...): giữ màu nền thật
                         regions.append((rf, []))
-                    self._label_block(c, rf, blocks)
+                    cr = c.contentsRect()
+                    content_r = QRect(c.mapTo(host, cr.topLeft()), cr.size()).intersected(r)
+                    self._label_block(c, QRectF(content_r) if content_r.isValid() and not content_r.isEmpty() else rf, blocks)
                 elif isinstance(c, QAbstractItemView):
                     n = self._view_rows(c, host, r, blocks)
                     regions.append((rf, []))
@@ -603,10 +624,10 @@ class SnapshotTransition(QWidget):
 
     @staticmethod
     def _view_rows(view, host: QWidget, clip: QRect, out: list) -> int:
-        """Danh sách/cây/bảng: khối đúng từng dòng và cột đang hiện (tiêu đề cột + chữ của từng ô theo độ dài thật).
+        """Danh sách/cây/bảng: khối đúng từng dòng và cột đang hiện theo đúng QStyle subElementRect & căn lề thật.
         Trả về số dòng đã dựng, -1 nếu không đọc được (để dùng dòng giả)."""
         try:
-            from PySide6.QtWidgets import QHeaderView, QTreeView, QTableView
+            from PySide6.QtWidgets import QTreeView, QTableView
             vp = view.viewport()
             fm = QFontMetrics(view.font())
             th = max(6.0, fm.height() * 0.6)
@@ -622,6 +643,9 @@ class SnapshotTransition(QWidget):
                 if hv is None or not hv.isVisible():
                     continue
                 hvp = hv.viewport()
+                h_style = hv.style()
+                h_fm = QFontMetrics(hv.font())
+                h_th = max(6.0, h_fm.height() * 0.56)
                 for logical in range(hv.count()):
                     if hv.isSectionHidden(logical):
                         continue
@@ -630,13 +654,30 @@ class SnapshotTransition(QWidget):
                     text = str(model.headerData(logical, Qt.Horizontal) or "")
                     if not text or w < 12:
                         continue
-                    o = hvp.mapTo(host, QPoint(x, 0))
-                    tw = min(w - 12.0, fm.horizontalAdvance(text) * 0.9)
-                    r = QRectF(o.x() + 8, o.y() + hv.height() / 2 - th / 2, tw, th)
+                    opt_h = QStyleOptionHeader()
+                    hv.initStyleOptionForIndex(opt_h, logical)
+                    opt_h.rect = QRect(x, 0, w, hv.height())
+                    lbl_r = h_style.subElementRect(QStyle.SE_HeaderLabel, opt_h, hv)
+                    if not lbl_r.isValid() or lbl_r.width() < 4:
+                        lbl_r = QRect(x + 6, 0, max(4, w - 12), hv.height())
+                    tw = min(float(lbl_r.width()), h_fm.horizontalAdvance(text) * 0.92)
+                    if tw < 4.0:
+                        continue
+                    h_align = opt_h.textAlignment
+                    if h_align & Qt.AlignRight:
+                        tx = lbl_r.right() - tw + 1.0
+                    elif h_align & Qt.AlignHCenter:
+                        tx = lbl_r.center().x() - tw / 2.0
+                    else:
+                        tx = float(lbl_r.left())
+                    o = hvp.mapTo(host, QPoint(0, 0))
+                    r = QRectF(o.x() + tx, o.y() + lbl_r.center().y() - h_th / 2.0, tw, h_th)
                     if clip.contains(r.center().toPoint()):
-                        out.append((r, th / 2, "block"))
+                        out.append((r, h_th / 2.0, "block"))
             y, rows, h = 1, 0, vp.height()
             probe_x = max(4, min(16, vp.width() // 2))
+            v_style = view.style()
+            vp_off = vp.mapTo(host, QPoint(0, 0))
             while y < h and rows < 60:
                 idx = view.indexAt(QPoint(probe_x, y))
                 if not idx.isValid():
@@ -659,22 +700,80 @@ class SnapshotTransition(QWidget):
                     except TypeError:
                         cols = 1
                 for col in range(cols):
+                    if isinstance(view, QTreeView) and view.header().isSectionHidden(col):
+                        continue
                     cidx = idx.sibling(idx.row(), col)
                     cr = view.visualRect(cidx)
                     if cr.width() < 8 or cr.right() < 0 or cr.left() > vp.width():
                         continue
                     text = str(cidx.data() or "")
-                    has_icon = cidx.data(Qt.DecorationRole) is not None
-                    lx = cr.left() + (4 if col else 0)
+                    ico = cidx.data(Qt.DecorationRole)
+                    has_icon = ico is not None
+
+                    # Status pill (GroupChildDelegate cột Trạng thái ở Media Pool): khớp đúng kích thước pill 18px
+                    if cidx.data(Qt.UserRole + 5) is not None and text.strip():
+                        p_font = view.font()
+                        p_font.setPixelSize(10)
+                        p_font.setBold(True)
+                        p_fm = QFontMetrics(p_font)
+                        max_pw = max(24.0, float(cr.width() - 8))
+                        pw = min(max_pw, float(p_fm.horizontalAdvance(text.strip()) + 14))
+                        px = vp_off.x() + cr.left() + 4.0
+                        py = vp_off.y() + cr.top() + (cr.height() - 18.0) / 2.0
+                        pr = QRectF(px, py, pw, 18.0).intersected(QRectF(clip))
+                        if pr.width() >= 6.0 and pr.height() >= 6.0:
+                            out.append((pr, 9.0, "block"))
+                        continue
+
+                    opt = QStyleOptionViewItem()
+                    view.initViewItemOption(opt)
+                    opt.rect = cr
+                    opt.index = cidx
+                    if text:
+                        opt.text = text
+                        opt.features |= QStyleOptionViewItem.HasDisplay
                     if has_icon:
-                        o = vp.mapTo(host, QPoint(lx, cr.center().y()))
-                        out.append((QRectF(o.x() + 2, o.y() - 7, 14, 14), 4.0, "block"))
-                        lx += 22
+                        opt.icon = ico
+                        opt.features |= QStyleOptionViewItem.HasDecoration
+                    align_val = cidx.data(Qt.TextAlignmentRole)
+                    if align_val is not None:
+                        try:
+                            opt.displayAlignment = Qt.AlignmentFlag(int(align_val))
+                        except Exception:
+                            pass
+
+                    if has_icon:
+                        dec_r = v_style.subElementRect(QStyle.SE_ItemViewItemDecoration, opt, view)
+                        if dec_r.isValid() and dec_r.width() >= 4 and dec_r.height() >= 4:
+                            dr = QRectF(
+                                vp_off.x() + dec_r.left(),
+                                vp_off.y() + dec_r.top(),
+                                float(dec_r.width()),
+                                float(dec_r.height()),
+                            ).intersected(QRectF(clip))
+                            if dr.width() >= 4.0 and dr.height() >= 4.0:
+                                out.append((dr, 4.0, "block"))
                     if text.strip():
-                        tw = min(float(cr.right() - lx - 4), fm.horizontalAdvance(text) * 0.9)
-                        if tw > 4:
-                            o = vp.mapTo(host, QPoint(lx, cr.center().y()))
-                            out.append((QRectF(o.x(), o.y() - th / 2, tw, th), th / 2, "block"))
+                        txt_r = v_style.subElementRect(QStyle.SE_ItemViewItemText, opt, view)
+                        if not txt_r.isValid() or txt_r.width() < 4:
+                            txt_r = cr.adjusted(4, 0, -4, 0)
+                        tw = min(float(txt_r.width()), fm.horizontalAdvance(text) * 0.92)
+                        if tw > 4.0:
+                            align = opt.displayAlignment
+                            if align & Qt.AlignRight:
+                                tx = float(txt_r.right()) - tw + 1.0
+                            elif align & Qt.AlignHCenter:
+                                tx = float(txt_r.center().x()) - tw / 2.0
+                            else:
+                                tx = float(txt_r.left())
+                            tr = QRectF(
+                                vp_off.x() + tx,
+                                vp_off.y() + txt_r.center().y() - th / 2.0,
+                                tw,
+                                th,
+                            ).intersected(QRectF(clip))
+                            if tr.width() >= 4.0 and tr.height() >= 4.0:
+                                out.append((tr, th / 2.0, "block"))
                 y = rr.bottom() + 2
                 rows += 1
             return rows
@@ -685,7 +784,23 @@ class SnapshotTransition(QWidget):
     def _label_block(label: QLabel, rf: QRectF, out: list):
         pm = label.pixmap()
         if pm is not None and not pm.isNull():
-            out.append((rf, 6.0, "block"))
+            sz = pm.deviceIndependentSize()
+            pw = min(rf.width(), max(4.0, float(sz.width())))
+            ph = min(rf.height(), max(4.0, float(sz.height())))
+            align = label.alignment()
+            if align & Qt.AlignRight:
+                px = rf.right() - pw
+            elif align & Qt.AlignLeft:
+                px = rf.left()
+            else:
+                px = rf.center().x() - pw / 2.0
+            if align & Qt.AlignTop:
+                py = rf.top()
+            elif align & Qt.AlignBottom:
+                py = rf.bottom() - ph
+            else:
+                py = rf.center().y() - ph / 2.0
+            out.append((QRectF(px, py, pw, ph), min(6.0, min(pw, ph) / 2.0), "block"))
             return
         text = label.text()
         if not text or not text.strip() or text.lstrip().startswith("<"):
