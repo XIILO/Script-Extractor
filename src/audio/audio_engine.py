@@ -4,10 +4,11 @@ import os
 import sys
 import time
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaDevices, QAudioFormat, QAudioSink, QAudio
-from PySide6.QtCore import Qt, QUrl, QIODevice, QBuffer, QByteArray, QObject, QRunnable, QThreadPool, Signal, Slot
+from PySide6.QtCore import Qt, QUrl, QIODevice, QBuffer, QByteArray, QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
 
 from src.core.logger import logger
-from src.audio.media_io import VIDEO_EXTENSIONS, probe_media_file, get_accurate_audio_duration_ms
+from src.audio.media_io import VIDEO_EXTENSIONS, probe_media_file, probe_media_streams, get_accurate_audio_duration_ms
+from src.audio.streaming_audio import StreamingWasapiPlayer
 
 # Ngưỡng lệch video so với playhead audio trước khi seek lại (seek liên tục làm giật hình)
 VIDEO_DRIFT_PLAYING_MS = 280
@@ -465,7 +466,7 @@ class AudioEngine:
         self._last_seek_ms: int = 0
         self._seek_guard_target_ms: int | None = None
         self._seek_guard_until: float = 0.0
-        self._pcm_player = _LowLatencyPcmPlayer()
+        self._pcm_player = StreamingWasapiPlayer()
         self._pcm_signals = _PcmSignals()
         self._pcm_signals.pcm_ready.connect(self._on_pcm_ready)
         self._pcm_signals.peaks_ready.connect(self._on_pcm_peaks_ready)
@@ -480,6 +481,8 @@ class AudioEngine:
         self._scrub_shown_ms: int | None = None
         self._scrub_issued_at: float = 0.0
         self._frame_relay = _FrameRelay(self._on_video_frame_shown)
+        # Mở ấm WASAPI một lần duy nhất sau khởi động (tránh độ trễ ~550ms ở lần bấm Play đầu tiên)
+        QTimer.singleShot(150, self._pcm_player.warm_up)
 
     @property
     def using_pcm(self) -> bool:
@@ -767,43 +770,56 @@ class AudioEngine:
         self._pcm_player.close()
         self.player.setPlaybackRate(1.0)
 
-        # Quyết định chiến lược âm thanh:
-        # - Clip ngắn/vừa chưa trim/offset (<=10 phút; WAV <=30 phút): pre-decode PCM RAM (~20ms Play/Pause) + tính gộp peak.
-        # - Clip dài (>10 phút) hoặc clip đơn đã trim/offset: streaming trực tiếp qua QMediaPlayer (0s chờ, 0MB RAM thừa!).
+        # Kiểm tra tệp có luồng âm thanh không (WAV luôn có; video thì tra bảng probe đã cache O(1))
         is_wav = file_path.lower().endswith(".wav")
-        pcm_limit = PCM_WAV_MAX_DURATION_MS if is_wav else PCM_MAX_DURATION_MS
-        dur_check_ms = media_dur_ms or self.real_duration_ms
-        use_pcm_predecode = (not direct_trimmed_or_offset) and (0 < dur_check_ms <= pcm_limit)
-
-        if use_pcm_predecode:
-            # Bắt đầu với audio output đã tháo sẵn khi tốc độ 1x để _on_pcm_ready không phải gọi setAudioOutput(None)
-            # ngay giữa lúc Qt 6.11 FFmpeg đang khởi tạo/giải mã phần cứng (nguyên nhân gây deadlock luồng UI).
-            self._attach_player_audio(False)
+        if is_wav:
+            has_audio_stream = True
         else:
-            # Streaming trực tiếp: gắn QAudioOutput ngay từ đầu để phát tiếng tức thì không tốn bước stop/reattach
-            self._attach_player_audio(True)
-        self.audio_output.setMuted(self._user_muted)
-        self.audio_output.setVolume(self._user_volume)
+            st_info = probe_media_streams(file_path) or {}
+            has_audio_stream = bool(st_info.get("has_audio", True))
 
-        self.player.setSource(QUrl.fromLocalFile(file_path))
-        if self._direct_in_ms > 0:
-            self._pending_audio_seek_ms = self._direct_in_ms
-        self.player.pause()  # Pre-roll demuxer & decoder ngay khi nạp để bấm Play không bị trễ
+        # Chiến lược chuẩn NLE (Premiere / DaVinci):
+        # Mọi tệp có âm thanh (từ clip 5s tới video 4 giờ, kể cả đã trim in/out hoặc đặt lệch start_ms > 0)
+        # đều phát qua StreamingWasapiPlayer (WASAPI mở sẵn + ring-buffer PyAV ~2.5s = ~240KB RAM):
+        # -> Bấm Play có tiếng sau ~15-30ms (bỏ hẳn độ trễ 1-2s của QMediaPlayer và không phải decode cả file vào RAM!).
+        # -> self.player chỉ giải mã phần cứng video (audioOutput=None), tránh deadlock Qt 6.11 FFmpeg.
+        stream_ok = False
+        if has_audio_stream:
+            stream_ok = self._pcm_player.load_media(
+                file_path,
+                self.real_duration_ms,
+                start_ms=self._direct_start_ms,
+                in_ms=self._direct_in_ms,
+                end_ms=clip_end_ms if clip_end_ms > 0 else self.real_duration_ms,
+            )
+
+        if stream_ok:
+            self._use_pcm = True
+            self._pcm_loaded = True
+            self._pcm_player.set_volume(self._user_volume)
+            self._pcm_player.set_muted(self._user_muted)
+            self._attach_player_audio(False)
+            self.audio_output.setMuted(True)
+        elif not has_audio_stream:
+            # Video không có luồng âm thanh: giữ audioOutput=None để Qt FFmpeg không khởi tạo audio sink thừa
+            self._attach_player_audio(False)
+            self.audio_output.setMuted(True)
+        else:
+            # Dự phòng khi máy không có thiết bị âm thanh WASAPI khả dụng
+            self._attach_player_audio(True)
+            self.audio_output.setMuted(self._user_muted)
+            self.audio_output.setVolume(self._user_volume)
+
+        # Chỉ nạp nguồn video vào QMediaPlayer khi thật sự cần hiển thị hình (hoặc đang ở chế độ dự phòng không dùng WASAPI)
+        if self.has_video or not stream_ok:
+            self.player.setSource(QUrl.fromLocalFile(file_path))
+            if self._direct_in_ms > 0:
+                self._pending_audio_seek_ms = self._direct_in_ms
+            self.player.pause()  # Pre-roll demuxer & decoder hình ngay khi nạp để bấm Play mượt tức thì
         if self.real_duration_ms <= 0:
             self.real_duration_ms = max(1000, self.player.duration())
         self.is_loaded = True
         self._set_video_blank(self._direct_start_ms > 0)
-        if use_pcm_predecode:
-            gen = self._load_gen
-            QThreadPool.globalInstance().start(
-                _PcmDecodeWorker(
-                    gen,
-                    file_path,
-                    self._pcm_signals,
-                    is_stale=lambda g=gen: self._load_gen != g,
-                    peak_target=peak_target,
-                )
-            )
         return True
 
     def _reset_audio_only(self):
@@ -913,23 +929,32 @@ class AudioEngine:
 
     def sync_video_frame(self, pos_ms: int, is_playing: bool):
         """Chọn clip video theo playhead, hoán nguồn khi sang clip khác và kéo lại khi lệch."""
+        if not self.video_segments and self._direct_start_ms > 0:
+            self._set_video_blank(pos_ms < self._direct_start_ms)
         if not self.has_video or not self.video_surface:
             return
         effective_playing = bool(is_playing and self._want_playing)
 
         if not self.video_segments:
+            if self._direct_start_ms > 0 and pos_ms < self._direct_start_ms:
+                self._set_video_blank(True)
+                self._set_playing(self.player, False)
+                if abs(self.player.position() - self._direct_in_ms) > VIDEO_DRIFT_PAUSED_MS:
+                    self.player.setPosition(self._direct_in_ms)
+                return
             self._set_video_blank(False)
             if self._use_pcm:
-                # 1 clip video chạy trên self.player (đã tắt tiếng): đồng bộ hình theo đồng hồ PCM
+                # 1 clip video chạy trên self.player (đã tắt tiếng): đồng bộ hình theo đồng hồ WASAPI streaming
+                media_pos = self._tl_to_media_ms(pos_ms)
                 self._set_playing(self.player, effective_playing)
-                drift = abs(self.player.position() - pos_ms)
+                drift = abs(self.player.position() - media_pos)
                 if effective_playing:
                     now = time.time()
                     if drift > VIDEO_DRIFT_PLAYING_MS and (drift > 1000 or now - self._last_drift_sync_time > VIDEO_DRIFT_RESYNC_INTERVAL_SEC):
                         self._last_drift_sync_time = now
-                        self.player.setPosition(pos_ms)
+                        self.player.setPosition(media_pos)
                 elif drift > VIDEO_DRIFT_PAUSED_MS:
-                    self.player.setPosition(pos_ms)
+                    self.player.setPosition(media_pos)
             elif not self.player.source().isEmpty() and not effective_playing:
                 self._set_playing(self.player, False)
             return
@@ -974,8 +999,10 @@ class AudioEngine:
 
     @property
     def reached_end(self) -> bool:
-        """QMediaPlayer đã tự dừng ở cuối file (chỉ áp dụng khi không phát qua PCM)."""
-        return bool(self._reached_end and not self._use_pcm)
+        """Đã phát tới cuối timeline."""
+        if self._use_pcm:
+            return bool(self._pcm_player.reached_end)
+        return bool(self._reached_end)
 
     @staticmethod
     def _is_windows_media_backend() -> bool:
@@ -994,32 +1021,17 @@ class AudioEngine:
         return False
 
     def set_playback_rate(self, rate: float):
-        """Đổi tốc độ phát (Shuttle 1x / 2x / 4x chuẩn Premiere), tự chuyển khỏi PCM cố định 1x khi cần."""
+        """Đổi tốc độ phát (Shuttle 1x / 2x / 4x chuẩn Premiere) tức thì ngay trên StreamingWasapiPlayer."""
         rate = max(0.25, min(4.0, float(rate or 1.0)))
         if abs(self._playback_rate - rate) < 1e-3 and abs(self.player.playbackRate() - rate) < 1e-3:
             return
         cur_pos = self.get_position_ms() if self.is_loaded else 0
-        was_playing = bool(self._want_playing and self.is_loaded)
         self._playback_rate = rate
         self.player.setPlaybackRate(rate)
         if not self.is_loaded:
             return
-        if abs(rate - 1.0) >= 1e-3 and self._use_pcm:
-            self._pcm_player.pause()
-            self._use_pcm = False
-            self._attach_player_audio(True)
-            self.audio_output.setMuted(self._user_muted)
-            self.player.setPosition(cur_pos)
-            if was_playing:
-                self.player.play()
-        elif abs(rate - 1.0) < 1e-3 and self._pcm_loaded and not self._use_pcm:
-            self.player.pause()
-            self.audio_output.setMuted(True)
-            self._attach_player_audio(False)
-            self._use_pcm = True
-            self._pcm_player.seek(cur_pos)
-            if was_playing:
-                self._pcm_player.play(cur_pos)
+        if self._use_pcm:
+            self._pcm_player.set_playback_rate(rate)
         if self.has_video and self._multi_clip_video:
             seg = self._segment_at(cur_pos)
             if seg and seg["has_video"]:
@@ -1125,7 +1137,9 @@ class AudioEngine:
         if self._use_pcm:
             self._pcm_player.seek(safe_pos)
             if sync_video and self.has_video:
-                self.sync_video_frame(safe_pos, self._pcm_player._is_playing)
+                self.sync_video_frame(safe_pos, self._pcm_player.is_playing)
+            elif not self.video_segments:
+                self._set_video_blank(self._direct_start_ms > 0 and safe_pos < self._direct_start_ms)
             return
         # Clip đơn đặt lệch khỏi 00:00: nếu tua vào khoảng trống trước clip thì ẩn hình và chờ tới start_ms
         if not self.video_segments and self._direct_start_ms > 0 and safe_pos < self._direct_start_ms:

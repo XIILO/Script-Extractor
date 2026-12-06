@@ -736,10 +736,6 @@ class AudioStationBar(QFrame):
         # hỗ trợ luôn cả trim in_ms/out lẫn đặt lệch start_ms > 0!
         c0 = clips[0]
         tr0 = seq.track_of(c0, "audio")
-        c0_start = int(c0.get("start_ms", 0) or 0)
-        c0_in = int(c0.get("in_ms", 0) or 0)
-        c0_src_dur = int(c0.get("src_dur_ms", c0["end_ms"] - c0["start_ms"]))
-        c0_media_dur = int(c0.get("media_dur_ms", c0_src_dur))
         is_direct = (
             len(clips) == 1
             and abs(float(c0.get("speed", 1.0) or 1.0) - 1.0) < 1e-3
@@ -747,26 +743,10 @@ class AudioStationBar(QFrame):
             and (tr0 is None or not tr0.muted)
             and os.path.exists(c0.get("path", ""))
         )
-        # Chỉ gộp tính peak vào _PcmDecodeWorker cho clip ngắn chưa trim/offset (tránh đọc file 2 lần song song)
-        from src.audio.audio_engine import PCM_MAX_DURATION_MS, PCM_WAV_MAX_DURATION_MS
-        c0_trimmed_or_offset = (
-            c0_start > 0
-            or c0_in > 0
-            or (c0_media_dur > 0 and c0_src_dur < max(0, c0_media_dur - 50))
-        )
-        pcm_limit = PCM_WAV_MAX_DURATION_MS if c0.get("path", "").lower().endswith(".wav") else PCM_MAX_DURATION_MS
-        will_use_pcm_single_pass = (
-            is_direct
-            and not c0_trimmed_or_offset
-            and 0 < (c0_media_dur or c0_src_dur) <= pcm_limit
-            and len(peak_jobs) == 1
-        )
-        pcm_peak_target = peak_jobs[0] if will_use_pcm_single_pass else None
         if is_direct and self.audio_engine.load(
             c0["path"],
             source_clips=self._engine_segments(seq),
             keep_video=True,
-            peak_target=pcm_peak_target,
         ):
             if self._last_mixdown_wav:
                 media_io.safe_remove(self._last_mixdown_wav)
@@ -776,9 +756,9 @@ class AudioStationBar(QFrame):
             self.seek(min(pos, total))
             if was_playing:
                 self.toggle_play()
-            if peak_jobs and not will_use_pcm_single_pass:
+            if peak_jobs:
                 self._bg_pool.start(_PeaksWorker(gen, peak_jobs, self._bg_signals, is_stale=lambda g=gen: self._playback_gen != g))
-            elif not peak_jobs:
+            else:
                 self._set_wave_status("")
             return
 

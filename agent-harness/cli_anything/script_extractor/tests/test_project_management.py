@@ -383,13 +383,14 @@ def test_audio_engine_avoids_mid_load_audio_detach(tmp_path):
     try:
         ok = eng.load(str(vid))
         assert ok is True
-        # Trước và trong khi nạp nguồn ở tốc độ 1x, QMediaPlayer không gắn QAudioOutput
+        # Trước và sau khi nạp video không có audio (hoặc video phát tiếng qua StreamingWasapiPlayer),
+        # QMediaPlayer luôn giữ audioOutput=None để không bao giờ gắn/tháo giữa chừng gây deadlock Qt 6.11 FFmpeg.
         assert eng.player.audioOutput() is None
         QThreadPool.globalInstance().waitForDone(3000)
         _app.processEvents()
-        # Video không có luồng audio -> fallback gắn QAudioOutput sau khi giải mã xong mà không treo
-        assert eng.player.audioOutput() is eng.audio_output
+        assert eng.player.audioOutput() is None
     finally:
+        eng._pcm_player.shutdown()
         eng.close()
         _app.processEvents()
 
