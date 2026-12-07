@@ -447,6 +447,7 @@ class ScriptEditorPanel(QWidget):
                 hard_gap_ms=int(cfg.get("hard_gap_ms", 350)),
                 mms_tail_follow=bool(cfg.get("mms_tail_follow", True)),
                 hybrid_max_words=int(cfg.get("hybrid_max_words", 0)),
+                hybrid_use_llm=bool(cfg.get("hybrid_use_llm", False)),
                 scene_cut_aware=scene_cut,
             )
         elif cfg["mode"] == "llm":

@@ -304,6 +304,7 @@ def settings_block_edit_cmd(
 @click.option("--hard-gap-ms", type=int, default=None, help="[smart/MMS] Ngưỡng khoảng lặng tách cứng thành cụm mới (ms).")
 @click.option("--mms-tail-follow/--no-mms-tail-follow", "mms_tail_follow", default=None, help="[smart/MMS] Trượt mốc kết thúc theo sườn năng lượng đi xuống.")
 @click.option("--hybrid-max-words", type=int, default=None)
+@click.option("--hybrid-llm/--no-hybrid-llm", "hybrid_use_llm", default=None, help="[smart] Gọi AI ngữ nghĩa chẻ câu nói liền vượt trần Hybrid.")
 @click.option("--offset-start-ms", type=int, default=None)
 @click.option("--offset-end-ms", type=int, default=None)
 @click.option("--scene-cut/--no-scene-cut", "scene_cut_aware", default=None)
@@ -329,6 +330,7 @@ def settings_rechunk_cmd(
     hard_gap_ms: int | None,
     mms_tail_follow: bool | None,
     hybrid_max_words: int | None,
+    hybrid_use_llm: bool | None,
     offset_start_ms: int | None,
     offset_end_ms: int | None,
     scene_cut_aware: bool | None,
@@ -353,6 +355,7 @@ def settings_rechunk_cmd(
         hard_gap_ms=hard_gap_ms,
         mms_tail_follow=mms_tail_follow,
         hybrid_max_words=hybrid_max_words,
+        hybrid_use_llm=hybrid_use_llm,
         offset_start_ms=offset_start_ms,
         offset_end_ms=offset_end_ms,
         scene_cut_aware=scene_cut_aware,
@@ -1250,6 +1253,7 @@ def sub_clean_cmd(ctx: click.Context, no_fillers: bool, no_hallucinations: bool,
 @click.option("--short-merge-gap-ms", type=int, default=None, help="[smart/MMS] Ngưỡng gộp cụm ngắn/cảm thán (ms; 0 = tắt).")
 @click.option("--hard-gap-ms", type=int, default=None, help="[smart/MMS] Ngưỡng khoảng lặng tách cứng (ms).")
 @click.option("--mms-tail-follow/--no-mms-tail-follow", "mms_tail_follow", default=None, help="[smart/MMS] Ôm đuôi năng lượng đi xuống cho mốc kết thúc.")
+@click.option("--hybrid-llm/--no-hybrid-llm", "hybrid_use_llm", default=None, help="[smart] Dùng AI ngữ nghĩa chẻ câu nói liền vượt trần Hybrid.")
 @click.option("--scene-cut/--no-scene-cut", "scene_cut", default=None, help="Căn mốc khối vào điểm chuyển cảnh của video (--audio là video).")
 @click.option("--offset-start-ms", type=int, default=None, help="Dời điểm bắt đầu mỗi khối sau rechunk (ms).")
 @click.option("--offset-end-ms", type=int, default=None, help="Dời điểm kết thúc mỗi khối sau rechunk (ms).")
@@ -1266,7 +1270,7 @@ def sub_rechunk_cmd(ctx: click.Context, method: str | None, use_settings: bool, 
                     use_vad: bool | None, use_mms_align: bool | None, mms_only_missing: bool,
                     no_protect_connectors: bool,
                     short_merge_gap_ms: int | None, hard_gap_ms: int | None, mms_tail_follow: bool | None,
-                    scene_cut: bool | None,
+                    hybrid_use_llm: bool | None, scene_cut: bool | None,
                     offset_start_ms: int | None, offset_end_ms: int | None,
                     auto_snap: bool | None, snap_gap_ms: int | None, snap_mode: str | None,
                     start_ms, end_ms, marker_idx, save_path: str | None, in_place: bool) -> None:
@@ -1299,6 +1303,7 @@ def sub_rechunk_cmd(ctx: click.Context, method: str | None, use_settings: bool, 
             merge_runs=bool(merge_runs) if merge_runs is not None else bool(cfg_base.get("merge_runs", False)),
             use_vad_pacing=bool(use_vad) if use_vad is not None else bool(cfg_base.get("use_vad_pacing", False)),
             hybrid_max_words=int(hybrid_max_words if hybrid_max_words is not None else cfg_base.get("hybrid_max_words", 16)),
+            hybrid_use_llm=bool(hybrid_use_llm if hybrid_use_llm is not None else cfg_base.get("hybrid_use_llm", False)),
             short_merge_gap_ms=(int(short_merge_gap_ms) if short_merge_gap_ms is not None else (int(cfg_base["short_merge_gap_ms"]) if "short_merge_gap_ms" in cfg_base else None)),
             hard_gap_ms=(int(hard_gap_ms) if hard_gap_ms is not None else (int(cfg_base["hard_gap_ms"]) if "hard_gap_ms" in cfg_base else None)),
             mms_tail_follow=(bool(mms_tail_follow) if mms_tail_follow is not None else bool(cfg_base.get("mms_tail_follow", True))),

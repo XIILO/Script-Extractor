@@ -23,6 +23,8 @@ import numpy as np
 from src.core.logger import logger
 from src.core.types import SubtitleBlock, TranscriptionSegment, Word
 from src.core.utils import physical_cpu_cores
+from src.processors.acoustic_aligner import block_tokens
+from src.processors.romanizer import is_romanizable_char, romanize_to_ascii
 
 SAMPLE_RATE = 16000
 MODEL_FILENAME = "model_uint8.onnx"
@@ -362,10 +364,11 @@ class CTCForcedAligner:
             return entry
 
     def _normalize_word(self, word: str, *, is_vi: bool = True) -> str:
-        """Chuẩn hoá từ (bỏ dấu tiếng Việt/Latin, giữ đ->d, đọc số/tiền/%, bỏ dấu câu) về tập ký tự vocab MMS-FA."""
+        """Chuẩn hoá từ (Latin/Việt, số/tiền/%, Hangul/Kana/Cyrillic/Greek qua romanize) về tập ký tự vocab MMS-FA."""
         if not word:
             return ""
         raw = _expand_numeric_token(word, is_vi=is_vi) if any(ch.isdigit() for ch in word) else word
+        raw = romanize_to_ascii(raw)
         w = raw.replace("đ", "d").replace("Đ", "d").lower()
         decomposed = unicodedata.normalize("NFKD", w)
         chars = [
@@ -375,11 +378,14 @@ class CTCForcedAligner:
         return "".join(chars)
 
     def is_alignable_text(self, text: str) -> bool:
-        """Kiểm tra văn bản có đủ ký tự Latin/Việt hoặc số thuộc vocab MMS-FA không (bảo vệ đoạn CJK/phi-Latin)."""
+        """True nếu văn bản chủ yếu là Latin/Việt, số, hoặc chữ chuyển tự trực tiếp (Hàn, Kana Nhật, Cyrillic, Hy Lạp)."""
         alnum_chars = [ch for ch in (text or "") if ch.isalnum()]
         if not alnum_chars:
             return False
-        supported = sum(1 for ch in alnum_chars if ch.isdigit() or self._normalize_word(ch))
+        supported = sum(
+            1 for ch in alnum_chars
+            if ch.isdigit() or is_romanizable_char(ch) or bool(self._normalize_word(ch))
+        )
         return (supported / len(alnum_chars)) >= 0.5
 
     @staticmethod
@@ -595,6 +601,16 @@ class CTCForcedAligner:
 
         return words_out
 
+    @staticmethod
+    def _tokenize_for_align(text: str) -> List[str]:
+        """Giữ nguyên tách từ theo khoảng trắng cho Latin/Hàn/Nga; chỉ tách ký tự cho CJK/Kana không có dấu cách."""
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return []
+        if any(ch.isspace() for ch in cleaned):
+            return [tok for tok in cleaned.split() if tok]
+        return [tok for tok in block_tokens(cleaned)[0] if tok]
+
     def align_segment(
         self,
         audio_16k: np.ndarray,
@@ -604,7 +620,7 @@ class CTCForcedAligner:
         pad_sec: float = 0.25,
     ) -> List[Word]:
         """Căn chỉnh từng từ trong 1 đoạn [seg_start, seg_end] trên mảng PCM 16kHz float32."""
-        raw_tokens = [tok for tok in (text or "").strip().split() if tok]
+        raw_tokens = self._tokenize_for_align(text)
         if not raw_tokens:
             return []
 
@@ -662,13 +678,13 @@ class CTCForcedAligner:
             log_probs = self._run_window_log_probs(audio_16k, w_s, w_e)
             if log_probs is None or int(log_probs.shape[0]) <= 0:
                 for idx, st, en, txt in grp:
-                    raw_tokens = [tok for tok in txt.split() if tok]
+                    raw_tokens = self._tokenize_for_align(txt)
                     out[idx] = self._uniform_fallback(raw_tokens, st, en) if raw_tokens else []
                 continue
             T = int(log_probs.shape[0])
             frame_dur = (w_e - w_s) / float(T)
             for idx, st, en, txt in grp:
-                raw_tokens = [tok for tok in txt.split() if tok]
+                raw_tokens = self._tokenize_for_align(txt)
                 if not raw_tokens:
                     out[idx] = []
                     continue

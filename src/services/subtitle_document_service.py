@@ -949,6 +949,7 @@ class SubtitleDocumentService:
         method: Optional[str] = None,
         use_vad_pacing: bool = False,
         hybrid_max_words: int = 0,
+        hybrid_use_llm: bool = False,
         max_chars_per_line: Optional[int] = None,
         max_cps: float = 21.0,
         min_duration_sec: float = 0.120,
@@ -1007,7 +1008,8 @@ class SubtitleDocumentService:
                 return SubtitleDocumentService._rechunk_by_pacing(
                     run_blocks, audio_list, envelopes, max(0.040, pause_ms / 1000.0), energy_drop_ratio,
                     protect_connectors, merge_runs, use_vad_pacing=use_vad_pacing,
-                    hybrid_max_words=hybrid_max_words, partial_window=partial_win,
+                    hybrid_max_words=hybrid_max_words, hybrid_use_llm=hybrid_use_llm,
+                    partial_window=partial_win,
                     use_mms_align=use_mms_align,
                     mms_only_missing_words=mms_only_missing_words,
                     short_merge_gap_sec=(max(0.0, short_merge_gap_ms / 1000.0) if short_merge_gap_ms is not None else None),
@@ -1442,6 +1444,7 @@ class SubtitleDocumentService:
                            min_dwell: float, drop_ratio: float, protect_connectors: bool,
                            merge_runs: bool, use_vad_pacing: bool = False,
                            hybrid_max_words: int = 0,
+                           hybrid_use_llm: bool = False,
                            partial_window: Optional[Tuple[float, float]] = None,
                            use_mms_align: bool = False,
                            mms_only_missing_words: bool = False,
@@ -1545,24 +1548,41 @@ class SubtitleDocumentService:
                 clip_blocks = AcousticAligner.rechunk_by_smart_pacing(
                     work_clip_blocks, env, min_dwell_sec=min_dwell,
                     drop_ratio_thresh=drop_ratio, protect_connectors=protect_connectors,
-                    merge_runs=merge_runs, max_words=hybrid_max_words,
+                    merge_runs=merge_runs,
+                    max_words=(0 if hybrid_use_llm else hybrid_max_words),
                     short_merge_gap_sec=short_merge_gap_sec,
                     hard_gap_sec=hard_gap_sec,
                     mms_tail_follow=mms_tail_follow,
                 )
                 if hybrid_max_words and hybrid_max_words > 0:
-                    # Hybrid DP: chẻ mềm các khối vẫn quá dài sau khi ngắt theo nhịp thở
+                    # Hybrid: ưu tiên AI ngữ nghĩa (nếu bật & sẵn sàng) cho câu nói liền không nghỉ, fallback DP
                     refined: List[SubtitleBlock] = []
                     for blk in clip_blocks:
                         toks, _ = block_tokens(blk.text, blk.words)
                         if len(toks) > hybrid_max_words:
-                            refined.extend(
-                                SubtitleDocumentService._rechunk_by_text(
-                                    [blk], [], max_words=hybrid_max_words, max_lines=2,
-                                    use_punctuation=True, max_chars_per_line=42, envelope_override=env,
-                                    is_forced_aligned=use_mms_align,
+                            llm_done = False
+                            if hybrid_use_llm:
+                                try:
+                                    from src.processors.semantic_rechunker import rechunk_by_llm
+                                    llm_pieces = rechunk_by_llm(
+                                        [blk],
+                                        max_words=hybrid_max_words,
+                                        max_chars_per_line=42,
+                                        max_lines=2,
+                                    )
+                                    if llm_pieces:
+                                        refined.extend(llm_pieces)
+                                        llm_done = True
+                                except Exception as ex:
+                                    logger.debug(f"[Rechunk] Hybrid LLM fallback sang DP ({ex}).")
+                            if not llm_done:
+                                refined.extend(
+                                    SubtitleDocumentService._rechunk_by_text(
+                                        [blk], [], max_words=hybrid_max_words, max_lines=2,
+                                        use_punctuation=True, max_chars_per_line=42, envelope_override=env,
+                                        is_forced_aligned=use_mms_align,
+                                    )
                                 )
-                            )
                         else:
                             refined.append(blk)
                     clip_blocks = refined

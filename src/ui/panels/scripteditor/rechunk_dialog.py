@@ -90,7 +90,7 @@ def format_rechunk_summary(cfg: Dict[str, Any]) -> tuple[str, str]:
             parts.append("Đuôi MMS gốc")
         cap = int(cfg.get("hybrid_max_words", 0))
         if cap > 0:
-            parts.append(f"Hybrid ≤ {cap} từ")
+            parts.append(f"Hybrid ≤ {cap} từ (AI)" if cfg.get("hybrid_use_llm") else f"Hybrid ≤ {cap} từ")
         if cfg.get("use_vad_pacing"):
             parts.append("Lọc nhạc nền")
 

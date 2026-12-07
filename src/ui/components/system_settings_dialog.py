@@ -740,6 +740,8 @@ class SystemSettingsDialog(QDialog):
         self.spin_rc_hard_gap = self._rechunk_spin(150, 1500, 10, " ms")
         self.chk_rc_mms_tail = AppleSwitch()
         self.spin_rc_cap = self._rechunk_spin(0, 30, 1, " từ", special="Không giới hạn")
+        self.chk_rc_hybrid_llm = AppleSwitch()
+        self.spin_rc_cap.valueChanged.connect(lambda v: self.chk_rc_hybrid_llm.setEnabled(v > 0))
 
         try:
             from src.engines.firered_vad import FireRedVadEngine
@@ -771,8 +773,9 @@ class SystemSettingsDialog(QDialog):
                 self.chk_rc_mms_tail,
             ),
             self._row("Trần độ dài (Hybrid)", "Câu vượt quá số từ này sẽ tự động chẻ mềm.", self.spin_rc_cap),
+            self._row("Dùng AI ngữ nghĩa cho câu dài", "Khi câu nói liền không nghỉ vượt trần, gọi AI cắt đúng nghĩa (lỗi mạng tự về DP).", self.chk_rc_hybrid_llm),
             self._row("Lọc nhạc nền thông minh", "Bắt khoảng nghỉ giọng nói kể cả khi có nhạc nền.", self.chk_rc_vad),
-            self._row("Bảo vệ từ nối tiếng Việt", "Tránh ngắt câu giữa từ ghép hoặc ngay sau từ nối khi khe nghỉ còn ngắn.", self.chk_rc_protect),
+            self._row("Bảo vệ từ nối (Việt / Anh)", "Tùy chọn phụ trợ: tránh ngắt sau từ nối Việt/Anh khi khe nghỉ còn ngắn.", self.chk_rc_protect),
         ])
 
         # --- Nhóm thông số Hiển thị ---
@@ -1104,6 +1107,8 @@ class SystemSettingsDialog(QDialog):
             self.spin_rc_hard_gap.setValue(int(rc.get("hard_gap_ms", 350)))
             self.chk_rc_mms_tail.setChecked(bool(rc.get("mms_tail_follow", True)))
             self.spin_rc_cap.setValue(int(rc.get("hybrid_max_words", 8)))
+            self.chk_rc_hybrid_llm.setChecked(bool(rc.get("hybrid_use_llm", False)))
+            self.chk_rc_hybrid_llm.setEnabled(self.spin_rc_cap.value() > 0)
             self.chk_rc_vad.setChecked(bool(rc.get("use_vad_pacing", True)) and self.chk_rc_vad.isEnabled())
             self.chk_rc_mms.setChecked(bool(rc.get("use_mms_align", True)))
             if hasattr(self, "btn_dl_mms") and getattr(self, "_mms_dl_signals", None) is None:
@@ -1338,6 +1343,7 @@ class SystemSettingsDialog(QDialog):
                 "hard_gap_ms": int(self.spin_rc_hard_gap.value()),
                 "mms_tail_follow": self.chk_rc_mms_tail.isChecked(),
                 "hybrid_max_words": int(self.spin_rc_cap.value()),
+                "hybrid_use_llm": self.chk_rc_hybrid_llm.isChecked(),
                 # Nếu thiếu file model nên công tắc bị khóa, giữ nguyên tùy chọn đã lưu thay vì ghi đè False
                 "use_vad_pacing": (
                     self.chk_rc_vad.isChecked()

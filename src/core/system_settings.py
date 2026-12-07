@@ -100,6 +100,7 @@ DEFAULT_RECHUNK_CONFIG: Dict[str, Any] = {
     "use_mms_align": True,
     "mms_only_missing_words": True,
     "hybrid_max_words": 8,
+    "hybrid_use_llm": False,
     # Chuẩn hiển thị
     "max_words": 14,
     "max_lines": 2,

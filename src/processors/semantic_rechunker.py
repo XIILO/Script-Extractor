@@ -68,7 +68,10 @@ def _blocks_to_words(blocks: List[SubtitleBlock]) -> List[Word]:
         if not tokens:
             continue
         if b.words and len(b.words) == len(tokens):
-            words.extend(Word(start=w.start, end=w.end, word=tok) for w, tok in zip(b.words, tokens))
+            words.extend(
+                Word(start=w.start, end=w.end, word=tok, probability=getattr(w, "probability", None))
+                for w, tok in zip(b.words, tokens)
+            )
         else:
             b_s, b_e = b.start_ms / 1000.0, b.end_ms / 1000.0
             span = max(0.06, (b_e - b_s) / len(tokens))
