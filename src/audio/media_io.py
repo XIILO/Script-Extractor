@@ -247,6 +247,16 @@ def _read_wav_fast(file_path: str) -> np.ndarray | None:
     return arr
 
 
+def _discard_non_audio_streams(container, keep_stream) -> None:
+    """Bỏ qua gói video/data/subtitle khi chỉ giải mã audio để tránh đọc thừa hàng GB video trên file bitrate cao."""
+    for s in container.streams:
+        if s is not keep_stream:
+            try:
+                s.discard = "all"
+            except Exception:
+                pass
+
+
 def _decode_with_pyav(file_path: str) -> np.ndarray | None:
     if av is None:
         logger.error("[PCM Decoder] Thư viện PyAV chưa sẵn sàng!")
@@ -259,6 +269,7 @@ def _decode_with_pyav(file_path: str) -> np.ndarray | None:
             if audio_stream is None:
                 logger.warning(f"[PCM Decoder] Tệp không có audio stream: '{os.path.basename(file_path)}'")
                 return None
+            _discard_non_audio_streams(container, audio_stream)
             audio_stream.thread_type = "AUTO"
             resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
             for frame in container.decode(audio_stream):
@@ -413,6 +424,7 @@ def decode_pcm16_range(file_path: Any, start_sec: float, end_sec: float) -> np.n
                 audio_stream = next((s for s in container.streams if s.type == "audio"), None)
                 if audio_stream is None:
                     return None
+                _discard_non_audio_streams(container, audio_stream)
                 tb = float(audio_stream.time_base) if audio_stream.time_base else (1.0 / SAMPLE_RATE)
                 if seek_sec > 0.0:
                     try:
@@ -592,7 +604,7 @@ def compute_peaks(pcm: np.ndarray, num_peaks: int) -> list[tuple[float, float]]:
 
 def _disk_peak_path(cache_key: tuple) -> str:
     (norm_p, mtime, size), num_peaks = cache_key
-    digest = hashlib.sha1(f"{norm_p}|{mtime}|{size}|{num_peaks}".encode("utf-8", "replace")).hexdigest()
+    digest = hashlib.sha1(f"v2|{norm_p}|{mtime}|{size}|{num_peaks}".encode("utf-8", "replace")).hexdigest()
     return os.path.join(_PEAK_CACHE_DIR, f"{digest}.npy")
 
 
@@ -629,6 +641,8 @@ def _save_disk_peaks(cache_key: tuple, peaks_arr: np.ndarray) -> None:
 def _frame_to_mono_float32(frame) -> np.ndarray:
     """Chuyển trực tiếp av.AudioFrame sang mảng 1D float32 [-1, 1] không cần AudioResampler (nhanh gấp 3-5x cho peak)."""
     arr = frame.to_ndarray()
+    # Phải giữ dtype gốc trước khi .mean(..., dtype=float32), vì stereo int16/s16be sau mean() thành float32 chưa chia 32768
+    src_dt = arr.dtype
     n_ch = int(getattr(frame.layout, "nb_channels", 1) or 1)
     if arr.ndim == 2:
         if frame.format.is_planar:
@@ -639,18 +653,18 @@ def _frame_to_mono_float32(frame) -> np.ndarray:
     else:
         mono = arr.reshape(-1, n_ch).mean(axis=1, dtype=np.float32) if (n_ch > 1 and not frame.format.is_planar) else arr
 
-    dt = mono.dtype
-    if np.issubdtype(dt, np.floating):
-        out = mono.astype(np.float32, copy=False)
-    elif dt == np.int16:
-        out = mono.astype(np.float32) * (1.0 / 32768.0)
-    elif dt == np.int32:
-        out = mono.astype(np.float32) * (1.0 / 2147483648.0)
-    elif dt == np.uint8:
-        out = (mono.astype(np.float32) - 128.0) * (1.0 / 128.0)
-    else:
-        out = mono.astype(np.float32)
-    return out
+    if np.issubdtype(src_dt, np.floating):
+        return mono.astype(np.float32, copy=False)
+    if src_dt.kind == "i":
+        if src_dt.itemsize == 2:
+            return mono.astype(np.float32, copy=False) * (1.0 / 32768.0)
+        if src_dt.itemsize == 4:
+            return mono.astype(np.float32, copy=False) * (1.0 / 2147483648.0)
+        if src_dt.itemsize == 1:
+            return mono.astype(np.float32, copy=False) * (1.0 / 128.0)
+    elif src_dt.kind == "u" and src_dt.itemsize == 1:
+        return (mono.astype(np.float32, copy=False) - 128.0) * (1.0 / 128.0)
+    return mono.astype(np.float32, copy=False)
 
 
 def _finalize_peak_bins(bin_peak: np.ndarray, bin_sq: np.ndarray, bin_cnt: np.ndarray) -> np.ndarray:
@@ -747,6 +761,7 @@ def extract_waveform_peaks_progressive(
             audio_stream = next((s for s in container.streams if s.type == "audio"), None)
             if audio_stream is None:
                 return np.empty((0, 2), dtype=np.float32)
+            _discard_non_audio_streams(container, audio_stream)
             audio_stream.thread_type = "AUTO"
             native_rate = int(audio_stream.rate or 48000)
             dur_sec = 0.0
@@ -849,7 +864,7 @@ def extract_waveform_peaks(file_path: Any, num_peaks: int = 1200, *, as_numpy: b
         arr = np.empty((0, 2), dtype=np.float32)
     if as_numpy:
         return arr
-    return list(zip(arr[:, 0].tolist(), arr[:, 1].tolist())) if len(cached) > 0 else []
+    return list(zip(arr[:, 0].tolist(), arr[:, 1].tolist())) if len(arr) > 0 else []
 
 
 # ======================================================================

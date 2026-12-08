@@ -275,6 +275,12 @@ class _BackgroundAudioDecoder:
                                 ct = av.open(cur_path)
                                 st = next((s for s in ct.streams if s.type == "audio"), None)
                                 if st is not None:
+                                    for s in ct.streams:
+                                        if s is not st:
+                                            try:
+                                                s.discard = "all"
+                                            except Exception:
+                                                pass
                                     st.thread_type = "AUTO"
                                     container = ct
                                     audio_stream = st
