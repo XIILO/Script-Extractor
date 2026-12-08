@@ -142,9 +142,6 @@ DEFAULT_BLOCK_EDIT_CONFIG: Dict[str, Any] = {
 @dataclass
 class SystemSettings:
     """Domain Model lưu trữ toàn bộ các cờ tính năng, tham số hệ thống và phím tắt tùy biến."""
-    enable_api_server: bool = True
-    api_server_port: int = 8765
-    api_server_host: str = "127.0.0.1"
     # Mặc định cho preset chưa lưu thiết bị/kiểu tính toán (không còn ô chỉnh riêng: Cấu hình AI đã có)
     default_device: str = "auto"          # 'auto', 'cuda', 'cpu'
     default_compute_type: str = "int8"    # 'float16', 'int8', 'float32'
@@ -298,8 +295,6 @@ class SystemSettingsManager:
                 return value if isinstance(value, bool) else default
             if isinstance(default, int):
                 coerced = int(value)
-                if key == "api_server_port" and not (1024 <= coerced <= 65535):
-                    return default
                 return max(1, coerced) if key == "max_history_steps" else coerced
             if isinstance(default, str):
                 if key == "srt_drop_placement" and value not in ("ask", "from_start", "from_playhead"):

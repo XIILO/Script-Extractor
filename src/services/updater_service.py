@@ -106,15 +106,45 @@ def _urlopen_with_retry(
 
 
 def _verify_staged_python_sanity(app_new_dir: str) -> None:
-    """Kiểm chứng cú pháp Python các tệp cốt lõi vừa giải nén trước khi cho phép hoán đổi."""
-    for rel in ("src/core/version.py", "src/ui/main_window.py"):
-        target = os.path.join(app_new_dir, rel.replace("/", os.sep))
-        if os.path.isfile(target):
+    """Kiểm chứng cú pháp Python (AST + UTF-8) cho TOÀN BỘ tệp .py vừa giải nén trước khi cho phép hoán đổi."""
+    py_count = 0
+    for root, _dirs, files in os.walk(app_new_dir):
+        for fname in files:
+            if not fname.lower().endswith(".py"):
+                continue
+            target = os.path.join(root, fname)
+            rel = os.path.relpath(target, app_new_dir).replace("\\", "/")
             try:
                 with open(target, "r", encoding="utf-8") as f:
-                    ast.parse(f.read(), filename=rel)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", SyntaxWarning)
+                        ast.parse(f.read(), filename=rel)
+                py_count += 1
             except (SyntaxError, UnicodeDecodeError) as ex:
                 raise ValueError(f"Gói cập nhật chứa mã nguồn lỗi cú pháp ({rel}): {ex}") from ex
+    if py_count == 0:
+        raise ValueError("Gói cập nhật không chứa tệp mã nguồn Python (.py) hợp lệ.")
+
+
+def _verify_staged_file_hashes(app_new_dir: str, file_hashes: dict, strip_app_prefix: bool = False) -> None:
+    """Đối chiếu SHA-256 từng tệp đã giải nén với danh mục trong patch_meta.json (chống thiếu/hỏng tệp hoặc bị AV cắt ngang)."""
+    if not isinstance(file_hashes, dict) or not file_hashes:
+        return
+    for raw_rel, expected_hash in file_hashes.items():
+        if not isinstance(raw_rel, str) or not isinstance(expected_hash, str):
+            continue
+        clean_rel = _validate_zip_member(raw_rel)
+        rel_path = clean_rel[4:] if (strip_app_prefix and clean_rel.startswith("app/")) else clean_rel
+        if not rel_path:
+            continue
+        target = os.path.join(app_new_dir, rel_path.replace("/", os.sep))
+        if not os.path.isfile(target):
+            raise ValueError(f"Gói cập nhật thiếu tệp bắt buộc sau giải nén: {rel_path}")
+        actual_hash = compute_sha256(target)
+        if actual_hash != expected_hash.strip().lower():
+            raise ValueError(
+                f"Tệp '{rel_path}' bị hỏng khi giải nén (SHA-256 kỳ vọng {expected_hash[:12]}, nhận {actual_hash[:12]})."
+            )
 
 
 def find_missing_modules(modules: list[str]) -> list[str]:
@@ -218,6 +248,15 @@ def has_rollback_backup(base_dir: str) -> bool:
     return os.path.isdir(os.path.join(get_backup_dir(base_dir), "src"))
 
 
+def get_rollback_backup_version(base_dir: str) -> str | None:
+    """Trả về số phiên bản của bản sao lưu app_bak (ví dụ '2.1.70'), hoặc None nếu chưa có bản sao lưu."""
+    if not has_rollback_backup(base_dir):
+        return None
+    ver_py = os.path.join(get_backup_dir(base_dir), "src", "core", "version.py")
+    ver = _extract_version_from_file(ver_py)
+    return ver if ver and ver != "unknown" else "trước đó"
+
+
 def compute_sha256(file_path: str) -> str:
     h = hashlib.sha256()
     with open(file_path, "rb") as f:
@@ -252,6 +291,49 @@ def _resolve_manifest_location(manifest_source: str) -> tuple[str, bool]:
     return expanded, False
 
 
+def _fetch_github_manifest_fallback(location: str, current_version: str, timeout: float) -> tuple[dict, str] | None:
+    """
+    Dự phòng khi GitHub `.../releases/latest/download/latest.json` trả 404 (ví dụ CI đang upload dở bản mới):
+    truy vấn GitHub Releases API để tìm bản phát hành gần nhất đã đính kèm sẵn `latest.json`.
+    """
+    m = re.match(r"^https://github\.com/([^/]+)/([^/]+)/releases/", location.strip(), re.IGNORECASE)
+    if not m:
+        return None
+    owner, repo = m.group(1), m.group(2)
+    api_url = f"https://api.github.com/repos/{owner}/{repo}/releases?per_page=5"
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "User-Agent": f"ScriptExtractor/{current_version}",
+            "Accept": "application/vnd.github+json",
+            "Cache-Control": "no-cache",
+        },
+    )
+    with _urlopen_with_retry(req, timeout=timeout, retries=2) as resp:
+        releases = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(releases, list):
+        return None
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        for asset in rel.get("assets") or ():
+            if isinstance(asset, dict) and asset.get("name") == "latest.json":
+                dl_url = str(asset.get("browser_download_url") or "").strip()
+                if dl_url:
+                    m_req = urllib.request.Request(
+                        dl_url,
+                        headers={
+                            "User-Agent": f"ScriptExtractor/{current_version}",
+                            "Cache-Control": "no-cache",
+                            "Pragma": "no-cache",
+                        },
+                    )
+                    with _urlopen_with_retry(m_req, timeout=timeout, retries=2) as m_resp:
+                        data = json.loads(m_resp.read().decode("utf-8"))
+                    return data, dl_url.rsplit("/", 1)[0] + "/"
+    return None
+
+
 def check_for_update(
     manifest_source: str,
     current_version: str = APP_VERSION,
@@ -264,12 +346,27 @@ def check_for_update(
     if is_http:
         req = urllib.request.Request(
             location,
-            headers={"User-Agent": f"ScriptExtractor/{current_version}"},
+            headers={
+                "User-Agent": f"ScriptExtractor/{current_version}",
+                "Cache-Control": "no-cache",
+                "Pragma": "no-cache",
+            },
         )
-        with _urlopen_with_retry(req, timeout=timeout, retries=3) as resp:
-            raw_bytes = resp.read()
-        data = json.loads(raw_bytes.decode("utf-8"))
-        source_dir = location.rsplit("/", 1)[0] + "/"
+        try:
+            with _urlopen_with_retry(req, timeout=timeout, retries=3) as resp:
+                raw_bytes = resp.read()
+            data = json.loads(raw_bytes.decode("utf-8"))
+            source_dir = location.rsplit("/", 1)[0] + "/"
+        except urllib.error.HTTPError as ex:
+            if ex.code == 404:
+                fb = _fetch_github_manifest_fallback(location, current_version, timeout)
+                if fb is not None:
+                    data, source_dir = fb
+                    location = source_dir + "latest.json"
+                else:
+                    raise
+            else:
+                raise
     else:
         if not os.path.isfile(location):
             raise FileNotFoundError(f"Không tìm thấy tệp manifest: {location}")
@@ -383,10 +480,15 @@ def stage_patch_from_zip(
     os.makedirs(app_new_dir, exist_ok=True)
 
     with zipfile.ZipFile(zip_path, "r") as zf:
+        corrupt_member = zf.testzip()
+        if corrupt_member is not None:
+            raise ValueError(f"Gói cập nhật bị lỗi CRC tại tệp: {corrupt_member}")
+
         safe_entries: list[tuple[zipfile.ZipInfo, str]] = []
         has_root_src = False
         has_app_prefixed_src = False
         meta_member: zipfile.ZipInfo | None = None
+        parsed_meta: dict = {}
 
         for info in zf.infolist():
             clean_rel = _validate_zip_member(info.filename)
@@ -409,14 +511,16 @@ def stage_patch_from_zip(
 
         if meta_member is not None:
             try:
-                meta = json.loads(zf.read(meta_member).decode("utf-8"))
-                min_abi = int(meta.get("min_runtime_abi", 1) or 1)
+                parsed_meta = json.loads(zf.read(meta_member).decode("utf-8"))
+                if not isinstance(parsed_meta, dict):
+                    parsed_meta = {}
+                min_abi = int(parsed_meta.get("min_runtime_abi", 1) or 1)
                 if min_abi > int(current_abi):
                     raise RuntimeError(
                         f"Bản patch yêu cầu Runtime ABI {min_abi} (hiện tại: {current_abi}). "
                         "Vui lòng tải bản Portable đầy đủ mới."
                     )
-                missing = find_missing_modules(meta.get("required_modules") or [])
+                missing = find_missing_modules(parsed_meta.get("required_modules") or [])
                 if missing:
                     raise RuntimeError(
                         "Bản patch cần thư viện mà bản cài hiện tại chưa có: " + ", ".join(missing)
@@ -425,7 +529,7 @@ def stage_patch_from_zip(
             except RuntimeError:
                 raise
             except Exception:
-                pass
+                parsed_meta = {}
 
         abs_app_new = os.path.abspath(app_new_dir)
         for info, clean_rel in safe_entries:
@@ -439,10 +543,16 @@ def stage_patch_from_zip(
             with zf.open(info, "r") as src_f, open(dest_path, "wb") as dst_f:
                 shutil.copyfileobj(src_f, dst_f)
 
+    _verify_staged_file_hashes(app_new_dir, parsed_meta.get("file_hashes") or {}, strip_app_prefix=strip_app_prefix)
     _verify_staged_python_sanity(app_new_dir)
 
     version_py = os.path.join(app_new_dir, "src", "core", "version.py")
     staged_version = _extract_version_from_file(version_py)
+    meta_ver = str(parsed_meta.get("version") or "").strip().lstrip("vV")
+    if meta_ver and staged_version != "unknown" and parse_version(staged_version) != parse_version(meta_ver):
+        raise ValueError(
+            f"Phiên bản trong mã nguồn (v{staged_version}) không khớp với metadata gói cập nhật (v{meta_ver})."
+        )
 
     pending_flag = os.path.join(app_new_dir, ".pending_verify")
     with open(pending_flag, "w", encoding="utf-8") as f:
@@ -462,6 +572,35 @@ def full_reinstall_reason(info: UpdateInfo) -> str:
     return f"Phiên bản {info.version} yêu cầu Runtime ABI {info.min_runtime_abi} (hiện tại: {RUNTIME_ABI})."
 
 
+def inspect_patch_zip(zip_path: str) -> dict:
+    """Đọc nhanh thông tin phiên bản và ghi chú từ gói patch .zip ngoại tuyến mà chưa giải nén ra thư mục đích."""
+    if not os.path.isfile(zip_path):
+        raise FileNotFoundError(f"Không tìm thấy tệp patch: {zip_path}")
+    info_out: dict = {"version": "unknown", "changelog": "", "min_runtime_abi": 1, "size_bytes": os.path.getsize(zip_path)}
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            clean_rel = _validate_zip_member(member.filename)
+            if clean_rel in ("patch_meta.json", "app/patch_meta.json"):
+                try:
+                    meta = json.loads(zf.read(member).decode("utf-8"))
+                    if isinstance(meta, dict):
+                        if meta.get("version"):
+                            info_out["version"] = str(meta["version"]).strip().lstrip("vV")
+                        info_out["changelog"] = str(meta.get("changelog") or "").strip()
+                        info_out["min_runtime_abi"] = int(meta.get("min_runtime_abi", 1) or 1)
+                except Exception:
+                    pass
+            elif clean_rel in ("src/core/version.py", "app/src/core/version.py") and info_out["version"] == "unknown":
+                try:
+                    content = zf.read(member).decode("utf-8")
+                    m = re.search(r'''APP_VERSION\s*(?::\s*str\s*)?=\s*["']([^"']+)["']''', content)
+                    if m:
+                        info_out["version"] = m.group(1).strip()
+                except Exception:
+                    pass
+    return info_out
+
+
 def stage_patch_from_url(
     info: UpdateInfo,
     base_dir: str,
@@ -469,7 +608,7 @@ def stage_patch_from_url(
     timeout: float = 60.0,
     cancel_event: threading.Event | None = None,
 ) -> tuple[str, str]:
-    """Tải gói patch từ HTTP(S) hoặc copy từ LAN/cục bộ, hỗ trợ hủy tải và kiểm chứng đầy đủ."""
+    """Tải gói patch từ HTTP(S) (hỗ trợ HTTP Range resume khi rớt mạng) hoặc copy từ LAN/cục bộ, kiểm chứng đầy đủ."""
     if info.requires_full_reinstall:
         raise RuntimeError(full_reinstall_reason(info) + " Vui lòng tải bản Portable đầy đủ.")
 
@@ -479,34 +618,74 @@ def stage_patch_from_url(
     staging_dir = get_staging_dir(base_dir)
     os.makedirs(staging_dir, exist_ok=True)
     patch_zip = os.path.join(staging_dir, "patch.zip")
+    part_zip = os.path.join(staging_dir, "patch.zip.part")
 
     try:
         if _is_http_source(info.patch_url):
-            req = urllib.request.Request(
-                info.patch_url,
-                headers={"User-Agent": f"ScriptExtractor/{APP_VERSION}"},
-            )
-            with _urlopen_with_retry(req, timeout=timeout, retries=3, cancel_event=cancel_event) as resp:
-                total = int(resp.headers.get("Content-Length") or info.patch_size_bytes or 0)
-                downloaded = 0
-                with open(patch_zip, "wb") as out_f:
-                    while True:
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise UpdateCancelledError("Người dùng đã hủy tải bản cập nhật.")
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        out_f.write(chunk)
-                        downloaded += len(chunk)
-                        if progress_cb is not None:
-                            progress_cb(downloaded, total)
+            if not (info.patch_sha256 or "").strip():
+                raise ValueError("Manifest từ máy chủ thiếu mã kiểm tra SHA-256 (từ chối cài đặt gói không có chữ ký băm).")
+            if os.path.isfile(part_zip):
+                try:
+                    os.remove(part_zip)
+                except OSError:
+                    pass
+
+            downloaded = 0
+            total = int(info.patch_size_bytes or 0)
+            max_stream_attempts = 3
+            for stream_attempt in range(max_stream_attempts):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise UpdateCancelledError("Người dùng đã hủy tải bản cập nhật.")
+                headers = {
+                    "User-Agent": f"ScriptExtractor/{APP_VERSION}",
+                    "Cache-Control": "no-cache",
+                }
+                if downloaded > 0:
+                    headers["Range"] = f"bytes={downloaded}-"
+                req = urllib.request.Request(info.patch_url, headers=headers)
+                try:
+                    with _urlopen_with_retry(req, timeout=timeout, retries=3, cancel_event=cancel_event) as resp:
+                        status_code = int(getattr(resp, "status", 200) or 200)
+                        if downloaded > 0 and status_code != 206:
+                            # Server không hỗ trợ Range -> tải lại từ byte 0
+                            downloaded = 0
+                        cl = int(resp.headers.get("Content-Length") or 0)
+                        if status_code == 206 and cl > 0:
+                            total = downloaded + cl
+                        elif cl > 0:
+                            total = cl
+                        mode = "ab" if (downloaded > 0 and status_code == 206) else "wb"
+                        with open(part_zip, mode) as out_f:
+                            while True:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise UpdateCancelledError("Người dùng đã hủy tải bản cập nhật.")
+                                chunk = resp.read(65536)
+                                if not chunk:
+                                    break
+                                out_f.write(chunk)
+                                downloaded += len(chunk)
+                                if progress_cb is not None:
+                                    progress_cb(downloaded, total)
+                    if total <= 0 or downloaded >= total:
+                        break
+                    if stream_attempt >= max_stream_attempts - 1:
+                        raise IOError(f"Luồng tải bị ngắt giữa chừng ({downloaded}/{total} bytes).")
+                except UpdateCancelledError:
+                    raise
+                except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
+                    if stream_attempt >= max_stream_attempts - 1:
+                        raise
+                    time.sleep(1.0 * (stream_attempt + 1))
+
+            os.replace(part_zip, patch_zip)
         else:
             if not os.path.isfile(info.patch_url):
                 raise FileNotFoundError(f"Không tìm thấy tệp patch: {info.patch_url}")
             if cancel_event is not None and cancel_event.is_set():
                 raise UpdateCancelledError("Người dùng đã hủy tải bản cập nhật.")
             total = os.path.getsize(info.patch_url)
-            shutil.copy2(info.patch_url, patch_zip)
+            shutil.copy2(info.patch_url, part_zip)
+            os.replace(part_zip, patch_zip)
             if progress_cb is not None:
                 progress_cb(total, total)
 
@@ -517,18 +696,24 @@ def stage_patch_from_url(
                     f"Kích thước tệp tải về không khớp (kỳ vọng {info.patch_size_bytes} bytes, nhận {actual_size} bytes)."
                 )
 
-        return stage_patch_from_zip(
+        app_new_dir, staged_ver = stage_patch_from_zip(
             patch_zip,
             base_dir,
             expected_sha256=info.patch_sha256,
             current_abi=RUNTIME_ABI,
         )
+        if info.version and staged_ver != "unknown" and parse_version(staged_ver) != parse_version(info.version):
+            raise ValueError(
+                f"Phiên bản gói tải về (v{staged_ver}) không khớp với manifest (v{info.version})."
+            )
+        return app_new_dir, staged_ver
     except Exception:
-        if os.path.isfile(patch_zip):
-            try:
-                os.remove(patch_zip)
-            except OSError:
-                pass
+        for fp in (part_zip, patch_zip):
+            if os.path.isfile(fp):
+                try:
+                    os.remove(fp)
+                except OSError:
+                    pass
         raise
 
 
@@ -559,16 +744,17 @@ def launch_swap_and_restart(
         return "'" + str(s).replace("'", "''") + "'"
 
     ps_content = f"""$ErrorActionPreference = 'Stop'
-$BaseDir  = {_ps_quote(base_dir)}
-$AppDir   = {_ps_quote(get_app_dir(base_dir))}
-$BakDir   = {_ps_quote(get_backup_dir(base_dir))}
-$NewDir   = {_ps_quote(app_new_dir)}
-$StageDir = {_ps_quote(staging_dir)}
-$ExePath  = {_ps_quote(target_exe)}
-$TargetPid = {target_pid}
-$LogDir   = Join-Path $BaseDir 'logs'
+$BaseDir    = {_ps_quote(base_dir)}
+$AppDir     = {_ps_quote(get_app_dir(base_dir))}
+$BakDir     = {_ps_quote(get_backup_dir(base_dir))}
+$BakPrevDir = Join-Path $BaseDir 'app_bak_prev'
+$NewDir     = {_ps_quote(app_new_dir)}
+$StageDir   = {_ps_quote(staging_dir)}
+$ExePath    = {_ps_quote(target_exe)}
+$TargetPid  = {target_pid}
+$LogDir     = Join-Path $BaseDir 'logs'
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
-$LogFile  = Join-Path $LogDir 'updater.log'
+$LogFile    = Join-Path $LogDir 'updater.log'
 
 function Write-Log([string]$msg) {{
     $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
@@ -577,41 +763,67 @@ function Write-Log([string]$msg) {{
 
 try {{
     Write-Log "Bat dau cap nhat (PID=$TargetPid)"
-    for ($i = 0; $i -lt 60; $i++) {{
+    $exited = $false
+    for ($i = 0; $i -lt 120; $i++) {{
         $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-        if (-not $p) {{ break }}
+        if (-not $p) {{ $exited = $true; break }}
         Start-Sleep -Milliseconds 250
+    }}
+    if (-not $exited) {{
+        Write-Log "Huy hoan doi: tien trinh cu (PID=$TargetPid) van chua thoat sau 30 giay."
+        exit 1
     }}
     Start-Sleep -Milliseconds 400
 
+    $NewVerPy = Join-Path $NewDir 'src\\core\\version.py'
+    if (-not (Test-Path $NewVerPy)) {{
+        Write-Log "Huy hoan doi: thieu tep version.py trong ban moi ($NewVerPy)."
+        exit 1
+    }}
+
     $swapped = $false
-    for ($attempt = 1; $attempt -le 10; $attempt++) {{
+    for ($attempt = 1; $attempt -le 12; $attempt++) {{
         try {{
+            if (Test-Path $BakPrevDir) {{
+                Remove-Item -Path $BakPrevDir -Recurse -Force
+            }}
             if (Test-Path $BakDir) {{
-                Remove-Item -Path $BakDir -Recurse -Force
+                Move-Item -Path $BakDir -Destination $BakPrevDir -Force
             }}
             if (Test-Path $AppDir) {{
                 Move-Item -Path $AppDir -Destination $BakDir -Force
             }}
             Move-Item -Path $NewDir -Destination $AppDir -Force
+            if (-not (Test-Path (Join-Path $AppDir 'src\\core\\version.py'))) {{
+                throw "Thieu src\\core\\version.py sau khi hoan doi."
+            }}
+            if (Test-Path $BakPrevDir) {{
+                Remove-Item -Path $BakPrevDir -Recurse -Force -ErrorAction SilentlyContinue
+            }}
             $swapped = $true
             break
         }} catch {{
             Write-Log "Lan thu $attempt that bai: $($_.Exception.Message)"
-            if ((Test-Path $BakDir) -and (-not (Test-Path $AppDir))) {{
-                try {{ Move-Item -Path $BakDir -Destination $AppDir -Force }} catch {{}}
+            if ((Test-Path $BakDir) -and (-not (Test-Path (Join-Path $AppDir 'src\\core\\version.py')))) {{
+                try {{
+                    if (Test-Path $AppDir) {{ Remove-Item -Path $AppDir -Recurse -Force -ErrorAction SilentlyContinue }}
+                    Move-Item -Path $BakDir -Destination $AppDir -Force
+                }} catch {{}}
+            }}
+            if ((Test-Path $BakPrevDir) -and (-not (Test-Path $BakDir))) {{
+                try {{ Move-Item -Path $BakPrevDir -Destination $BakDir -Force }} catch {{}}
             }}
             Start-Sleep -Milliseconds 500
         }}
     }}
 
     if ($swapped) {{
-        Write-Log "Hoan doi thanh cong -> khoi dong lai app."
+        Write-Log "Hoan doi 3 buoc thanh cong -> khoi dong lai app."
     }} else {{
-        Write-Log "Khong the hoan doi sau 10 lan thu -> khoi dong lai ban on dinh."
+        Write-Log "Khong the hoan doi sau 12 lan thu -> giu nguyen ban on dinh."
     }}
     if ($ExePath -and $ExePath.ToLower().EndsWith('.exe') -and (Test-Path $ExePath)) {{
-        Start-Process -FilePath $ExePath -WorkingDirectory $BaseDir
+        Start-Process -FilePath $ExePath -ArgumentList '--after-update' -WorkingDirectory $BaseDir
     }}
 }} catch {{
     Write-Log "Loi nghiem trong: $($_.Exception.Message)"
@@ -689,3 +901,122 @@ def rollback_update(base_dir: str) -> bool:
     shutil.rmtree(failed_dir, ignore_errors=True)
     mark_boot_verified(base_dir)
     return True
+
+
+def launch_rollback_and_restart(
+    base_dir: str,
+    exe_path: str | None = None,
+    pid: int | None = None,
+    spawn: bool = True,
+) -> str:
+    """
+    Sinh script chạy nền chờ tiến trình hiện tại thoát rồi khôi phục nguyên tử `app_bak -> app`
+    và mở lại ứng dụng với cờ `--after-rollback`.
+    """
+    if not has_rollback_backup(base_dir):
+        raise FileNotFoundError("Không tìm thấy bản sao lưu hợp lệ trong app_bak để khôi phục.")
+
+    staging_dir = get_staging_dir(base_dir)
+    os.makedirs(staging_dir, exist_ok=True)
+    script_path = os.path.join(staging_dir, "_rollback_update.ps1")
+    target_pid = int(pid or os.getpid())
+    target_exe = exe_path if exe_path is not None else (
+        sys.executable if is_portable_frozen() else ""
+    )
+
+    def _ps_quote(s: str) -> str:
+        return "'" + str(s).replace("'", "''") + "'"
+
+    ps_content = f"""$ErrorActionPreference = 'Stop'
+$BaseDir   = {_ps_quote(base_dir)}
+$AppDir    = {_ps_quote(get_app_dir(base_dir))}
+$BakDir    = {_ps_quote(get_backup_dir(base_dir))}
+$FailedDir = Join-Path $BaseDir 'app_failed'
+$StageDir  = {_ps_quote(staging_dir)}
+$ExePath   = {_ps_quote(target_exe)}
+$TargetPid = {target_pid}
+$LogDir    = Join-Path $BaseDir 'logs'
+New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+$LogFile   = Join-Path $LogDir 'updater.log'
+
+function Write-Log([string]$msg) {{
+    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    Add-Content -Path $LogFile -Value "[$ts] $msg" -Encoding UTF8
+}}
+
+try {{
+    Write-Log "Bat dau rollback ve app_bak (PID=$TargetPid)"
+    $exited = $false
+    for ($i = 0; $i -lt 120; $i++) {{
+        $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+        if (-not $p) {{ $exited = $true; break }}
+        Start-Sleep -Milliseconds 250
+    }}
+    if (-not $exited) {{
+        Write-Log "Huy rollback: tien trinh cu (PID=$TargetPid) van chua thoat."
+        exit 1
+    }}
+    Start-Sleep -Milliseconds 400
+
+    for ($attempt = 1; $attempt -le 10; $attempt++) {{
+        try {{
+            if (Test-Path $FailedDir) {{
+                Remove-Item -Path $FailedDir -Recurse -Force
+            }}
+            if (Test-Path $AppDir) {{
+                Move-Item -Path $AppDir -Destination $FailedDir -Force
+            }}
+            Move-Item -Path $BakDir -Destination $AppDir -Force
+            foreach ($flag in @('.booting', '.pending_verify')) {{
+                $fp = Join-Path $AppDir $flag
+                if (Test-Path $fp) {{ Remove-Item -Path $fp -Force -ErrorAction SilentlyContinue }}
+            }}
+            Remove-Item -Path $FailedDir -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Log "Rollback thanh cong -> khoi dong lai app."
+            break
+        }} catch {{
+            Write-Log "Rollback lan $attempt that bai: $($_.Exception.Message)"
+            if ((Test-Path $FailedDir) -and (-not (Test-Path $AppDir))) {{
+                try {{ Move-Item -Path $FailedDir -Destination $AppDir -Force }} catch {{}}
+            }}
+            Start-Sleep -Milliseconds 500
+        }}
+    }}
+
+    if ($ExePath -and $ExePath.ToLower().EndsWith('.exe') -and (Test-Path $ExePath)) {{
+        Start-Process -FilePath $ExePath -ArgumentList '--after-rollback' -WorkingDirectory $BaseDir
+    }}
+}} catch {{
+    Write-Log "Loi rollback: $($_.Exception.Message)"
+}} finally {{
+    Start-Sleep -Milliseconds 300
+    Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+}}
+"""
+
+    with open(script_path, "w", encoding="utf-8-sig", newline="\r\n") as f:
+        f.write(ps_content)
+
+    if spawn and sys.platform == "win32":
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script_path,
+            ],
+            cwd=base_dir,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+            close_fds=True,
+        )
+
+    return script_path

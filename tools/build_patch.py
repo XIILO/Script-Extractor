@@ -38,7 +38,13 @@ def _compute_sha256(file_path: str) -> str:
     return h.hexdigest().lower()
 
 
-def _add_tree_to_zip(zf: zipfile.ZipFile, src_dir: str, arc_prefix: str, skip_tests: bool = False) -> int:
+def _add_tree_to_zip(
+    zf: zipfile.ZipFile,
+    src_dir: str,
+    arc_prefix: str,
+    skip_tests: bool = False,
+    file_hashes: dict[str, str] | None = None,
+) -> int:
     count = 0
     for root, dirs, files in os.walk(src_dir):
         dirs[:] = [
@@ -52,6 +58,8 @@ def _add_tree_to_zip(zf: zipfile.ZipFile, src_dir: str, arc_prefix: str, skip_te
             rel = os.path.relpath(full_path, src_dir).replace("\\", "/")
             arc_name = f"{arc_prefix}/{rel}"
             zf.write(full_path, arc_name)
+            if file_hashes is not None:
+                file_hashes[arc_name] = _compute_sha256(full_path)
             count += 1
     return count
 
@@ -112,15 +120,21 @@ def build_patch(
     }
 
     total_files = 0
+    file_hashes: dict[str, str] = {}
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        zf.writestr("patch_meta.json", json.dumps(patch_meta, ensure_ascii=False, indent=2))
         src_root = os.path.join(BASE_DIR, "src")
         if os.path.isdir(src_root):
-            total_files += _add_tree_to_zip(zf, src_root, "src", skip_tests=False)
+            total_files += _add_tree_to_zip(zf, src_root, "src", skip_tests=False, file_hashes=file_hashes)
 
         cli_root = os.path.join(BASE_DIR, "agent-harness", "cli_anything")
         if os.path.isdir(cli_root):
-            total_files += _add_tree_to_zip(zf, cli_root, "agent-harness/cli_anything", skip_tests=True)
+            total_files += _add_tree_to_zip(
+                zf, cli_root, "agent-harness/cli_anything", skip_tests=True, file_hashes=file_hashes
+            )
+
+        patch_meta["file_count"] = total_files
+        patch_meta["file_hashes"] = file_hashes
+        zf.writestr("patch_meta.json", json.dumps(patch_meta, ensure_ascii=False, indent=2))
 
     sha256 = _compute_sha256(zip_path)
     size_bytes = os.path.getsize(zip_path)

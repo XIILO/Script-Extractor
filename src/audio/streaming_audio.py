@@ -517,6 +517,8 @@ class StreamingWasapiPlayer(QObject):
 
     def warm_up(self, audio_dev=None) -> bool:
         """Mở sẵn WASAPI một lần duy nhất (chạy nền sau khởi động để lần bấm Play đầu tiên cũng 0ms trễ)."""
+        if getattr(self, "_shut_down", False):
+            return False
         if self._sink is not None and self._io is not None and audio_dev is None:
             return True
         return self._open_sink(audio_dev)
@@ -890,6 +892,7 @@ class StreamingWasapiPlayer(QObject):
 
     def shutdown(self) -> None:
         """Đóng hẳn luồng nền & WASAPI khi thoát ứng dụng."""
+        self._shut_down = True
         self.close()
         self._close_sink()
         self._decoder.shutdown()

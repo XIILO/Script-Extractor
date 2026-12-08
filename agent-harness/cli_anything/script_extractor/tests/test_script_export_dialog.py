@@ -11,11 +11,7 @@ if str(REPO_ROOT) not in sys.path:
 
 
 def _ensure_qapp():
-    app = QApplication.instance()
-    if app is None:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        app = QApplication([])
-    return app
+    return QApplication.instance() or QApplication([])
 
 
 def test_script_export_dialog_single_clip_formats_and_metadata(tmp_path):
@@ -41,6 +37,8 @@ def test_script_export_dialog_single_clip_formats_and_metadata(tmp_path):
     assert not diag.meta_row.isVisible()
     assert diag.get_export_action() == ("save_file", "json", str(tmp_path / "demo.json"), False)
     diag.close()
+    diag.deleteLater()
+    QApplication.processEvents()
 
 
 def test_script_export_dialog_multi_clip_scope_and_inline_card(tmp_path):
@@ -72,3 +70,5 @@ def test_script_export_dialog_multi_clip_scope_and_inline_card(tmp_path):
     assert not diag.sync_info_box.isVisible()
     assert diag.btn_save.text() == "Xuất kịch bản"
     card.cancel()
+    card.deleteLater()
+    QApplication.processEvents()

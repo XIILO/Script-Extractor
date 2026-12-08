@@ -702,6 +702,7 @@ def extract_waveform_peaks_progressive(
     *,
     on_progress: Callable[[np.ndarray, float], None] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
+    is_paused: Callable[[], bool] | None = None,
     emit_interval_sec: float = 0.22,
 ) -> np.ndarray | None:
     """
@@ -792,8 +793,14 @@ def extract_waveform_peaks_progressive(
             last_bin_emitted = -1
 
             for frame_idx, frame in enumerate(container.decode(audio_stream)):
-                if (frame_idx & 63) == 0 and is_cancelled is not None and is_cancelled():
-                    return None
+                if (frame_idx & 15) == 0:
+                    if is_cancelled is not None and is_cancelled():
+                        return None
+                    if is_paused is not None:
+                        while is_paused():
+                            if is_cancelled is not None and is_cancelled():
+                                return None
+                            time.sleep(0.025)
                 mono = _frame_to_mono_float32(frame)
                 n = len(mono)
                 if n == 0:

@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import weakref
 from PySide6.QtWidgets import (
     QFrame, QDialog, QPushButton, QToolButton, QSizePolicy, QVBoxLayout, QHBoxLayout,
     QLabel, QLineEdit, QDoubleSpinBox, QWidget, QScrollArea
@@ -109,9 +110,27 @@ class InlineCard(QFrame):
         root.addWidget(self._surface)
 
         self._refresh_icons()
-        theme.theme_changed.connect(self._on_theme_changed)
-        self.destroyed.connect(self._disconnect_theme_signal)
+        self_ref = weakref.ref(self)
+
+        def _on_theme(mode: str = ""):
+            obj = self_ref()
+            if obj is not None:
+                try:
+                    obj._on_theme_changed(mode)
+                except RuntimeError:
+                    pass
+
+        self._theme_slot = _on_theme
+        theme.theme_changed.connect(self._theme_slot)
+        self.destroyed.connect(lambda *_: self._disconnect_theme_slot(self._theme_slot))
         self.hide()
+
+    @staticmethod
+    def _disconnect_theme_slot(slot):
+        try:
+            theme.theme_changed.disconnect(slot)
+        except (RuntimeError, TypeError):
+            pass
 
     def _refresh_icons(self):
         self._icon_label.setPixmap(get_icon(self._icon_name, "primary", 15).pixmap(15, 15))

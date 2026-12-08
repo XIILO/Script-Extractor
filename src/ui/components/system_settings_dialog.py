@@ -33,16 +33,14 @@ SETTINGS_PAGES = (
     ("sparkles", "Cấu hình AI"),
     ("layers", "Rechunk"),
     ("scissors", "Cắt & Gộp"),
-    ("link", "Premiere"),
     ("settings", "Hệ thống"),
     ("zap", "Phím tắt"),
 )
 AI_PAGE_INDEX = 1
 RECHUNK_PAGE_INDEX = 2
 BLOCK_EDIT_PAGE_INDEX = 3
-PREMIERE_PAGE_INDEX = 4
-SYSTEM_PAGE_INDEX = 5
-SHORTCUTS_PAGE_INDEX = 6
+SYSTEM_PAGE_INDEX = 4
+SHORTCUTS_PAGE_INDEX = 5
 
 # Phím tắt nhóm theo đối tượng chịu tác động, để người dùng tìm theo "đang làm việc với cái gì"
 SHORTCUT_GROUPS = (
@@ -374,7 +372,6 @@ class SystemSettingsDialog(QDialog):
             self._page_ai,
             self._page_rechunk,
             self._page_block_edit,
-            self._page_premiere,
             self._page_system,
             self._page_shortcuts,
         )
@@ -925,19 +922,6 @@ class SystemSettingsDialog(QDialog):
         lay.addStretch(1)
         return page
 
-    def _page_premiere(self) -> QWidget:
-        page, lay = self._make_page("Premiere", "Kết nối với công cụ bên ngoài qua máy chủ HTTP nội bộ.")
-        self.chk_api_server = AppleSwitch()
-        self.spin_api_port = QSpinBox()
-        self.spin_api_port.setRange(1024, 65535)
-        self.spin_api_port.setFixedSize(CONTROL_W, CONTROL_H)
-        self._add_group(lay, "", [
-            self._row("Cầu nối HTTP nội bộ", f"Bật máy chủ HTTP nội bộ cho tích hợp ngoài. {RESTART_HINT}", self.chk_api_server),
-            self._row("Cổng kết nối", RESTART_HINT, self.spin_api_port),
-        ])
-        lay.addStretch(1)
-        return page
-
     def _page_system(self) -> QWidget:
         page, lay = self._make_page("Hệ thống")
         self.chk_auto_import_srt = AppleSwitch()
@@ -968,6 +952,13 @@ class SystemSettingsDialog(QDialog):
         self.btn_check_update = QPushButton("Cập nhật")
         self.btn_check_update.setFixedSize(CONTROL_W, CONTROL_H)
         self.btn_check_update.clicked.connect(self._action_check_update)
+        self.btn_offline_patch = QPushButton("Chọn tệp .zip...")
+        self.btn_offline_patch.setFixedSize(CONTROL_W, CONTROL_H)
+        self.btn_offline_patch.clicked.connect(self._action_install_offline_patch)
+        self.btn_rollback_update = QPushButton("Chưa có bản sao lưu")
+        self.btn_rollback_update.setFixedSize(CONTROL_W, CONTROL_H)
+        self.btn_rollback_update.setEnabled(False)
+        self.btn_rollback_update.clicked.connect(self._action_rollback_update)
         self._add_group(lay, "Ứng dụng", [
             self._row("Tự dọn tệp tạm", "Xóa tệp WAV tạm khi đóng ứng dụng.", self.chk_auto_cleanup),
             self._row("Lịch sử hoàn tác", "Số bước Ctrl+Z tối đa.", self.spin_max_history),
@@ -977,9 +968,19 @@ class SystemSettingsDialog(QDialog):
                 self.chk_auto_update,
             ),
             self._row(
-                "Cập nhật phần mềm",
-                f"Phiên bản hiện tại: v{APP_VERSION}",
+                "Cập nhật trực tuyến",
+                f"Phiên bản hiện tại: v{APP_VERSION} (hỗ trợ tải tiếp tục & kiểm chứng SHA-256).",
                 self.btn_check_update,
+            ),
+            self._row(
+                "Cập nhật ngoại tuyến",
+                "Cài gói bản vá (.zip) đã tải sẵn về máy sau khi kiểm chứng CRC & cú pháp.",
+                self.btn_offline_patch,
+            ),
+            self._row(
+                "Khôi phục bản trước",
+                "Quay lại phiên bản ổn định liền trước nếu bản mới không tương thích.",
+                self.btn_rollback_update,
             ),
         ])
         lay.addStretch(1)
@@ -1160,9 +1161,6 @@ class SystemSettingsDialog(QDialog):
             self.chk_be_merge_lower.setChecked(bool(be.get("merge_lowercase_joined", True)))
 
             self.chk_be_edit_trim.setChecked(bool(be.get("edit_auto_trim_edges", True)))
-        elif idx == PREMIERE_PAGE_INDEX:
-            self.chk_api_server.setChecked(cfg.enable_api_server)
-            self.spin_api_port.setValue(cfg.api_server_port)
         elif idx == SYSTEM_PAGE_INDEX:
             self.chk_auto_cleanup.setChecked(cfg.auto_cleanup_temp_files)
             self.chk_auto_update.setChecked(getattr(cfg, "auto_check_updates", True))
@@ -1171,6 +1169,7 @@ class SystemSettingsDialog(QDialog):
             placement = getattr(cfg, "srt_drop_placement", "ask")
             idx_p = self.cmb_srt_drop_placement.findData(placement)
             self.cmb_srt_drop_placement.setCurrentIndex(idx_p if idx_p >= 0 else 0)
+            self._refresh_rollback_button()
         elif idx == SHORTCUTS_PAGE_INDEX:
             sc_data = cfg.shortcuts or DEFAULT_SHORTCUTS
             for key_name, edit in self._shortcut_edits.items():
@@ -1282,12 +1281,31 @@ class SystemSettingsDialog(QDialog):
         sigs.done.connect(_on_done)
         QThreadPool.globalInstance().start(_DlTask(sigs))
 
+    def _refresh_rollback_button(self):
+        if not hasattr(self, "btn_rollback_update"):
+            return
+        from src.core.utils import AppEnvironment
+        from src.services.updater_service import get_rollback_backup_version
+        bak_ver = get_rollback_backup_version(AppEnvironment.get_base_dir())
+        if bak_ver:
+            self.btn_rollback_update.setEnabled(True)
+            self.btn_rollback_update.setText(f"Khôi phục v{bak_ver}")
+        else:
+            self.btn_rollback_update.setEnabled(False)
+            self.btn_rollback_update.setText("Chưa có bản sao lưu")
+
     def _action_check_update(self):
         UpdateController().check_updates(
             self,
             silent=False,
             trigger_button=self.btn_check_update,
         )
+
+    def _action_install_offline_patch(self):
+        UpdateController().install_offline_patch(self)
+
+    def _action_rollback_update(self):
+        UpdateController().trigger_rollback(self)
 
     def _action_reset_defaults(self):
         from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
@@ -1386,9 +1404,6 @@ class SystemSettingsDialog(QDialog):
                 "edit_auto_trim_edges": self.chk_be_edit_trim.isChecked(),
             }
             cfg.block_edit_config = self.manager._coerce("block_edit_config", be_payload)
-        if self._page_built[PREMIERE_PAGE_INDEX]:
-            cfg.enable_api_server = self.chk_api_server.isChecked()
-            cfg.api_server_port = self.spin_api_port.value()
         if self._page_built[SYSTEM_PAGE_INDEX]:
             cfg.auto_cleanup_temp_files = self.chk_auto_cleanup.isChecked()
             cfg.auto_check_updates = self.chk_auto_update.isChecked()

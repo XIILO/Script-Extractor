@@ -78,7 +78,6 @@ class AppWindow(QMainWindow):
         from src.audio import media_io
         from src.core.system_settings import SystemSettingsManager
         media_io.set_temp_cleanup_enabled(SystemSettingsManager().settings.auto_cleanup_temp_files)
-        self.api_server = self._create_api_server()
 
         self._setup_ui()
         self._setup_modular_menu_bar()
@@ -109,29 +108,6 @@ class AppWindow(QMainWindow):
                 pass
 
         threading.Thread(target=_work, name="deferred-housekeeping", daemon=True).start()
-
-    def _create_api_server(self):
-        """Local API cho extension Premiere; bật/tắt và cổng lấy từ System Settings (đổi xong cần khởi động lại app)."""
-        from src.core.system_settings import SystemSettingsManager
-        from src.core.gui_dispatch import GuiThreadCaller
-        from src.services.api_server import StudioLocalApiServer
-
-        settings = SystemSettingsManager().settings
-        if not settings.enable_api_server:
-            logger.info("[API Server] Đang tắt theo System Settings.")
-            return None
-
-        # Request chạy trên thread HTTP: đọc widget cấu hình phải đi qua GUI thread
-        self._gui_caller = GuiThreadCaller()
-        server = StudioLocalApiServer(
-            port=settings.api_server_port,
-            config_provider=lambda: self._gui_caller.call(
-                lambda: self.dynamic_panel.get_config() if hasattr(self, "dynamic_panel") else {}),
-            # Dùng chung engine với hàng đợi: không nạp model thứ 2 vào VRAM, engine tự khóa khi suy luận
-            engine_provider=self.task_manager.model_manager.get_engine,
-        )
-        server.start()
-        return server
 
     def _setup_ui(self):
         self.stack = QStackedWidget(self)
@@ -2334,7 +2310,7 @@ class AppWindow(QMainWindow):
             return self._fx.run(lambda: self._open_system_settings_dialog(page), 280, scope=self._settings_scope())
 
         before = SystemSettingsManager().settings
-        restart_keys = ("enable_api_server", "api_server_port", "custom_models_dir")
+        restart_keys = ("custom_models_dir",)
         self._settings_old_values = {k: getattr(before, k) for k in restart_keys}
         self._settings_old_shortcuts = dict(before.shortcuts or {})
 
@@ -3776,7 +3752,5 @@ class AppWindow(QMainWindow):
             event.ignore()
             return
         QApplication.instance().removeEventFilter(self)
-        if hasattr(self, "api_server") and self.api_server:
-            self.api_server.stop()
         self.task_manager.clear_memory()
         event.accept()

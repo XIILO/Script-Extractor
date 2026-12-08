@@ -322,10 +322,20 @@ def main():
     setup_global_exception_handler()
 
     shared_mem = QSharedMemory(APP_MUTEX_NAME)
+    is_post_swap = ("--after-update" in sys.argv) or ("--after-rollback" in sys.argv)
     if not shared_mem.create(1):
-        shared_mem.attach()
-        shared_mem.detach()
-        if not shared_mem.create(1):
+        acquired = False
+        max_tries = 20 if is_post_swap else 1
+        for _ in range(max_tries):
+            shared_mem.attach()
+            shared_mem.detach()
+            if shared_mem.create(1):
+                acquired = True
+                break
+            if is_post_swap:
+                import time as _t
+                _t.sleep(0.25)
+        if not acquired:
             sys.exit(0)
     app._single_instance_mem = shared_mem
 
@@ -350,6 +360,28 @@ def main():
                     "warning",
                     "Bản cập nhật trước gặp lỗi khi khởi động nên đã tự động khôi phục về phiên bản ổn định.",
                     8000,
+                ),
+            )
+        elif "--after-update" in sys.argv:
+            from src.core.event_bus import event_bus
+            from src.core.version import APP_VERSION
+            QTimer.singleShot(
+                800,
+                lambda: event_bus.notify.emit(
+                    "success",
+                    f"Đã cập nhật thành công lên phiên bản v{APP_VERSION}.",
+                    5000,
+                ),
+            )
+        elif "--after-rollback" in sys.argv:
+            from src.core.event_bus import event_bus
+            from src.core.version import APP_VERSION
+            QTimer.singleShot(
+                800,
+                lambda: event_bus.notify.emit(
+                    "info",
+                    f"Đã khôi phục thành công về phiên bản v{APP_VERSION}.",
+                    5000,
                 ),
             )
         sys.exit(app.exec())

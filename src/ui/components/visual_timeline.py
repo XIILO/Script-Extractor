@@ -1106,6 +1106,14 @@ class VisualTimelineCanvas(QWidget):
             self._bake_skip = set()
             self._drag_dx = 0.0
             self._static_buffer_pixmap = None
+            self._invalidate_path_cache()
+
+    def is_dragging_clips(self) -> bool:
+        """True khi người dùng đang giữ chuột kéo dời hoặc co giãn clip trên timeline."""
+        return bool(
+            self._drag_overlays
+            or self._interaction_target in ("group_move", "clip_trim_start", "clip_trim_end", "clip_move")
+        )
 
     def _bake_static_layer(self, w: int, h: int):
         if self._static_buffer_pixmap is not None and self._static_buffer_pixmap.width() == w and self._static_buffer_pixmap.height() == h:

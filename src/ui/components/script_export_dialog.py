@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import os
+import weakref
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
     QFileDialog, QFrame, QWidget
@@ -31,12 +32,24 @@ class ScriptExportDialog(QDialog):
         self._selected_format = "srt"
         self._output_path = default_path or os.path.join(os.path.expanduser("~"), "Desktop", "script.srt")
         self._build_ui()
-        theme.theme_changed.connect(self._refresh_icons)
-        self.destroyed.connect(self._disconnect_theme_signal)
+        self_ref = weakref.ref(self)
 
-    def _disconnect_theme_signal(self):
+        def _on_theme(_mode: str = ""):
+            obj = self_ref()
+            if obj is not None:
+                try:
+                    obj._refresh_icons()
+                except RuntimeError:
+                    pass
+
+        self._theme_slot = _on_theme
+        theme.theme_changed.connect(self._theme_slot)
+        self.destroyed.connect(lambda *_: self._disconnect_theme_slot(self._theme_slot))
+
+    @staticmethod
+    def _disconnect_theme_slot(slot):
         try:
-            theme.theme_changed.disconnect(self._refresh_icons)
+            theme.theme_changed.disconnect(slot)
         except (RuntimeError, TypeError):
             pass
 

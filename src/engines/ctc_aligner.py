@@ -225,13 +225,15 @@ class CTCForcedAligner:
 
     _session_lock = threading.Lock()
     _download_lock = threading.Lock()
-    _session_cache: Dict[str, Tuple[object, Dict[str, int], int]] = {}
+    _session_cache: Dict[Tuple[str, int], Tuple[object, str, Dict[str, int], int]] = {}
 
     def __init__(self, model_dir: str, cpu_threads: int = 0):
         self.model_dir = os.path.abspath(model_dir)
-        # 0 = tự lấy số nhân thật, cùng quy ước với ProcessingOptions.cpu_threads
+        # 0 = tự lấy số nhân vật lý thật, tối ưu cho model_uint8.onnx thuần CPU (SIMD AVX2/VNNI)
         self.cpu_threads = max(1, int(cpu_threads or physical_cpu_cores()))
-        self._session, self._vocab, self._blank_id = self._get_or_load(self.model_dir, self.cpu_threads)
+        self._session, self._input_name, self._vocab, self._blank_id = self._get_or_load(
+            self.model_dir, self.cpu_threads
+        )
 
     @staticmethod
     def default_model_dir(models_root: str) -> str:
@@ -332,8 +334,9 @@ class CTCForcedAligner:
 
     @classmethod
     def _get_or_load(cls, model_dir: str, cpu_threads: int):
+        cache_key = (model_dir, int(cpu_threads))
         with cls._session_lock:
-            cached = cls._session_cache.get(model_dir)
+            cached = cls._session_cache.get(cache_key)
             if cached is not None:
                 return cached
 
@@ -349,18 +352,32 @@ class CTCForcedAligner:
 
             blank_id = int(vocab.get("<blank>", 0))
 
+            # model_uint8.onnx là mô hình lượng tử hoá động INT8/UINT8 (DynamicQuantizeLinear + MatMulInteger/ConvInteger):
+            # chạy trên GPU (CUDA/DirectML) sẽ bị cắt đồ thị thành hàng trăm mảnh CPU<->GPU và copy qua PCIe liên tục.
+            # Chạy thuần CPUExecutionProvider với ORT_SEQUENTIAL + Memory Arena + SIMD nhân vật lý cho tốc độ nạp và suy luận nhanh nhất.
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = cpu_threads
+            opts.intra_op_num_threads = int(cpu_threads)
             opts.inter_op_num_threads = 1
+            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            opts.enable_cpu_mem_arena = True
+            opts.enable_mem_pattern = True
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            try:
+                opts.add_session_config_entry("session.intra_op.allow_spinning", "1")
+            except Exception:
+                pass
 
             t0 = time.perf_counter()
             from src.engines.ort_providers import create_ort_session
-            sess, active_prov = create_ort_session(model_path, sess_options=opts, prefer_gpu=True, tag="CTCAligner")
-            logger.info(f"[CTCAligner] Đã nạp '{MODEL_FILENAME}' ({active_prov}) trong {time.perf_counter() - t0:.2f}s")
+            sess, active_prov = create_ort_session(model_path, sess_options=opts, prefer_gpu=False, tag="CTCAligner")
+            input_name = sess.get_inputs()[0].name
+            logger.info(
+                f"[CTCAligner] Đã nạp '{MODEL_FILENAME}' thuần CPU ({active_prov}, threads={cpu_threads}) "
+                f"trong {time.perf_counter() - t0:.2f}s"
+            )
 
-            entry = (sess, vocab, blank_id)
-            cls._session_cache[model_dir] = entry
+            entry = (sess, input_name, vocab, blank_id)
+            cls._session_cache[cache_key] = entry
             return entry
 
     def _normalize_word(self, word: str, *, is_vi: bool = True) -> str:
@@ -390,9 +407,11 @@ class CTCForcedAligner:
 
     @staticmethod
     def _log_softmax(logits: np.ndarray) -> np.ndarray:
-        m = np.max(logits, axis=-1, keepdims=True)
-        shifted = logits - m
-        return shifted - np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True) + 1e-12)
+        x = np.asarray(logits, dtype=np.float32)
+        m = np.max(x, axis=-1, keepdims=True)
+        shifted = x - m
+        sum_exp = np.sum(np.exp(shifted), axis=-1, keepdims=True, dtype=np.float32)
+        return shifted - np.log(np.maximum(sum_exp, np.float32(1e-12)))
 
     @staticmethod
     def _viterbi_align(
@@ -515,18 +534,18 @@ class CTCForcedAligner:
         return spans
 
     def _run_window_log_probs(self, audio_16k: np.ndarray, s_pad: float, e_pad: float) -> Optional[np.ndarray]:
-        """Chạy ONNX forward pass một lần cho cửa sổ [s_pad, e_pad] và trả về ma trận log_probs [T, V]."""
+        """Chạy ONNX forward pass thuần CPU một lần cho cửa sổ [s_pad, e_pad] và trả về ma trận log_probs [T, V] float32."""
         i1 = int(round(s_pad * SAMPLE_RATE))
         i2 = int(round(e_pad * SAMPLE_RATE))
         chunk = np.asarray(audio_16k[i1:i2], dtype=np.float32)
         if chunk.size < 400:  # < 25ms
             return None
 
-        mean = float(np.mean(chunk))
-        std = float(np.std(chunk))
-        norm_chunk = ((chunk - mean) / (std + 1e-7)).astype(np.float32, copy=False)
+        mean = np.float32(np.mean(chunk, dtype=np.float64))
+        inv_std = np.float32(1.0 / (float(np.std(chunk, dtype=np.float64)) + 1e-7))
+        norm_chunk = np.ascontiguousarray((chunk - mean) * inv_std, dtype=np.float32)
 
-        input_name = self._session.get_inputs()[0].name
+        input_name = getattr(self, "_input_name", None) or self._session.get_inputs()[0].name
         logits = self._session.run(None, {input_name: norm_chunk[np.newaxis, :]})[0][0]
         if int(logits.shape[0]) <= 0:
             return None
@@ -641,10 +660,10 @@ class CTCForcedAligner:
         audio_16k: np.ndarray,
         items: List[Tuple[int, float, float, str]],
         pad_sec: float = 0.25,
-        max_window_sec: float = 15.0,
+        max_window_sec: float = 12.0,
         max_gap_sec: float = 1.0,
     ) -> Dict[int, List[Word]]:
-        """Gom các khối kề nhau thành cửa sổ âm thanh <= 15s để giảm số lần nạp/chạy ONNX và bỏ đệm trùng lặp."""
+        """Gom các khối kề nhau thành cửa sổ âm thanh <= 12s (vừa khít L3 cache CPU cho self-attention O(T^2))."""
         out: Dict[int, List[Word]] = {}
         total_dur = float(len(audio_16k)) / SAMPLE_RATE
         if total_dur <= 0.0 or not items:
