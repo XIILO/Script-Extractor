@@ -875,6 +875,21 @@ QFrame#dashboardProjectRow[editing="true"], QFrame#dashboardProjectBlock[editing
     border: 1.5px solid @{primary};
 }
 
+QFrame#dashboardProjectRow[done="true"], QFrame#dashboardProjectBlock[done="true"] {
+    background-color: @{surface_low};
+    border-color: @{outline_variant};
+}
+
+QFrame#dashboardProjectRow[done="true"]:hover, QFrame#dashboardProjectBlock[done="true"]:hover {
+    background-color: @{surface_low};
+    border-color: @{outline};
+}
+
+QFrame#dashboardProjectRow[done="true"] QLabel#dashboardRowTitle,
+QFrame#dashboardProjectBlock[done="true"] QLabel#dashboardRowTitle {
+    color: @{text_muted};
+}
+
 QFrame#dashboardCreateTile {
     background-color: transparent;
     border: 1.5px dashed @{outline};
@@ -993,6 +1008,44 @@ QLabel#dashboardActiveBadge {
     padding: 1px 7px;
     font-size: 10px;
     font-weight: 600;
+}
+
+QLabel#dashboardDoneBadge {
+    background-color: @{surface_high};
+    color: @{text_muted};
+    border-radius: 8px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 600;
+}
+
+QToolButton#dashboardStatusBtn, QToolButton#dashboardStatusBtnDone {
+    background-color: transparent;
+    border: 1px solid @{outline_variant};
+    border-radius: 6px;
+    padding: 0px 6px;
+    min-height: 0px;
+    font-size: 10px;
+    font-weight: 600;
+    color: @{text_secondary};
+}
+
+QToolButton#dashboardStatusBtn:hover {
+    background-color: @{surface_low};
+    border-color: @{primary};
+    color: @{primary};
+}
+
+QToolButton#dashboardStatusBtnDone {
+    background-color: @{surface_high};
+    border-color: @{outline};
+    color: @{text_muted};
+}
+
+QToolButton#dashboardStatusBtnDone:hover {
+    background-color: @{primary_container};
+    border-color: @{primary};
+    color: @{on_primary_container};
 }
 
 QToolButton#dashboardRowAction {

@@ -3771,26 +3771,29 @@ class VisualTimelineCanvas(QWidget):
             can_cap = cap_cnt > 0
             cap_state = f" ({cap_cnt} câu)" if can_cap else (" (đang tắt)" if has_disabled_caps else " (trống)")
 
-            def emit_srt(rebase: bool):
+            def emit_caption_export(fmt: str, rebase: bool):
                 self._caption_rebase_pref = rebase
                 if block_indices is not None:
-                    self.export_blocks_requested.emit(set(block_indices), "srt", rebase)
+                    self.export_blocks_requested.emit(set(block_indices), fmt, rebase)
                 else:
-                    self.export_requested.emit(in_ms, out_ms, "srt", rebase)
+                    self.export_requested.emit(in_ms, out_ms, fmt, rebase)
 
             # Xuất 1 phần (vùng / câu chọn) thì cho chọn mốc giờ, nhãn ghi giờ thật của câu đầu để khỏi phải đoán.
             # Toàn bộ timeline thì 2 cách như nhau nên chỉ 1 mục. Lựa chọn lần trước đứng đầu (nhớ trong phiên).
             partial = block_indices is not None or (in_ms is not None and out_ms is not None)
             first_ms = self._first_caption_ms(in_ms=in_ms, out_ms=out_ms, block_indices=block_indices) if partial else None
             icon_cap = get_icon("file_text", "primary" if can_cap else "#48484a")
-            if not partial or first_ms is None:
-                act_srt = exp_menu.addAction(icon_cap, f"Xuất SRT{cap_state}...", lambda: emit_srt(partial))
-                act_srt.setEnabled(can_cap)
-            else:
-                sub_srt = QMenu(f"Xuất SRT{cap_state}...", exp_menu)
-                sub_srt.setIcon(icon_cap)
-                sub_srt.setEnabled(can_cap)
-                exp_menu.addMenu(sub_srt)
+            icon_mms = get_icon("sparkles", "primary" if can_cap else "#48484a")
+
+            def _add_caption_format_menu(label: str, fmt: str, icon):
+                if not partial or first_ms is None:
+                    act = exp_menu.addAction(icon, label, lambda f=fmt: emit_caption_export(f, partial))
+                    act.setEnabled(can_cap)
+                    return
+                sub = QMenu(label, exp_menu)
+                sub.setIcon(icon)
+                sub.setEnabled(can_cap)
+                exp_menu.addMenu(sub)
                 options = [
                     (True, "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)"),
                     (False, f"Giữ giờ timeline (câu đầu ở {self._fmt_ms(first_ms)})"),
@@ -3798,7 +3801,10 @@ class VisualTimelineCanvas(QWidget):
                 pref = getattr(self, "_caption_rebase_pref", True)
                 options.sort(key=lambda o: o[0] != pref)
                 for rebase, text in options:
-                    sub_srt.addAction(text, lambda rb=rebase: emit_srt(rb))
+                    sub.addAction(text, lambda rb=rebase, f=fmt: emit_caption_export(f, rb))
+
+            _add_caption_format_menu(f"Xuất SRT{cap_state}...", "srt", icon_cap)
+            _add_caption_format_menu(f"Xuất mốc gốc MMS{cap_state}...", "mms_json", icon_mms)
 
         active_clips: list[dict] = []
         has_video = False

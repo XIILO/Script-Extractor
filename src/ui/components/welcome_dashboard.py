@@ -60,6 +60,7 @@ class _ProjectThumbView(QWidget):
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._compact = bool(compact)
         self._is_active = bool(is_active)
+        self._is_done = str(item.get("status") or "in_progress").lower() == "done"
         self._has_video = bool(item.get("has_video"))
         self._preview_media = str(item.get("preview_media") or "")
         self._media_exists = bool(item.get("media_exists", False)) if self._preview_media else False
@@ -75,6 +76,10 @@ class _ProjectThumbView(QWidget):
 
     def set_pixmap(self, pixmap: QPixmap | None):
         self._pixmap = pixmap if (pixmap is not None and not pixmap.isNull()) else None
+        self.update()
+
+    def set_done(self, done: bool):
+        self._is_done = bool(done)
         self.update()
 
     def _placeholder_spec(self) -> tuple[str, str]:
@@ -120,7 +125,15 @@ class _ProjectThumbView(QWidget):
                 scaled = self._pixmap.scaled(w, h, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
                 sx = max(0, (scaled.width() - w) // 2)
                 sy = max(0, (scaled.height() - h) // 2)
-                p.drawPixmap(0, 0, scaled, sx, sy, w, h)
+                if self._is_done:
+                    from PySide6.QtGui import QImage
+                    gray = QPixmap.fromImage(scaled.toImage().convertToFormat(QImage.Format.Format_Grayscale8))
+                    p.save()
+                    p.setOpacity(0.50)
+                    p.drawPixmap(0, 0, gray, sx, sy, w, h)
+                    p.restore()
+                else:
+                    p.drawPixmap(0, 0, scaled, sx, sy, w, h)
             else:
                 dark = theme.mode == "dark"
                 bg = QColor("#1C1D22") if dark else (QColor("#23252C") if (self._has_video or self._clip_count > 0) else theme.qcolor("primary_container"))
@@ -129,6 +142,9 @@ class _ProjectThumbView(QWidget):
                 ico_sz = 18 if self._compact else 26
                 ico_pm = get_icon(icon_name, icon_color, ico_sz).pixmap(ico_sz, ico_sz)
                 iy = (h - ico_sz) // 2 if self._compact else max(16, (h - ico_sz) // 2 - 8)
+                p.save()
+                if self._is_done:
+                    p.setOpacity(0.42)
                 p.drawPixmap((w - ico_sz) // 2, iy, ico_pm)
                 if not self._compact:
                     f_sub = p.font()
@@ -137,6 +153,11 @@ class _ProjectThumbView(QWidget):
                     p.setFont(f_sub)
                     p.setPen(QColor(icon_color))
                     p.drawText(QRectF(10, iy + ico_sz + 4, w - 20, 18), Qt.AlignHCenter | Qt.AlignTop, fallback_label)
+                p.restore()
+
+            if self._is_done:
+                veil = QColor(22, 23, 28, 120) if theme.mode == "dark" else QColor(240, 241, 245, 115)
+                p.fillRect(r, veil)
 
             # Lớp badge nội dung ở dạng Block
             if not self._compact:
@@ -146,15 +167,26 @@ class _ProjectThumbView(QWidget):
                 p.setFont(f_badge)
                 fm = QFontMetrics(f_badge)
 
+                badge_x = 8.0
                 if self._is_active:
                     txt = "Đang mở"
                     bw = fm.horizontalAdvance(txt) + 14
-                    pill = QRectF(8, 8, bw, 19)
+                    pill = QRectF(badge_x, 8, bw, 19)
                     p.setPen(Qt.NoPen)
                     p.setBrush(theme.qcolor("primary"))
                     p.drawRoundedRect(pill, 9.5, 9.5)
                     p.setPen(theme.qcolor("on_primary"))
                     p.drawText(pill, Qt.AlignCenter, txt)
+                    badge_x += bw + 6.0
+                if self._is_done:
+                    txt_d = "Done"
+                    dw = fm.horizontalAdvance(txt_d) + 14
+                    dpill = QRectF(badge_x, 8, dw, 19)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QColor(58, 58, 62, 220))
+                    p.drawRoundedRect(dpill, 9.5, 9.5)
+                    p.setPen(QColor("#E5E5EA"))
+                    p.drawText(dpill, Qt.AlignCenter, txt_d)
 
                 dur_w = 0.0
                 if self._duration_str:
@@ -190,16 +222,19 @@ class _ProjectCardBase(QFrame):
     open_folder_requested = Signal(str)
     delete_requested = Signal(str)
     forget_requested = Signal(str)
+    status_toggled = Signal(str, str)  # (path, 'done' | 'in_progress')
 
     def __init__(self, item: dict, parent=None):
         super().__init__(parent)
         self.path = item["path"]
         self._project_name = str(item.get("name") or "")
         self.preview_media = str(item.get("preview_media") or "")
+        self._status = "done" if str(item.get("status") or "in_progress").lower() == "done" else "in_progress"
         self._editing = False
         self._active_badge: QLabel | None = None
+        self._done_badge: QLabel | None = None
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setCursor(Qt.ArrowCursor if self._status == "done" else Qt.PointingHandCursor)
 
     def _build_title_editor(self, parent: QWidget | None = None, *, compact_label: bool = False) -> QWidget:
         host = QWidget(parent or self)
@@ -314,13 +349,55 @@ class _ProjectCardBase(QFrame):
                 return True
         return super().eventFilter(obj, event)
 
+    def _toggle_status(self):
+        new_status = "in_progress" if self._status == "done" else "done"
+        self.set_status(new_status)
+        self.status_toggled.emit(self.path, new_status)
+
+    def set_status(self, status: str):
+        self._status = "done" if str(status or "in_progress").lower() == "done" else "in_progress"
+        self._apply_status_visuals()
+
+    def _apply_status_visuals(self):
+        is_done = self._status == "done"
+        self.setProperty("done", is_done)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.setCursor(Qt.ArrowCursor if is_done else Qt.PointingHandCursor)
+        if hasattr(self, "thumb_view"):
+            self.thumb_view.set_done(is_done)
+        if self._done_badge is not None:
+            self._done_badge.setVisible(is_done)
+        if hasattr(self, "btn_status"):
+            self.btn_status.setObjectName("dashboardStatusBtnDone" if is_done else "dashboardStatusBtn")
+            self.btn_status.style().unpolish(self.btn_status)
+            self.btn_status.style().polish(self.btn_status)
+            self.btn_status.setText("Done" if is_done else "In progress")
+            self.btn_status.setToolTip(
+                "Đã hoàn thành (Done) — bấm để mở lại sang In progress"
+                if is_done
+                else "Đang thực hiện (In progress) — bấm để đánh dấu Done"
+            )
+            ico_sz = 12 if self.btn_status.height() <= 26 else 13
+            self.btn_status.setIcon(
+                get_icon("check", "text_muted" if is_done else "primary", ico_sz)
+            )
+        self.update()
+
     def _create_action_buttons(self, btn_size: int = 28) -> list[QToolButton]:
+        self.btn_status = QToolButton(self)
+        self.btn_status.setObjectName("dashboardStatusBtn")
+        self.btn_status.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_status.setFixedHeight(btn_size)
+        self.btn_status.setCursor(Qt.PointingHandCursor)
+        self.btn_status.clicked.connect(self._toggle_status)
+
         specs = [
             ("btn_rename", "dashboardRowAction", "Đổi tên dự án", self._trigger_rename_action),
             ("btn_folder", "dashboardRowAction", "Mở thư mục chứa", lambda: self.open_folder_requested.emit(self.path)),
             ("btn_delete", "dashboardRowDangerAction", "Xóa dự án", lambda: self.delete_requested.emit(self.path)),
         ]
-        buttons: list[QToolButton] = []
+        buttons: list[QToolButton] = [self.btn_status]
         for attr, obj_name, tip, slot in specs:
             btn = QToolButton(self)
             btn.setObjectName(obj_name)
@@ -330,6 +407,7 @@ class _ProjectCardBase(QFrame):
             btn.clicked.connect(slot)
             setattr(self, attr, btn)
             buttons.append(btn)
+        self._apply_status_visuals()
         return buttons
 
     def set_thumbnail(self, pixmap: QPixmap | None):
@@ -341,6 +419,7 @@ class _ProjectCardBase(QFrame):
         self.btn_rename.setIcon(get_icon("edit", "text_secondary", ico_sz))
         self.btn_folder.setIcon(get_icon("folder_open", "text_secondary", ico_sz))
         self.btn_delete.setIcon(get_icon("trash", "danger", ico_sz))
+        self._apply_status_visuals()
         if hasattr(self, "btn_rename_save"):
             self.btn_rename_save.setIcon(get_icon("check", "on_primary", 13))
             self.btn_rename_cancel.setIcon(get_icon("close", "text_secondary", 13))
@@ -353,8 +432,11 @@ class _ProjectCardBase(QFrame):
                 event.accept()
                 return
             child = self.childAt(event.pos())
-            if child in (self.btn_rename, self.btn_folder, self.btn_delete):
+            if child in (self.btn_status, self.btn_rename, self.btn_folder, self.btn_delete):
                 super().mouseReleaseEvent(event)
+                return
+            if self._status == "done":
+                event.accept()
                 return
             self.open_requested.emit(self.path)
             return
@@ -362,7 +444,22 @@ class _ProjectCardBase(QFrame):
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
-        menu.addAction(get_icon("folder_open", "text_secondary"), "Mở dự án", lambda: self.open_requested.emit(self.path))
+        is_done = self._status == "done"
+        if is_done:
+            menu.addAction(
+                get_icon("refresh", "primary"),
+                "Chuyển lại Đang làm (In progress)",
+                self._toggle_status,
+            )
+        else:
+            menu.addAction(get_icon("folder_open", "text_secondary"), "Mở dự án", lambda: self.open_requested.emit(self.path))
+            menu.addAction(
+                get_icon("check", "primary"),
+                "Đánh dấu Đã xong (Done)",
+                self._toggle_status,
+            )
+        if is_done:
+            menu.addAction(get_icon("folder_open", "text_secondary"), "Mở dự án", lambda: self.open_requested.emit(self.path))
         menu.addAction(get_icon("edit", "text_secondary"), "Đổi tên dự án", self._trigger_rename_action)
         menu.addAction(get_icon("folder", "text_secondary"), "Mở thư mục chứa", lambda: self.open_folder_requested.emit(self.path))
         menu.addSeparator()
@@ -398,6 +495,11 @@ class _ProjectRowCard(_ProjectCardBase):
             lbl_badge.setObjectName("dashboardActiveBadge")
             self._active_badge = lbl_badge
             title_row.addWidget(lbl_badge)
+        lbl_done = QLabel("Done", self)
+        lbl_done.setObjectName("dashboardDoneBadge")
+        lbl_done.setVisible(self._status == "done")
+        self._done_badge = lbl_done
+        title_row.addWidget(lbl_done)
         title_row.addStretch(1)
         info_lay.addLayout(title_row)
 
@@ -658,6 +760,7 @@ class WelcomeDashboard(QWidget):
     rename_committed = Signal(str, str)
     delete_project_requested = Signal(str)
     forget_recent_requested = Signal(str)
+    project_status_toggled = Signal(str, str)
     resume_workspace_requested = Signal()
     settings_requested = Signal()
     theme_toggle_requested = Signal()
@@ -1013,6 +1116,14 @@ class WelcomeDashboard(QWidget):
         self._cancel_all_card_edits(except_card=sender_card)
         self.rename_project_requested.emit(path)
 
+    def _on_card_status_toggled(self, path: str, new_status: str):
+        key = os.path.normcase(os.path.abspath(path))
+        for it in self._recent_items:
+            if os.path.normcase(os.path.abspath(it["path"])) == key:
+                it["status"] = new_status
+                break
+        self.project_status_toggled.emit(path, new_status)
+
     def _rebuild_cards(self):
         for card in self._row_cards:
             card.hide()
@@ -1048,6 +1159,7 @@ class WelcomeDashboard(QWidget):
             card.open_folder_requested.connect(lambda p: open_directory(p))
             card.delete_requested.connect(self.delete_project_requested.emit)
             card.forget_requested.connect(self.forget_recent_requested.emit)
+            card.status_toggled.connect(self._on_card_status_toggled)
             if it.get("has_video") and it.get("preview_media") and it.get("media_exists"):
                 pix = self._thumb_loader.request(it["preview_media"])
                 if pix is not None:

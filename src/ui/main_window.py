@@ -144,6 +144,7 @@ class AppWindow(QMainWindow):
         self.welcome_dashboard.rename_committed.connect(self._rename_project)
         self.welcome_dashboard.delete_project_requested.connect(self._delete_project)
         self.welcome_dashboard.forget_recent_requested.connect(self._forget_recent_project)
+        self.welcome_dashboard.project_status_toggled.connect(self._set_project_status)
         self.welcome_dashboard.resume_workspace_requested.connect(self.show_workspace)
         self.welcome_dashboard.settings_requested.connect(lambda: self._open_system_settings_dialog(0))
         self.welcome_dashboard.theme_toggle_requested.connect(self._toggle_theme_mode)
@@ -929,6 +930,11 @@ class AppWindow(QMainWindow):
         from src.services import project_service
         project_service.forget_recent(path)
         self.welcome_dashboard.set_recent_projects(project_service.recent_projects())
+
+    def _set_project_status(self, path: str, status: str):
+        from src.services import project_service
+        if project_service.set_project_status(path, status):
+            self.welcome_dashboard.set_recent_projects(project_service.recent_projects())
 
     def _is_active_project_path(self, path: str) -> bool:
         return bool(
@@ -3013,6 +3019,45 @@ class AppWindow(QMainWindow):
                 starts = [b.start_ms for i, b in enumerate(blocks)
                           if i in block_indices and not getattr(b, "disabled", False)]
                 origin_ms = min(starts) if starts else None
+        if fmt == "mms_json":
+            import json
+            media = self.media_studio.timeline_media_paths()
+            payload = SubtitleDocumentService.export_mms_timings(
+                blocks,
+                audio_list=media,
+                in_ms=in_ms if has_range else None,
+                out_ms=out_ms if has_range else None,
+                block_indices=block_indices,
+                origin_ms=origin_ms,
+            )
+            if not payload["blocks"]:
+                event_bus.notify.emit("warning", "Không có câu phụ đề hoạt động nào trong phạm vi này để xuất.", 2500)
+                return False
+            folder = os.path.dirname(media[0]) if media else project_service.projects_root()
+            name = re.sub(r'[<>:"/\\|?*]', " ", self.media_studio.timeline_sequence.name).strip() or "phu_de"
+            if has_range:
+                name += f"_{in_ms / 1000:.1f}s-{out_ms / 1000:.1f}s"
+            elif block_indices is not None:
+                name += f"_chon_{payload['block_count']}cau"
+            if path is None:
+                path, _ = QFileDialog.getSaveFileName(
+                    self, "Xuất mốc thời gian gốc MMS", os.path.join(folder, f"{name}_mms.json"), "JSON (*.json)"
+                )
+                if not path:
+                    return False
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, ensure_ascii=False, indent=2)
+            except OSError as ex:
+                event_bus.notify.emit("error", f"Không ghi được tệp: {ex}", 3500)
+                return False
+            event_bus.notify.emit(
+                "success",
+                f"Đã xuất {payload['block_count']} câu ({payload['raw_mms_word_count']} từ MMS gốc) ra {os.path.basename(path)}",
+                2800,
+            )
+            return True
+
         chunks = SubtitleDocumentService.export_chunks(
             blocks, in_ms if has_range else None, out_ms if has_range else None, block_indices, origin_ms)
         if not chunks:

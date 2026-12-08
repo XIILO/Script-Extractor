@@ -523,6 +523,10 @@
      true
     ],
     [
+     "Xuất mốc gốc MMS (3 câu)...",
+     true
+    ],
+    [
      "Xuất Video...",
      true,
      [
@@ -640,6 +644,20 @@
    [
     [
      "Xuất SRT (1 câu)...",
+     true,
+     [
+      [
+       "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
+       true
+      ],
+      [
+       "Giữ giờ timeline (câu đầu ở 0:05.000)",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất mốc gốc MMS (1 câu)...",
      true,
      [
       [

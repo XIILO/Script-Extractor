@@ -1,0 +1,151 @@
+# -*- coding: utf-8 -*-
+"""Unit tests cho Xuất mốc gốc MMS trên menu chuột phải & nút Done / In progress ở thẻ dự án Home."""
+from __future__ import annotations
+
+import os
+from unittest.mock import patch
+
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication, QMenu
+
+from src.core import cache_store
+from src.core.sequence import Sequence
+from src.core.types import SubtitleBlock, Word
+from src.services import project_service, word_timing_store
+from src.services.subtitle_document_service import SubtitleDocumentService
+from src.ui.components.visual_timeline import VisualTimelineCanvas
+from src.ui.components.welcome_dashboard import WelcomeDashboard
+
+
+def test_export_mms_timings_includes_block_and_raw_mms_words(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_store, "cache_dir", lambda name: str(tmp_path / name))
+    audio_file = tmp_path / "lesson.wav"
+    audio_file.write_bytes(b"0" * 1024)
+
+    w1 = Word(0.50, 0.85, "hello", probability=0.94)
+    w2 = Word(0.90, 1.30, "world", probability=0.88)
+    w3 = Word(2.00, 2.40, "today", probability=0.91)
+    word_timing_store.save(str(audio_file), [{"words": [w1, w2, w3]}], source="mms")
+
+    blocks = [
+        SubtitleBlock.from_seconds(0.50, 1.30, "hello world", words=[w1, w2], source=str(audio_file), words_source="mms"),
+        SubtitleBlock.from_seconds(2.00, 2.40, "today", words=[w3], source=str(audio_file), words_source="mms"),
+    ]
+
+    # Xuất vùng [400ms, 1500ms) và dời gốc về 0 (origin_ms=400)
+    payload = SubtitleDocumentService.export_mms_timings(
+        blocks,
+        audio_list=[str(audio_file)],
+        in_ms=400,
+        out_ms=1500,
+        origin_ms=400,
+    )
+    assert payload["schema"] == "script_extractor_mms_timings_v1"
+    assert payload["block_count"] == 1
+    assert payload["blocks"][0]["start_ms"] == 100
+    assert payload["blocks"][0]["end_ms"] == 900
+    assert payload["blocks"][0]["words"][0] == {"word": "hello", "start_ms": 100, "end_ms": 450, "probability": 0.94}
+    assert payload["raw_mms_word_count"] == 2
+    assert [w["word"] for w in payload["raw_mms_words"]] == ["hello", "world"]
+    assert payload["raw_mms_words"][0]["start_ms"] == 100
+
+
+def test_timeline_right_click_export_menu_emits_mms_json():
+    _app = QApplication.instance() or QApplication([])
+    c = VisualTimelineCanvas()
+    c.sequence.audio_main.clips = [{"path": "a.mp4", "start_ms": 0, "end_ms": 10_000, "has_video": True, "has_audio": True}]
+    c.sub_blocks = [(500, 1500), (2000, 3000)]
+    c.sub_disabled = []
+    c.duration_ms = 10_000
+
+    emitted: list[tuple] = []
+    c.export_requested.connect(lambda s, e, fmt, rb: emitted.append((s, e, fmt, rb)))
+
+    # 1. Toàn timeline -> có action "Xuất mốc gốc MMS (2 câu)..."
+    m_full = QMenu()
+    c._fill_export_menu(m_full)
+    mms_act = next((a for a in m_full.actions() if a.text().startswith("Xuất mốc gốc MMS")), None)
+    assert mms_act is not None and mms_act.isEnabled()
+    mms_act.trigger()
+    assert emitted[-1] == (None, None, "mms_json", False)
+
+    # 2. Có vùng In/Out -> có submenu cho chọn dời về 00:00 hoặc giữ giờ timeline
+    m_io = QMenu()
+    c._fill_export_menu(m_io, in_ms=400, out_ms=2500)
+    mms_sub = next((a.menu() for a in m_io.actions() if a.text().startswith("Xuất mốc gốc MMS")), None)
+    assert mms_sub is not None
+    sub_acts = mms_sub.actions()
+    assert len(sub_acts) == 2
+    act_zero = next(a for a in sub_acts if "00:00" in a.text())
+    act_zero.trigger()
+    assert emitted[-1] == (400, 2500, "mms_json", True)
+
+
+def test_project_status_persistence_and_dashboard_grayout_reopen(tmp_path):
+    _app = QApplication.instance() or QApplication([])
+    proj_path = str(tmp_path / "Class01.sesproj")
+    seq = Sequence("Timeline")
+    assert project_service.save_project(proj_path, [], {}, seq) is True
+    assert project_service.inspect_project_preview(proj_path)["status"] == "in_progress"
+
+    # Đánh dấu Done -> lưu bền vững vào .sesproj & cache preview cập nhật ngay
+    assert project_service.set_project_status(proj_path, "done") is True
+    assert project_service.inspect_project_preview(proj_path)["status"] == "done"
+    assert project_service.load_project(proj_path)["status"] == "done"
+
+    # save_project thông thường vẫn giữ trạng thái Done đã chọn
+    assert project_service.save_project(proj_path, [], {}, seq) is True
+    assert project_service.inspect_project_preview(proj_path)["status"] == "done"
+
+    # Chuyển lại In progress
+    assert project_service.set_project_status(proj_path, "in_progress") is True
+    assert project_service.inspect_project_preview(proj_path)["status"] == "in_progress"
+
+    # Kiểm tra UI WelcomeDashboard: grayout khi Done, mở lại khi user bấm chuyển sang In progress
+    dash = WelcomeDashboard()
+    try:
+        item = project_service.inspect_project_preview(proj_path)
+        item.update({"path": proj_path, "name": "Class01", "modified": "08/12/2026 12:00"})
+        dash.set_recent_projects([item])
+        dash.resize(960, 640)
+        dash.show()
+        _app.processEvents()
+        card = dash._row_cards[0]
+
+        opened: list[str] = []
+        toggled: list[tuple[str, str]] = []
+        dash.open_recent_requested.connect(opened.append)
+        dash.project_status_toggled.connect(lambda p, st: toggled.append((p, st)))
+
+        # Đang In progress -> bấm vào thẻ mở được
+        assert card.property("done") is False
+        assert card.btn_status.text() == "In progress"
+        ev_open = QMouseEvent(
+            QMouseEvent.Type.MouseButtonRelease,
+            QPoint(12, 12), QPoint(12, 12),
+            Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+        )
+        card.mouseReleaseEvent(ev_open)
+        assert opened == [proj_path]
+
+        # Bấm nút đánh dấu Done -> grayout và không mở khi click nhầm lên thẻ
+        card.btn_status.click()
+        assert toggled[-1] == (proj_path, "done")
+        assert card.property("done") is True
+        assert card.btn_status.text() == "Done"
+        assert card.thumb_view._is_done is True
+        opened.clear()
+        card.mouseReleaseEvent(ev_open)
+        assert opened == []
+
+        # Bấm nút chuyển lại In progress -> hết grayout và mở lại được bình thường
+        card.btn_status.click()
+        assert toggled[-1] == (proj_path, "in_progress")
+        assert card.property("done") is False
+        assert card.btn_status.text() == "In progress"
+        assert card.thumb_view._is_done is False
+        card.mouseReleaseEvent(ev_open)
+        assert opened == [proj_path]
+    finally:
+        dash.close()

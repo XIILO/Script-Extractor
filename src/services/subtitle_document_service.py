@@ -872,6 +872,109 @@ class SubtitleDocumentService:
         return chunks
 
     @staticmethod
+    def export_mms_timings(
+        blocks: List[SubtitleBlock],
+        audio_list: Optional[List[str]] = None,
+        in_ms: Optional[int] = None,
+        out_ms: Optional[int] = None,
+        block_indices: Optional[Set[int]] = None,
+        origin_ms: Optional[int] = None,
+    ) -> dict:
+        """
+        Xuất mốc thời gian gốc MMS từng từ (JSON) theo đúng phạm vi chọn trên timeline:
+        - `blocks`: từng khối trong phạm vi kèm danh sách `words` (start_ms, end_ms, probability, words_source).
+        - `raw_mms_words`: mốc từ gốc MMS lấy trực tiếp từ `word_timing_store` quy về giờ timeline (hoặc dời theo `origin_ms`).
+        """
+        base = int(origin_ms) if origin_ms is not None else 0
+        has_range = in_ms is not None and out_ms is not None
+        exported_blocks: List[dict] = []
+        span_lo: Optional[int] = int(in_ms) if has_range else None
+        span_hi: Optional[int] = int(out_ms) if has_range else None
+
+        for idx, b in enumerate(blocks):
+            if _is_meta(b) or getattr(b, "disabled", False):
+                continue
+            if block_indices is not None and idx not in block_indices:
+                continue
+            s_cut, e_cut = b.start_ms, b.end_ms
+            if has_range:
+                if e_cut <= in_ms or s_cut >= out_ms:
+                    continue
+                s_cut, e_cut = max(s_cut, int(in_ms)), min(e_cut, int(out_ms))
+                if e_cut - s_cut < 20:
+                    continue
+            s_rel, e_rel = max(0, s_cut - base), max(0, e_cut - base)
+            if e_rel <= s_rel:
+                continue
+            if not has_range:
+                span_lo = s_cut if span_lo is None else min(span_lo, s_cut)
+                span_hi = e_cut if span_hi is None else max(span_hi, e_cut)
+
+            w_rows: List[dict] = []
+            for w in (b.words or []):
+                ws_ms = int(round(float(w.start) * 1000.0))
+                we_ms = int(round(float(w.end) * 1000.0))
+                if has_range and (we_ms <= in_ms or ws_ms >= out_ms):
+                    continue
+                w_item: dict[str, Any] = {
+                    "word": (w.word or "").strip(),
+                    "start_ms": max(0, ws_ms - base),
+                    "end_ms": max(0, we_ms - base),
+                }
+                if getattr(w, "probability", None) is not None:
+                    w_item["probability"] = round(float(w.probability), 3)
+                w_rows.append(w_item)
+
+            exported_blocks.append({
+                "index": idx + 1,
+                "start_ms": s_rel,
+                "end_ms": e_rel,
+                "text": b.text,
+                "words_source": getattr(b, "words_source", "") or "",
+                "words": w_rows,
+            })
+
+        raw_mms_words: List[dict] = []
+        if audio_list and span_lo is not None and span_hi is not None:
+            windows = AssetService.clip_windows([AssetService.clean_unicode_path(p) for p in audio_list])
+            for a_path, clip_off_ms, _clip_dur_ms, speed in windows:
+                pool, aligned_src, mms_ranges = word_timing_store.load_with_meta(a_path)
+                if not pool:
+                    continue
+                sp = max(0.25, float(speed or 1.0))
+                off_s = clip_off_ms / 1000.0
+                for w in pool:
+                    ws_tl = int(round((float(w.start) / sp + off_s) * 1000.0))
+                    we_tl = int(round((float(w.end) / sp + off_s) * 1000.0))
+                    if we_tl <= span_lo or ws_tl >= span_hi:
+                        continue
+                    in_mms = (
+                        aligned_src == "mms"
+                        or any(rs <= float(w.start) + 0.15 and float(w.end) <= re_ + 0.15 for rs, re_ in mms_ranges)
+                    )
+                    if not in_mms:
+                        continue
+                    row: dict[str, Any] = {
+                        "word": (w.word or "").strip(),
+                        "start_ms": max(0, ws_tl - base),
+                        "end_ms": max(0, we_tl - base),
+                        "source_clip": os.path.basename(a_path),
+                    }
+                    if getattr(w, "probability", None) is not None:
+                        row["probability"] = round(float(w.probability), 3)
+                    raw_mms_words.append(row)
+
+        return {
+            "schema": "script_extractor_mms_timings_v1",
+            "origin_ms": base,
+            "range_ms": [max(0, span_lo - base), max(0, span_hi - base)] if (span_lo is not None and span_hi is not None) else None,
+            "block_count": len(exported_blocks),
+            "raw_mms_word_count": len(raw_mms_words),
+            "blocks": exported_blocks,
+            "raw_mms_words": raw_mms_words,
+        }
+
+    @staticmethod
     def transform_string_case(text: str, mode: str) -> str:
         """Biến đổi kiểu chữ cho chuỗi văn bản tự do, bảo toàn nguyên vẹn ngắt dòng.
 

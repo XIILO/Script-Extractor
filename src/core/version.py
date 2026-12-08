@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-APP_VERSION: str = "2.1.68"
+APP_VERSION: str = "2.1.69"
 RUNTIME_ABI: int = 1
 
 

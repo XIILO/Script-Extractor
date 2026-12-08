@@ -93,11 +93,25 @@ def sequence_from_dict(data: dict) -> Sequence:
     return seq
 
 
-def save_project(path: str, pool_state: list, overrides: dict, timeline: Sequence) -> bool:
+def normalize_project_status(status: str | None) -> str:
+    return "done" if str(status or "").strip().lower() == "done" else "in_progress"
+
+
+def save_project(path: str, pool_state: list, overrides: dict, timeline: Sequence, *, status: str | None = None) -> bool:
+    resolved_status = status
+    if resolved_status is None and os.path.isfile(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+            if isinstance(existing, dict) and existing.get("status") is not None:
+                resolved_status = existing.get("status")
+        except (OSError, ValueError, TypeError):
+            pass
     seq_dict = sequence_to_dict(timeline)
     data = {
         "app": "Script Extractor Studio",
         "version": PROJECT_VERSION,
+        "status": normalize_project_status(resolved_status),
         "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "media_pool": pool_state,
         "output_overrides": overrides,
@@ -140,6 +154,7 @@ def load_project(path: str) -> dict | None:
             "media_pool": data.get("media_pool", []),
             "output_overrides": data.get("output_overrides", {}),
             "timeline": timeline,
+            "status": normalize_project_status(data.get("status")),
         }
     except (OSError, ValueError, KeyError, TypeError) as ex:
         logger.error(f"[Project] Không đọc được dự án '{path}': {ex}")
@@ -203,6 +218,7 @@ def inspect_project_preview(path: str) -> dict:
         "duration_ms": 0,
         "clip_name": "",
         "media_exists": False,
+        "status": "in_progress",
     }
     try:
         abs_p = os.path.abspath(path)
@@ -266,11 +282,42 @@ def inspect_project_preview(path: str) -> dict:
         "duration_ms": max_end,
         "clip_name": clip_name,
         "media_exists": bool(preview_media and os.path.isfile(preview_media)),
+        "status": normalize_project_status(data.get("status")),
     }
     if len(_PREVIEW_CACHE) > 64:
         _PREVIEW_CACHE.clear()
     _PREVIEW_CACHE[key] = dict(res)
     return res
+
+
+def set_project_status(path: str, status: str) -> bool:
+    """Cập nhật trạng thái ('done' | 'in_progress') vào tệp .sesproj nguyên tử và làm mới cache preview."""
+    if not path or not os.path.isfile(path):
+        return False
+    norm_status = normalize_project_status(status)
+    abs_p = os.path.abspath(path)
+    tmp = abs_p + ".tmp"
+    try:
+        with open(abs_p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return False
+        data["status"] = norm_status
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, default=str)
+        os.replace(tmp, abs_p)
+        norm_key = os.path.normcase(abs_p)
+        for k in [k for k in _PREVIEW_CACHE if k[0] == norm_key]:
+            _PREVIEW_CACHE.pop(k, None)
+        return True
+    except (OSError, ValueError, TypeError) as ex:
+        logger.error(f"[Project] Không cập nhật được trạng thái dự án '{path}': {ex}")
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        return False
 
 
 # ---------------- Dự án gần đây (lưu trong system_settings.json) ----------------
