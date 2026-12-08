@@ -1700,6 +1700,37 @@ QToolButton#inlineCardCloseBtn:hover {
     background-color: @{surface_high};
 }
 
+QFrame#exportInfoBox {
+    background-color: @{surface};
+    border: 1px solid @{outline_variant};
+    border-radius: 8px;
+}
+
+QFrame#exportInfoBox:disabled {
+    background-color: @{surface_low};
+    border-color: @{outline_variant};
+}
+
+QFrame#exportDivider {
+    background-color: @{outline_variant};
+    border: none;
+    max-height: 1px;
+    min-height: 1px;
+}
+
+QLabel#exportScopeCount {
+    font-size: 11px;
+    font-weight: 600;
+    color: @{text_muted};
+    background: transparent;
+}
+
+QLabel#exportSyncHint {
+    font-size: 12px;
+    color: @{text_secondary};
+    background: transparent;
+}
+
 QPushButton#speedPresetBtn {
     background-color: @{surface_low};
     border: 1px solid @{outline_variant};

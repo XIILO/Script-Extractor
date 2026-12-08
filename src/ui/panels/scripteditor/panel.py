@@ -1025,7 +1025,7 @@ class ScriptEditorPanel(QWidget):
 
         from src.ui.components.script_export_dialog import ScriptExportDialog
         diag = ScriptExportDialog(default_path=default_target, is_multi_clip=is_multi, clip_count=clip_cnt, parent=self)
-        self.inline_card.present(diag, on_accept=lambda d: self._apply_export(*d.get_export_action()))
+        self.inline_card.present(diag, on_accept=lambda d: self._apply_export(*d.get_export_action()), icon="save")
 
     def _apply_export(self, action_type: str, fmt: str, target_path: str, include_metadata: bool = False):
         if action_type == "sync_sidecars":
