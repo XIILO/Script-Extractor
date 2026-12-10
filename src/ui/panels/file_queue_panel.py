@@ -20,100 +20,6 @@ from src.ui.viewmodels.queue_state_policy import QueueStatePolicy
 from src.ui.components.asset_tree_widget import AssetTreeWidget
 
 
-class BatchRenameDialog(QDialog):
-    """Hộp thoại Đổi tên hàng loạt Clip theo chuẩn DaVinci Resolve Production Scheme."""
-    def __init__(self, target_items: list, parent=None):
-        super().__init__(parent)
-        self.target_items = target_items
-        self.setWindowTitle("Đổi tên hàng loạt")
-        self.resize(600, 420)
-        self._build_ui()
-        self._update_preview()
-
-    def _build_ui(self):
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(4, 4, 4, 4)
-        lay.setSpacing(8)
-
-        f_lay = QHBoxLayout()
-        f_lay.addWidget(QLabel("Tiền tố:"))
-        self.txt_prefix = QLineEdit()
-        self.txt_prefix.setPlaceholderText("VD: Ep01_")
-        self.txt_prefix.textChanged.connect(self._update_preview)
-        f_lay.addWidget(self.txt_prefix)
-
-        f_lay.addWidget(QLabel("Số bắt đầu:"))
-        self.txt_start_num = QLineEdit("1")
-        self.txt_start_num.setFixedWidth(45)
-        self.txt_start_num.textChanged.connect(self._update_preview)
-        f_lay.addWidget(self.txt_start_num)
-
-        f_lay.addWidget(QLabel("Hậu tố:"))
-        self.txt_suffix = QLineEdit()
-        self.txt_suffix.setPlaceholderText("VD: _Take")
-        self.txt_suffix.textChanged.connect(self._update_preview)
-        f_lay.addWidget(self.txt_suffix)
-        lay.addLayout(f_lay)
-
-        rep_lay = QHBoxLayout()
-        rep_lay.addWidget(QLabel("Tìm kiếm:"))
-        self.txt_find = QLineEdit()
-        self.txt_find.setPlaceholderText("Ký tự cần thay")
-        self.txt_find.textChanged.connect(self._update_preview)
-        rep_lay.addWidget(self.txt_find)
-
-        rep_lay.addWidget(QLabel("Thay bằng:"))
-        self.txt_replace = QLineEdit()
-        self.txt_replace.setPlaceholderText("Ký tự mới")
-        self.txt_replace.textChanged.connect(self._update_preview)
-        rep_lay.addWidget(self.txt_replace)
-        lay.addLayout(rep_lay)
-
-        self.table = QTableWidget(len(self.target_items), 2)
-        self.table.setHorizontalHeaderLabels(["Tên gốc hiện tại", "Tên mới dự kiến"])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setMinimumHeight(140)
-        self.table.setMaximumHeight(200)
-        lay.addWidget(self.table, 1)
-
-        btn_box = QHBoxLayout()
-        btn_box.addStretch()
-        self.btn_cancel = QPushButton("Hủy")
-        self.btn_cancel.clicked.connect(self.reject)
-        self.btn_apply = QPushButton("Áp dụng đổi tên")
-        self.btn_apply.setObjectName("primaryButton")
-        self.btn_apply.clicked.connect(self.accept)
-        btn_box.addWidget(self.btn_cancel)
-        btn_box.addWidget(self.btn_apply)
-        lay.addLayout(btn_box)
-
-    def _update_preview(self):
-        prefix = self.txt_prefix.text()
-        suffix = self.txt_suffix.text()
-        find_s = self.txt_find.text()
-        rep_s = self.txt_replace.text()
-        try:
-            start_idx = int(self.txt_start_num.text().strip())
-        except ValueError:
-            start_idx = 1
-
-        for row, it in enumerate(self.target_items):
-            orig = it.text(0)
-            name_no_ext, ext = os.path.splitext(orig)
-            cand = name_no_ext
-            if find_s:
-                cand = cand.replace(find_s, rep_s)
-            num_str = f"{start_idx + row:02d}"
-            new_n = f"{prefix}{cand}_{num_str}{suffix}{ext}" if prefix or suffix or self.txt_start_num.text() != "" else f"{cand}{ext}"
-            self.table.setItem(row, 0, QTableWidgetItem(orig))
-            self.table.setItem(row, 1, QTableWidgetItem(new_n))
-
-    def get_new_names(self) -> list[str]:
-        return [self.table.item(r, 1).text() for r in range(self.table.rowCount())]
-
-
 class FileQueuePanel(QWidget):
     switch_to_caption_requested = Signal()
     file_selected = Signal(str)
@@ -481,23 +387,6 @@ class FileQueuePanel(QWidget):
         else:
             QMessageBox.warning(self, "Không tìm thấy", "Không tìm thấy tệp trùng tên trong thư mục được chọn.")
 
-    def _open_batch_rename_dialog(self):
-        selected = self.tree_widget.ordered_selected_items()
-        file_items = [it for it in selected if it.data(0, Qt.UserRole)]
-        if not file_items:
-            event_bus.notify.emit("warning", "Vui lòng chọn ít nhất 1 clip để đổi tên hàng loạt.", 2000)
-            return
-        diag = BatchRenameDialog(file_items, self)
-        self.inline_card.present(diag, on_accept=lambda d: self._apply_batch_rename(file_items, d.get_new_names()))
-
-    def _apply_batch_rename(self, file_items: list, new_names: list):
-        self.tree_widget.history.save_snapshot(self.tree_widget._export_tree_state())
-        for it, new_n in zip(file_items, new_names):
-            if new_n.strip():
-                it.setText(0, new_n.strip())
-        self.tree_widget.notify_structure_changed()
-        event_bus.notify.emit("success", f"Đã cập nhật tên cho {len(file_items)} clip!", 2500)
-
     def _action_dispatch_autoedit(self, paths: list[str]):
         if not paths: return
         overrides = self.vm.queue_manager.get_overrides()
@@ -628,8 +517,6 @@ class FileQueuePanel(QWidget):
 
         if file_items or seq_paths:
             manage_sub = menu.addMenu(get_icon("sliders", "#48484a"), "Quản lý tệp")
-            if not is_group_clicked and file_items:
-                manage_sub.addAction(get_icon("edit", "#48484a"), "Đổi tên hàng loạt...", self._open_batch_rename_dialog)
             has_offline = any(not os.path.exists(p) for p in seq_paths)
             act_relink = manage_sub.addAction(
                 get_icon("link", "#48484a"),

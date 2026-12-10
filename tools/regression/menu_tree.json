@@ -385,30 +385,12 @@
  ],
  "thuoc_trong_io": [
   [
-   "Đặt / xoá điểm In/Out",
-   true,
-   [
-    [
-     "Đặt điểm In tại đây (0:15.000)  I",
-     true
-    ],
-    [
-     "Đặt điểm Out tại đây (0:15.000)  O",
-     true
-    ],
-    [
-     "Xoá điểm In",
-     true
-    ],
-    [
-     "Xoá điểm Out",
-     true
-    ],
-    [
-     "Xoá cả vùng In/Out  Ctrl+Shift+X",
-     true
-    ]
-   ]
+   "Đặt điểm In tại đây (0:15.000)  I",
+   true
+  ],
+  [
+   "Đặt điểm Out tại đây (0:15.000)  O",
+   true
   ],
   [
    "Đồng bộ In/Out theo clip (Sync)",
@@ -473,6 +455,24 @@
   [
    "Tạo marker vùng",
    true
+  ],
+  [
+   "Xoá điểm In/Out",
+   true,
+   [
+    [
+     "Xoá điểm In",
+     true
+    ],
+    [
+     "Xoá điểm Out",
+     true
+    ],
+    [
+     "Xoá cả vùng In/Out  Ctrl+Shift+X",
+     true
+    ]
+   ]
   ],
   [
    "Dải Marker",
@@ -569,18 +569,12 @@
    true,
    [
     [
-     "Đặt / xoá điểm In/Out",
-     true,
-     [
-      [
-       "Đặt điểm In tại đây (0:05.000)  I",
-       true
-      ],
-      [
-       "Đặt điểm Out tại đây (0:05.000)  O",
-       true
-      ]
-     ]
+     "Đặt điểm In tại đây (0:05.000)  I",
+     true
+    ],
+    [
+     "Đặt điểm Out tại đây (0:05.000)  O",
+     true
     ],
     [
      "Đồng bộ In/Out theo clip (Sync)",
@@ -713,30 +707,12 @@
    true,
    [
     [
-     "Đặt / xoá điểm In/Out",
-     true,
-     [
-      [
-       "Đặt điểm In tại đây (0:15.000)  I",
-       true
-      ],
-      [
-       "Đặt điểm Out tại đây (0:15.000)  O",
-       true
-      ],
-      [
-       "Xoá điểm In",
-       true
-      ],
-      [
-       "Xoá điểm Out",
-       true
-      ],
-      [
-       "Xoá cả vùng In/Out  Ctrl+Shift+X",
-       true
-      ]
-     ]
+     "Đặt điểm In tại đây (0:15.000)  I",
+     true
+    ],
+    [
+     "Đặt điểm Out tại đây (0:15.000)  O",
+     true
     ],
     [
      "Đồng bộ In/Out theo clip (Sync)",
@@ -801,6 +777,24 @@
     [
      "Tạo marker vùng",
      true
+    ],
+    [
+     "Xoá điểm In/Out",
+     true,
+     [
+      [
+       "Xoá điểm In",
+       true
+      ],
+      [
+       "Xoá điểm Out",
+       true
+      ],
+      [
+       "Xoá cả vùng In/Out  Ctrl+Shift+X",
+       true
+      ]
+     ]
     ]
    ]
   ]

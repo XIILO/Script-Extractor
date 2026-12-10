@@ -109,10 +109,6 @@ class StudioMenuManager:
         self.act_merge.triggered.connect(lambda: self.win.queue_panel._action_merge_selected_audio())
         self.win.addAction(self.act_merge)
 
-        self.act_rename = QAction("Đổi tên hàng loạt...", self.win)
-        self.act_rename.triggered.connect(lambda: self.win.queue_panel._open_batch_rename_dialog())
-        self.win.addAction(self.act_rename)
-
         self.act_relink = QAction("Liên kết lại tệp...", self.win)
         self.act_relink.triggered.connect(lambda: self.win.queue_panel._action_relink_selected())
         self.win.addAction(self.act_relink)
@@ -336,13 +332,11 @@ class StudioMenuManager:
             self.act_group.setEnabled(not is_running and len(valid_selected) >= 2)
             self.act_ungroup.setEnabled(not is_running and len(group_selected) >= 1)
             self.act_merge.setEnabled(not is_running and len(valid_selected) >= 2)
-            self.act_rename.setEnabled(not is_running and len(valid_selected) >= 1)
             self.act_relink.setEnabled(not is_running and total_files > 0)
         menu_clips.addAction(self.act_group)
         menu_clips.addAction(self.act_ungroup)
         menu_clips.addAction(self.act_merge)
         menu_clips.addSeparator()
-        menu_clips.addAction(self.act_rename)
         menu_clips.addAction(self.act_relink)
 
         # Submenu: Thao tác Kịch bản (Iconless)
@@ -377,10 +371,6 @@ class StudioMenuManager:
         menu_workspaces = self.menu_view.addMenu("Trang làm việc")
         menu_workspaces.addAction(f"Media\t{_seq('page_media')}", lambda: self.win._switch_category(0))
         menu_workspaces.addAction(f"Kịch bản\t{_seq('page_script')}", lambda: self.win._switch_category(1))
-        act_audio_ws = menu_workspaces.addAction("Âm thanh (tạm khóa)")
-        act_audio_ws.setEnabled(False)
-        act_auto_ws = menu_workspaces.addAction("Dựng phim (tạm khóa)")
-        act_auto_ws.setEnabled(False)
         menu_workspaces.addSeparator()
         menu_workspaces.addAction(f"Trang chủ\t{_seq('go_home')}", self.win.show_dashboard)
         self.menu_view.addSeparator()
@@ -400,18 +390,6 @@ class StudioMenuManager:
 
         self.act_run_ai.setEnabled(not is_running and total_files > 0)
         self.menu_tools.addAction(self.act_run_ai)
-        self.menu_tools.addSeparator()
-
-        # Submenu: Xử lý Âm thanh (tạm khóa)
-        menu_audio = self.menu_tools.addMenu("Xử lý Âm thanh (tạm khóa)")
-        menu_audio.setEnabled(False)
-        menu_audio.addAction(self.act_norm_sfx)
-
-        # Submenu: Dựng phim tự động (tạm khóa)
-        menu_autoedit = self.menu_tools.addMenu("Dựng phim tự động (tạm khóa)")
-        menu_autoedit.setEnabled(False)
-        menu_autoedit.addAction(self.act_recompute_tl)
-        menu_autoedit.addAction(self.act_open_autoedit_out)
         self.menu_tools.addSeparator()
 
         # Cấu hình AI & Hệ thống

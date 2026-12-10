@@ -102,8 +102,9 @@ class SidebarNav(QFrame):
         for idx, (icon_name, label, tooltip) in enumerate(self.PAGES):
             btn = _NavButton(icon_name, label, tooltip, checkable=True, parent=self)
             if idx in self.DISABLED_PAGES:
+                # Trạm âm thanh & Dựng phim: ẩn hoàn toàn khỏi UI (vẫn giữ chỉ số trang để không lệch API)
                 btn.setEnabled(False)
-                btn.setCursor(Qt.ArrowCursor)
+                btn.setVisible(False)
                 btn.setToolTip(self.DISABLED_PAGES[idx])
             else:
                 btn.clicked.connect(lambda _=False, i=idx: self.page_toggle_requested.emit(i))

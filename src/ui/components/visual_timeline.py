@@ -3430,28 +3430,18 @@ class VisualTimelineCanvas(QWidget):
         has_io = self.has_in_out()
         io_synced = bool(getattr(self.sequence, "in_out_synced", True))
 
-        # Gom các lệnh đặt/xoá điểm vào một menu con để cấp 1 không bị xổ 5 dòng
+        # ĐẶT điểm: tách hẳn khỏi XOÁ. Lệnh xoá luôn nằm ở dòng cuối cùng của menu (xem cuối hàm).
         has_marks = self.mark_in is not None or self.mark_out is not None
-        if click_ms is not None or has_marks:
-            marks_menu = QMenu("Đặt / xoá điểm In/Out", target_menu)
-            target_menu.addMenu(marks_menu)
-            if click_ms is not None:
-                marks_menu.addAction(
-                    f"Đặt điểm In tại đây ({self._fmt_ms(click_ms)})\tI",
-                    lambda ms=click_ms: self.set_mark_in(ms),
-                )
-                marks_menu.addAction(
-                    f"Đặt điểm Out tại đây ({self._fmt_ms(click_ms)})\tO",
-                    lambda ms=click_ms: self.set_mark_out(ms),
-                )
-            if has_marks:
-                if click_ms is not None:
-                    marks_menu.addSeparator()
-                act_clr_in = marks_menu.addAction("Xoá điểm In", self.clear_mark_in)
-                act_clr_in.setEnabled(self.mark_in is not None)
-                act_clr_out = marks_menu.addAction("Xoá điểm Out", self.clear_mark_out)
-                act_clr_out.setEnabled(self.mark_out is not None)
-                marks_menu.addAction("Xoá cả vùng In/Out\tCtrl+Shift+X", self.clear_marks)
+        if click_ms is not None:
+            target_menu.addAction(
+                f"Đặt điểm In tại đây ({self._fmt_ms(click_ms)})\tI",
+                lambda ms=click_ms: self.set_mark_in(ms),
+            )
+            target_menu.addAction(
+                f"Đặt điểm Out tại đây ({self._fmt_ms(click_ms)})\tO",
+                lambda ms=click_ms: self.set_mark_out(ms),
+            )
+            target_menu.addSeparator()
 
         act_sync = target_menu.addAction(
             get_icon("link", "primary" if io_synced else "text_secondary"),
@@ -3501,6 +3491,18 @@ class VisualTimelineCanvas(QWidget):
             lambda: self.add_marker(use_in_out=True),
         )
         act_mk.setEnabled(has_io and not mk_locked)
+
+        # XOÁ điểm In/Out: luôn là dòng cuối cùng của menu
+        if has_marks:
+            target_menu.addSeparator()
+            clear_menu = QMenu("Xoá điểm In/Out", target_menu)
+            clear_menu.setIcon(get_icon("trash", "#48484a"))
+            target_menu.addMenu(clear_menu)
+            act_clr_in = clear_menu.addAction("Xoá điểm In", self.clear_mark_in)
+            act_clr_in.setEnabled(self.mark_in is not None)
+            act_clr_out = clear_menu.addAction("Xoá điểm Out", self.clear_mark_out)
+            act_clr_out.setEnabled(self.mark_out is not None)
+            clear_menu.addAction("Xoá cả vùng In/Out\tCtrl+Shift+X", self.clear_marks)
 
     @staticmethod
     def _object_menu(menu, title: str, icon, inline: bool):
