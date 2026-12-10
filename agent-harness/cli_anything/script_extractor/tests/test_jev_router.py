@@ -15,7 +15,7 @@ import router as jev_router  # noqa: E402
 
 def test_rules_json_paths_exist_in_repo():
     rules = jev_router.load_rules()
-    assert (REPO_ROOT / "ctx.py").is_file()
+    assert (REPO_ROOT / "tools" / "jev_router" / "ctx.py").is_file()
     for gkey, ginfo in rules["module_groups"].items():
         for rel in ginfo["files"]:
             assert (REPO_ROOT / rel).is_file(), f"Missing file in group {gkey}: {rel}"
@@ -238,7 +238,7 @@ def ranges_arg_ok(arg: str) -> bool:
 
 def test_route_result_has_ranges_and_read_cmd():
     res = jev_router.route_request("Sửa lỗi export merged media", dry_run=True)
-    assert res["target_ranges"] and res["read_cmd"].startswith("ctx.py --step 2 --pick")
+    assert res["target_ranges"] and res["read_cmd"].startswith("tools/jev_router/ctx.py --step 2 --pick")
     rel = jev_router.route_request("Phát hành v9.9.9", dry_run=True)
     assert rel["target_ranges"] == {}                 # phát hành không cần đọc hàm
 

@@ -58,7 +58,7 @@
       "label": "Công cụ AI: ctx.py, Jev router, skill, đóng gói",
       "description": "Sửa ctx.py, tools/jev_router (router.py, rules.json), SKILL.md, tools/build/build_pipeline.py, build_patch.py, workflow CI, cấu hình .claude; đổi tên/đồng bộ skill.",
       "fixed_files": [
-        "ctx.py",
+        "tools/jev_router/ctx.py",
         "tools/jev_router/router.py",
         "tools/jev_router/rules.json"
       ],
@@ -200,7 +200,7 @@
     "jev_tooling": {
       "label": "Công cụ Jev & ctx.py",
       "files": [
-        "ctx.py",
+        "tools/jev_router/ctx.py",
         "tools/jev_router/router.py",
         "tools/jev_router/rules.json"
       ],

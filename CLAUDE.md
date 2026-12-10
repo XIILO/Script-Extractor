@@ -32,7 +32,7 @@ Mã extension CEP (`Premire_Extention/`) và tài liệu của nó đã gỡ kh�
 Dùng skill `jev-script-extractor-dev`; không quét cả repo. Thứ tự:
 
 1. `tools\jev_router\router.py route "<yêu cầu>"` → Jev (qua `ctx.py`) phân loại việc (`crud/bugfix/optimize/ui/media_export/release/tooling`), chọn nhóm thư mục, rồi file, rồi **hàm + dải dòng** cần đọc, kèm checklist, quy ước cứng và lệnh test.
-2. Đọc đúng dải dòng bằng lệnh `Doc bang` mà bước 1 in ra (`ctx.py --step 2 --pick "file:a-b"`); cần chữ ký thì `ctx.py --sig`.
+2. Đọc đúng dải dòng bằng lệnh `Doc bang` mà bước 1 in ra (`tools/jev_router/ctx.py --step 2 --pick "file:a-b"`); cần chữ ký thì `tools/jev_router/ctx.py --sig`.
 3. Sửa trong phạm vi đó, thêm/cập nhật test.
 4. `router.py gate "<yêu cầu>" --task <loại> --run-checks` (gate đọc diff các thay đổi còn sống; chạy compileall + menu_snapshot + regression + selfcheck + pytest nhóm). Gate là tham khảo; kết quả test xác định mới là cổng.
 5. Phát hành **chỉ khi người dùng yêu cầu**: `tools\release\release.py X.Y.Z --notes "..." --files ...` (xem skill); không bao giờ xóa/di chuyển tag đã đẩy.

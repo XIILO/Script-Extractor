@@ -706,12 +706,12 @@ def execute_sig(project_dir: Path, pick: str):
 
 HELP_EPILOG = """
 TANG NGU CANH (mo dan A -> B -> C, chi xuong tang sau cho file that su can):
-  A  ctx.py --jev [--include tools,docs]        Ban do 1 dong/file (~9k token)
-  B  ctx.py --sig "a.py,b.py"                   Chu ky IN/OUT + so dong Lxxx, in ra man hinh
-  C  ctx.py --step 2 --pick "a.py:100-220"      Ma nguon (bo :a-b de lay ca file)
+  A  tools/jev_router/ctx.py --jev [--include tools,docs]        Ban do 1 dong/file (~9k token)
+  B  tools/jev_router/ctx.py --sig "a.py,b.py"                   Chu ky IN/OUT + so dong Lxxx, in ra man hinh
+  C  tools/jev_router/ctx.py --step 2 --pick "a.py:100-220"      Ma nguon (bo :a-b de lay ca file)
 CHE DO CU:
-  ctx.py --step 1 [--files "*.py"]              Tree + skeleton day du (rat lon)
-  ctx.py --step 2 [--selection-file reply.txt]  Full content theo phan hoi AI (dan vao terminal neu khong co file)
+  tools/jev_router/ctx.py --step 1 [--files "*.py"]              Tree + skeleton day du (rat lon)
+  tools/jev_router/ctx.py --step 2 [--selection-file reply.txt]  Full content theo phan hoi AI (dan vao terminal neu khong co file)
 Khong tham so -> hien menu tuong tac.
 """
 
@@ -740,7 +740,7 @@ def interactive_menu(project_dir: Path, out_dir: Path, files_pattern: str) -> No
     print("  [0] Thoat")
     print("=" * 66)
     choice = _ask("Chon (A/B/C/1/2/0, Enter = A): ").upper()
-    exe = "python ctx.py"
+    exe = "python tools/jev_router/ctx.py"
     if choice in ("", "A"):
         inc = _ask("Thu muc cap 1 muon dua lai (vd tools,docs; Enter = khong): ")
         execute_jev(project_dir, files_pattern, out_dir, tuple(x for x in inc.split(",") if x.strip()))
@@ -773,7 +773,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="CTX - xuat ngu canh tiet kiem cho Jev/AI (3 tang A/B/C) + che do cu Step 1/2",
         epilog=HELP_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("project_dir", nargs="?", default="", help="Duong dan thu muc project (mac dinh: thu muc chua ctx.py)")
+    parser.add_argument("project_dir", nargs="?", default="", help="Duong dan thu muc project (mac dinh: goc du an, 2 cap tren ctx.py)")
     g = parser.add_argument_group("Tang A/B/C (khuyen dung)")
     g.add_argument("--jev", action="store_true", help="[A] Ban do 1 dong/file da loc nhieu (~9k token)")
     g.add_argument("--include", default="", help="[A] thu muc cap 1 cho phep quay lai, vd: tools,docs")
@@ -786,7 +786,7 @@ def main():
     args = parser.parse_args()
 
     raw_dir = args.project_dir.strip('"') if args.project_dir else ""
-    project_dir = Path(raw_dir).resolve() if raw_dir else Path(__file__).resolve().parent
+    project_dir = Path(raw_dir).resolve() if raw_dir else Path(__file__).resolve().parents[2]  # ctx.py nằm ở tools/jev_router/ -> gốc dự án cách 2 cấps[2]
 
     if not project_dir.exists():
         print_msg(f"Thu muc khong ton tai: {project_dir}", "err")

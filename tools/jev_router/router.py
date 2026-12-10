@@ -20,6 +20,8 @@ JEV_DIR = Path(__file__).resolve().parent
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(JEV_DIR) not in sys.path:
+    sys.path.insert(0, str(JEV_DIR))   # ctx.py nằm cạnh router.py
 
 import ctx as ctx_tool  # noqa: E402
 
@@ -333,7 +335,7 @@ def route_request(
         "discovered_files_total": sum(len(v) for v in project_map.values()),
         "target_files": selected_files,
         "target_ranges": target_ranges,
-        "read_cmd": f'ctx.py --step 2 --pick "{ranges_to_pick_arg(target_ranges)}"' if target_ranges else "",
+        "read_cmd": f'tools/jev_router/ctx.py --step 2 --pick "{ranges_to_pick_arg(target_ranges)}"' if target_ranges else "",
         "file_probs": file_probs,
         "suggested_tests": _suggest_tests_for_files(selected_files, rules),
         "gate_label": gate_info.get("label", ""),
@@ -465,7 +467,7 @@ def _diff_priority(path: str) -> int:
     """Mã nguồn chấm trước, test sau, còn lại (tài liệu, cấu hình...) cuối cùng."""
     if "/tests/" in path or path.startswith("tests/"):
         return 1
-    return 0 if path.startswith(("src/", "tools/", "ctx.py")) else 2
+    return 0 if path.startswith(("src/", "tools/")) else 2
 
 
 def collect_git_diff(max_chars: int = 60000, per_file_chars: int = 9000, repo: Path = REPO_ROOT) -> str:
