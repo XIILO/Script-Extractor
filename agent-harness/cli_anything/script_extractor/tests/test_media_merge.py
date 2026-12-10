@@ -290,3 +290,101 @@ def test_gui_cancel_choice_exports_nothing(monkeypatch, media):
         assert win._media_export_busy is False
     finally:
         win.close()
+
+
+# ---------------------------------------------------------------------------
+# Đường NHANH: clip xếp khít, cùng thông số -> nối gói tin (không dựng lại, đúng từng bit)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def same_spec(tmp_path_factory):
+    d = tmp_path_factory.mktemp("merge_copy")
+    return {
+        "p1": _make_video(str(d / "p1.mp4"), 3, 64, 48, 10, (230, 20, 20), 440),   # đỏ
+        "p2": _make_video(str(d / "p2.mp4"), 3, 64, 48, 10, (20, 230, 20), 880),   # xanh lá, cùng thông số
+        "dir": d,
+    }
+
+
+def _packets_equal(src_paths, dst) -> int:
+    """Tổng số gói tin video của các nguồn == của tệp gộp (chứng tỏ không mã hoá lại)."""
+    def count(path):
+        with av.open(path) as ct:
+            st = next(s for s in ct.streams if s.type == "video")
+            return sum(1 for p in ct.demux(st) if p.dts is not None)
+    return count(dst) - sum(count(p) for p in src_paths)
+
+
+def test_fast_copy_concat_when_clips_are_packed(same_spec):
+    clips = [_clip(same_spec["p1"], 0, 3000, True), _clip(same_spec["p2"], 3000, 3000, True)]
+    jobs = _jobs(clips, "media_copy", None, None)
+    dst = str(same_spec["dir"] / "fast.mp4")
+    import time
+    t = time.time()
+    ok, res, info = media_merge.export_merged(jobs, "media_copy", dst)
+    assert ok, res
+    assert info["method"] == "copy"
+    assert time.time() - t < 3.0
+    assert _packets_equal([same_spec["p1"], same_spec["p2"]], dst) == 0   # không thêm/bớt/mã hoá lại
+    with av.open(dst) as ct:
+        assert abs(float(ct.duration) / av.time_base - 6.0) < 0.3
+    assert _frame_rgb(dst, 1.5)[0] > 150 and _frame_rgb(dst, 4.5)[1] > 150   # clip 1 đỏ, clip 2 xanh lá
+    sig = _decode_audio(dst)
+    assert _peak_hz(sig, 0.5, 2.5) == pytest.approx(440, abs=15)
+    assert _peak_hz(sig, 3.5, 5.5) == pytest.approx(880, abs=15)
+    # Chỗ nối: hình/tiếng không trôi lệch (độ dài tiếng ≈ độ dài hình)
+    assert abs(len(sig) / SR - 6.0) < 0.3
+
+
+def test_fast_copy_video_only_has_no_audio_stream(same_spec):
+    clips = [_clip(same_spec["p1"], 0, 3000, True), _clip(same_spec["p2"], 3000, 3000, True)]
+    jobs = _jobs(clips, "video_only", None, None)
+    dst = str(same_spec["dir"] / "fast_v.mp4")
+    ok, res, info = media_merge.export_merged(jobs, "video_only", dst)
+    assert ok, res
+    assert info["method"] == "copy"
+    with av.open(dst) as ct:
+        assert not any(s.type == "audio" for s in ct.streams)
+
+
+@pytest.mark.parametrize("why,build", [
+    ("khe trống", lambda m: [_clip(m["p1"], 0, 3000, True), _clip(m["p2"], 4000, 3000, True)]),
+    ("đổi tốc độ", lambda m: [_clip(m["p1"], 0, 3000, True, speed=2.0), _clip(m["p2"], 1500, 3000, True)]),
+    ("chồng nhau", lambda m: [_clip(m["p1"], 0, 3000, True), _clip(m["p2"], 2000, 3000, True)]),
+])
+def test_falls_back_to_reencode_when_not_packed(same_spec, why, build):
+    jobs = _jobs(build(same_spec), "media_copy", None, None)
+    dst = str(same_spec["dir"] / f"fb_{abs(hash(why))}.mp4")
+    ok, res, info = media_merge.export_merged(jobs, "media_copy", dst)
+    assert ok, res
+    assert info["method"] == "reencode"
+
+
+def test_region_cut_mid_gop_is_exact_via_reencode(same_spec):
+    # In ở 1.25s: clip 1 chỉ có keyframe mỗi ~1s nên 1.25s không rơi đúng keyframe -> phải dựng lại để chính xác
+    clips = [_clip(same_spec["p1"], 0, 3000, True), _clip(same_spec["p2"], 3000, 3000, True)]
+    jobs = _jobs(clips, "media_copy", 1250, 5000)
+    dst = str(same_spec["dir"] / "mid.mp4")
+    ok, res, info = media_merge.export_merged(jobs, "media_copy", dst, 1250, 5000)
+    assert ok, res
+    assert info["method"] == "reencode"
+    with av.open(dst) as ct:
+        assert abs(float(ct.duration) / av.time_base - 3.75) < 0.25   # đúng độ dài vùng, không lệch theo GOP
+
+
+def test_different_resolution_cannot_copy(same_spec, media):
+    clips = [_clip(same_spec["p1"], 0, 3000, True), _clip(media["v2"], 3000, 3000, True)]   # 64x48 và 96x64
+    jobs = _jobs(clips, "media_copy", None, None)
+    dst = str(same_spec["dir"] / "diffres.mp4")
+    ok, res, info = media_merge.export_merged(jobs, "media_copy", dst)
+    assert ok, res
+    assert info["method"] == "reencode"
+
+
+def test_muted_track_forces_reencode_not_wrong_copy(same_spec):
+    clips = [_clip(same_spec["p1"], 0, 3000, True), _clip(same_spec["p2"], 3000, 3000, True)]
+    jobs = _jobs(clips, "media_copy", None, None)
+    dst = str(same_spec["dir"] / "mutedcopy.mp4")
+    ok, res, info = media_merge.export_merged(jobs, "media_copy", dst, audible=lambda j: j["path"] != same_spec["p1"])
+    assert ok, res
+    assert info["method"] == "reencode"
+    assert _rms(_decode_audio(dst), 0.2, 2.8) < 0.02      # clip 1 bị tắt tiếng thật sự

@@ -2,8 +2,10 @@
 """
 Xuất media GỘP theo vùng In/Out: nhiều clip video / nhiều file âm thanh trong vùng -> MỘT tệp đúng giờ timeline.
 
-Không phụ thuộc Qt (chạy trong worker thread, dùng được từ CLI). Khác với cắt Stream Copy từng clip, bản gộp phải
-dựng lại (re-encode) vì mỗi nguồn có codec/độ phân giải/tốc độ khung khác nhau:
+Không phụ thuộc Qt (chạy trong worker thread, dùng được từ CLI). Hai đường:
+  - NHANH + KHÔNG MẤT CHẤT LƯỢNG (copy_plan / _copy_concat): các clip xếp khít, cùng codec/độ phân giải/fps, dùng nguyên
+    clip (hoặc cắt đúng keyframe) -> chỉ nối gói tin, không giải mã lại: vài giây cho cả giờ phim, đúng từng bit.
+  - CHÍNH XÁC MỌI TRƯỜNG HỢP (dựng lại): khi có chồng lớp, khe trống, đổi tốc độ, khác thông số hoặc mép vùng cắt giữa GOP:
   - Âm thanh: mọi clip nghe được (track không tắt tiếng) được cộng vào một bộ đệm 48kHz stereo đặt đúng vị trí timeline,
     chỗ trống là im lặng, clip đổi tốc độ được co giãn giữ cao độ (WSOLA). Bộ đệm nằm trên đĩa (memmap) nên vùng dài
     hàng giờ vẫn không tốn RAM.
@@ -253,6 +255,42 @@ class _VideoReader:
             pass
 
 
+_ENCODER_CACHE: dict = {}
+
+
+def pick_h264_encoder() -> str:
+    """Encoder H.264 nhanh nhất mở được trên máy này: NVENC > QSV > AMF > libx264 (thử mở thật, cache kết quả)."""
+    if "name" not in _ENCODER_CACHE:
+        chosen = "libx264"
+        for name in ("h264_nvenc", "h264_qsv", "h264_amf", "libx264"):
+            try:
+                c = av.CodecContext.create(name, "w")
+                c.width, c.height, c.pix_fmt = 1280, 720, "yuv420p"
+                c.time_base, c.framerate, c.bit_rate = Fraction(1, 30), Fraction(30, 1), 8_000_000
+                c.open()
+                chosen = name
+                break
+            except Exception:
+                continue
+        _ENCODER_CACHE["name"] = chosen
+    return _ENCODER_CACHE["name"]
+
+
+def _encoder_options(name: str, W: int, H: int) -> dict:
+    if name == "h264_nvenc":
+        return {"preset": "p4", "rc": "vbr", "cq": "19", "b": "0"}
+    if name == "libx264":
+        return {"crf": "18", "preset": "veryfast"}
+    return {}
+
+
+def _to_yuv(frame, W: int, H: int):
+    """Khung hình -> yuv420p đúng WxH. Cùng tỷ lệ thì chỉ scale (không qua RGB, nhanh nhiều lần); khác tỷ lệ thì viền đen."""
+    if abs(frame.width * H - frame.height * W) <= max(frame.width, frame.height):
+        return frame.reformat(width=W, height=H, format="yuv420p")
+    return av.VideoFrame.from_ndarray(_canvas(frame, W, H), format="rgb24").reformat(format="yuv420p")
+
+
 def _canvas(frame, W: int, H: int) -> np.ndarray:
     scale = min(W / frame.width, H / frame.height)
     w, h = max(2, int(frame.width * scale) // 2 * 2), max(2, int(frame.height * scale) // 2 * 2)
@@ -299,16 +337,20 @@ def _render_video(vjobs: list[dict], buf: Optional[_MixBuffer], dst: str, t0: in
 
     ext = os.path.splitext(dst)[1].lower()
     with av.open(dst, "w", options={"movflags": "+faststart"} if ext in (".mp4", ".mov", ".m4v") else {}) as ct:
+        enc_name = pick_h264_encoder()
         try:
-            vs = ct.add_stream("libx264", rate=rate)
-            vs.options = {"crf": "18", "preset": "veryfast"}
+            vs = ct.add_stream(enc_name, rate=rate)
+            vs.options = _encoder_options(enc_name, W, H)
+            if enc_name != "libx264":
+                vs.bit_rate = int(max(4e6, 14e6 * W * H / (1920 * 1080)))
         except Exception:
             vs = ct.add_stream("mpeg4", rate=rate)
         vs.width, vs.height, vs.pix_fmt = W, H, "yuv420p"
+        vs.thread_type = "AUTO"
         aenc = _AudioEncoder(ct, "aac") if buf is not None else None
 
         readers: dict[int, _VideoReader] = {}
-        black = np.zeros((H, W, 3), dtype=np.uint8)
+        black = av.VideoFrame.from_ndarray(np.zeros((H, W, 3), dtype=np.uint8), format="rgb24").reformat(format="yuv420p")
         seg_i = 0
         audio_iter = buf.blocks() if buf is not None else None
         fps_i = max(1, int(round(float(rate))))
@@ -318,7 +360,7 @@ def _render_video(vjobs: list[dict], buf: Optional[_MixBuffer], dst: str, t0: in
                 while seg_i < len(segs) - 1 and t >= segs[seg_i][1]:
                     seg_i += 1
                 job = segs[seg_i][2] if segs and segs[seg_i][0] <= t < segs[seg_i][1] else None
-                img = black
+                vf = black
                 if job is not None:
                     rd = readers.get(id(job))
                     if rd is None:
@@ -326,8 +368,7 @@ def _render_video(vjobs: list[dict], buf: Optional[_MixBuffer], dst: str, t0: in
                     m_s = (int(job["s"]) + (t - int(job["g1"])) * float(job.get("speed", 1.0) or 1.0)) / 1000.0
                     fr = rd.frame_at(m_s)
                     if fr is not None:
-                        img = _canvas(fr, W, H)
-                vf = av.VideoFrame.from_ndarray(img, format="rgb24")
+                        vf = _to_yuv(fr, W, H)
                 vf.pts = i
                 vf.time_base = 1 / rate
                 for pkt in vs.encode(vf):
@@ -358,6 +399,142 @@ def _take_audio(it, n: Optional[int]):
             return
         got += len(blk)
         yield blk
+
+
+# ======================================================================
+# Đường NHANH: nối gói tin (không giải mã / mã hoá lại)
+# ======================================================================
+_COPY_TOL_MS = 60                       # Sai số cho "xếp khít" / "đúng mép clip" (~1.5 khung hình)
+_MP4_VIDEO = {"h264", "hevc", "mpeg4", "av1"}
+_MP4_AUDIO = {"aac", "mp3", "ac3", "alac"}
+_TS = Fraction(1, 90000)
+
+
+def _stream_signature(path: str) -> Optional[tuple]:
+    """(video, audio): các thông số bắt buộc giống nhau thì mới nối gói tin được."""
+    try:
+        with av.open(path) as ct:
+            v = next((x for x in ct.streams if x.type == "video"), None)
+            a = next((x for x in ct.streams if x.type == "audio"), None)
+            vsig = (v.codec_context.name, v.codec_context.width, v.codec_context.height,
+                    v.codec_context.pix_fmt, round(float(v.average_rate or 0), 2)) if v else None
+            asig = (a.codec_context.name, a.codec_context.sample_rate, a.codec_context.layout.name) if a else None
+            return vsig, asig
+    except Exception:
+        return None
+
+
+def _keyframe_start(path: str, s_ms: int) -> Optional[float]:
+    """Giờ (giây) của keyframe mà việc cắt tại s_ms sẽ bắt đầu; None nếu s_ms không nằm đúng keyframe."""
+    if s_ms <= _COPY_TOL_MS:
+        return 0.0
+    try:
+        with av.open(path) as ct:
+            v = next(x for x in ct.streams if x.type == "video")
+            ct.seek(int(s_ms / 1000.0 / v.time_base), stream=v, backward=True)
+            for pkt in ct.demux(v):
+                if pkt.dts is None or pkt.pts is None:
+                    continue
+                if pkt.is_keyframe:
+                    kt = float(pkt.pts * v.time_base)
+                    return kt if abs(s_ms / 1000.0 - kt) * 1000.0 <= _COPY_TOL_MS else None
+    except Exception:
+        return None
+    return None
+
+
+def copy_plan(jobs: list[dict], mode: str, dst: str, t0: int, t1: int,
+              audible: Optional[JobFn] = None, layer_of: Optional[JobFn] = None) -> Optional[list[dict]]:
+    """
+    Danh sách job (đã xếp theo thời gian, kèm "kt" = giờ keyframe bắt đầu) nếu có thể NỐI GÓI TIN mà vẫn chính xác;
+    None nếu phải dựng lại. Điều kiện: chỉ video(+audio) xếp khít không chồng/khe, tốc độ 1, cùng codec & thông số,
+    mỗi clip dùng trọn đến cuối và mép đầu rơi đúng keyframe (hoặc đầu clip), codec hợp với đuôi tệp.
+    """
+    if mode not in ("media_copy", "video_only") or not jobs:
+        return None
+    layer_fn = layer_of or (lambda j: 0)
+    plan = sorted(jobs, key=lambda j: int(j["g1"]))
+    keep_audio = mode == "media_copy"
+    ext = os.path.splitext(dst)[1].lower()
+    mp4_like = ext in (".mp4", ".mov", ".m4v")
+    if ext not in (".mp4", ".mov", ".m4v", ".mkv"):
+        return None
+    sig0 = None
+    for j in plan:
+        probe = j.get("probe") or {}
+        if not probe.get("has_video") or layer_fn(j) is None or abs(float(j.get("speed", 1.0) or 1.0) - 1.0) > 1e-3:
+            return None
+        if keep_audio and (not probe.get("has_audio") or (audible is not None and not audible(j))):
+            return None
+        sig = _stream_signature(j["path"])
+        if sig is None or sig[0] is None or (keep_audio and sig[1] is None):
+            return None
+        sig = (sig[0], sig[1] if keep_audio else None)
+        if sig0 is None:
+            sig0 = sig
+            if mp4_like and (sig[0][0] not in _MP4_VIDEO or (keep_audio and sig[1][0] not in _MP4_AUDIO)):
+                return None
+        elif sig != sig0:
+            return None
+    if abs(int(plan[0]["g1"]) - t0) > _COPY_TOL_MS or abs(int(plan[-1]["g2"]) - t1) > _COPY_TOL_MS:
+        return None
+    for a, b in zip(plan, plan[1:]):
+        if abs(int(b["g1"]) - int(a["g2"])) > _COPY_TOL_MS:
+            return None
+    out: list[dict] = []
+    for j in plan:
+        dur = int((j.get("probe") or {}).get("duration_ms", 0) or 0)
+        if dur <= 0 or int(j["e"]) < dur - _COPY_TOL_MS:
+            return None                       # mép cuối cắt giữa clip: gói tin B/P phía sau không cắt sạch được
+        kt = _keyframe_start(j["path"], int(j["s"]))
+        if kt is None:
+            return None                       # mép đầu không rơi đúng keyframe: muốn chính xác phải dựng lại
+        out.append({**j, "kt": kt})
+    return out
+
+
+def _copy_concat(plan: list[dict], mode: str, dst: str, progress: Optional[Progress]) -> None:
+    keep_audio = mode == "media_copy"
+    ext = os.path.splitext(dst)[1].lower()
+    with av.open(dst, "w", options={"movflags": "+faststart"} if ext in (".mp4", ".mov", ".m4v") else {}) as out:
+        with av.open(plan[0]["path"]) as first:
+            v0 = next(x for x in first.streams if x.type == "video")
+            a0 = next((x for x in first.streams if x.type == "audio"), None) if keep_audio else None
+            vout = out.add_stream_from_template(v0)
+            aout = out.add_stream_from_template(a0) if a0 is not None else None
+        offset = 0.0
+        for n, j in enumerate(plan):
+            start_s = float(j["kt"])
+            vend = aend = 0.0
+            with av.open(j["path"]) as ct:
+                v = next(x for x in ct.streams if x.type == "video")
+                a = next((x for x in ct.streams if x.type == "audio"), None) if aout is not None else None
+                if start_s > 0:
+                    ct.seek(int(start_s / v.time_base), stream=v, backward=True)
+                for pkt in ct.demux(*([v] + ([a] if a is not None else []))):
+                    if pkt.dts is None:
+                        continue
+                    st = pkt.stream
+                    tb = st.time_base
+                    pts_s = float((pkt.pts if pkt.pts is not None else pkt.dts) * tb)
+                    if pts_s < start_s - 1e-4:
+                        continue              # gói audio / B-frame mở GOP nằm trước điểm bắt đầu
+                    dts_s = float(pkt.dts * tb)
+                    dur_s = float(pkt.duration * tb) if pkt.duration else 0.0
+                    if st.type == "video":
+                        vend = max(vend, pts_s - start_s + dur_s)
+                        pkt.stream = vout
+                    else:
+                        aend = max(aend, pts_s - start_s + dur_s)
+                        pkt.stream = aout
+                    pkt.time_base = _TS
+                    pkt.pts = int(round((pts_s - start_s + offset) * 90000))
+                    pkt.dts = int(round((dts_s - start_s + offset) * 90000))
+                    pkt.duration = int(round(dur_s * 90000))
+                    out.mux(pkt)
+            offset += max(vend, aend)         # cả hai luồng dời cùng một mốc nên hình/tiếng không trôi lệch qua chỗ nối
+            if progress:
+                progress((n + 1) / len(plan), "Đang nối clip (không dựng lại)...")
 
 
 # ======================================================================
@@ -397,6 +574,23 @@ def export_merged(
     vjobs = [j for j in jobs if want_video and (j.get("probe") or {}).get("has_video") and layer_fn(j) is not None]
     if want_video and not vjobs:
         return False, "Không có clip video hiển thị trong vùng đã chọn.", info
+
+    # Đường nhanh: nối gói tin khi đủ điều kiện chính xác; lỗi bất kỳ thì rơi xuống dựng lại.
+    try:
+        plan = copy_plan(jobs, mode, dst, t0, t1, audible, layer_fn)
+        if plan:
+            _copy_concat(plan, mode, dst, progress)
+            info["method"] = "copy"
+            if progress:
+                progress(1.0, "Hoàn tất")
+            return True, dst, info
+    except Exception as ex:
+        logger.warning(f"[MergeExport] Nối gói tin không được ({ex}), chuyển sang dựng lại.")
+        try:
+            os.remove(dst)
+        except OSError:
+            pass
+    info["method"] = "reencode"
 
     buf: Optional[_MixBuffer] = None
     try:

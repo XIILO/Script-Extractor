@@ -2979,8 +2979,9 @@ class AppWindow(QMainWindow):
         box.setWindowTitle("Xuất nhiều clip")
         box.setText(f"Vùng đã chọn có {n_clips} clip. Bạn muốn xuất thế nào?")
         box.setInformativeText(
-            "Gộp: ghép đúng vị trí trên timeline thành 1 tệp (trộn mọi âm thanh, lớp video trên cùng được lấy, "
-            "dựng lại nên lâu hơn).\nTách: mỗi clip 1 tệp, giữ nguyên chất lượng gốc (Stream Copy)."
+            "Gộp: ghép đúng vị trí trên timeline thành 1 tệp. Clip xếp khít cùng thông số thì nối thẳng trong vài giây, "
+            "không giảm chất lượng; ngược lại tự dựng lại cho chính xác (trộn âm thanh, lớp video trên cùng).\n"
+            "Tách: mỗi clip 1 tệp, giữ nguyên chất lượng gốc (Stream Copy)."
         )
         merge_btn = box.addButton("Gộp thành 1 tệp", QMessageBox.ButtonRole.AcceptRole)
         split_btn = box.addButton("Tách từng tệp", QMessageBox.ButtonRole.ActionRole)
@@ -3041,14 +3042,15 @@ class AppWindow(QMainWindow):
                 event_bus.notify.emit("error", f"Không xuất được bản gộp: {res}", 4500)
                 return
             name = os.path.basename(res)
+            how = "nối nhanh, giữ nguyên chất lượng" if info.get("method") == "copy" else "đã dựng lại"
             if with_captions:
                 srt_path = os.path.splitext(res)[0] + ".srt"
                 if self._export_timeline_captions(info["t0"], info["t1"], "srt", origin_ms=info["t0"], path=srt_path):
-                    event_bus.notify.emit("success", f"Đã gộp {len(jobs)} clip -> {name} + phụ đề .srt khớp nhau", 4000)
+                    event_bus.notify.emit("success", f"Đã gộp {len(jobs)} clip ({how}) -> {name} + phụ đề .srt khớp nhau", 4000)
                 else:
                     event_bus.notify.emit("warning", f"Đã gộp {name} nhưng vùng này không có phụ đề.", 3500)
             else:
-                event_bus.notify.emit("success", f"Đã gộp {len(jobs)} clip -> {name}", 3500)
+                event_bus.notify.emit("success", f"Đã gộp {len(jobs)} clip ({how}) -> {name}", 3500)
 
         def _failed(err: Exception):
             self._media_export_busy = False
@@ -3058,7 +3060,7 @@ class AppWindow(QMainWindow):
 
         self._media_export_busy = True
         self.media_studio.audio_station.timeline_canvas.set_media_export_busy(True)
-        self._show_activity(f"Đang gộp {len(jobs)} clip thành 1 tệp (dựng lại, có thể mất vài phút)...", PROGRESS_BUSY)
+        self._show_activity(f"Đang gộp {len(jobs)} clip thành 1 tệp...", PROGRESS_BUSY)
         run_in_background(_worker, _done, _failed)
 
     def _export_selected_captions(self, block_indices: set[int], fmt: str, rebase: bool = False):
