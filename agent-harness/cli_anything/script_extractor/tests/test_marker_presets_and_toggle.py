@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+"""Phím gộp 1 nút (In/Out, Marker vùng) và CRUD preset Marker vùng."""
+from __future__ import annotations
+
+from PySide6.QtWidgets import QApplication
+
+from src.core.marker_presets import (
+    MAX_PRESETS, add_preset, delete_preset, sanitize_presets, update_preset,
+)
+from src.core.system_settings import DEFAULT_SHORTCUTS, SystemSettingsManager
+from src.ui.components.media_studio_panel import MediaStudioPanel
+from src.ui.components.system_settings_dialog import SHORTCUT_LABELS
+from src.ui.theme import APP_QSS
+from src.ui.theme_manager import theme
+
+
+def _get_app() -> QApplication:
+    app = QApplication.instance() or QApplication([])
+    if not getattr(theme, "_installed", False):
+        theme.install(app, APP_QSS, "light")
+    return app
+
+
+_KEEP: list = []  # giữ panel sống: canvas con bị xoá cùng panel nếu panel bị thu hồi
+
+
+def _canvas():
+    _get_app()
+    studio = MediaStudioPanel()
+    _KEEP.append(studio)
+    canvas = studio.audio_station.timeline_canvas
+    canvas.set_duration(20000)
+    canvas.edit_marker = lambda *a, **k: False  # ] mở hộp thoại modal; test không được chặn ở exec()
+    return canvas
+
+
+def test_toggle_shortcuts_registered_unassigned_by_default():
+    for key in ("toggle_in_out", "toggle_marker_region"):
+        assert DEFAULT_SHORTCUTS[key] == ""  # không chiếm phím của người dùng
+        assert key in SHORTCUT_LABELS
+
+
+def test_toggle_in_out_cycles_in_then_out_then_restarts():
+    c = _canvas()
+    c.toggle_mark_in_out(2000)
+    assert (c.mark_in, c.mark_out) == (2000, None)
+    c.toggle_mark_in_out(5000)
+    assert (c.mark_in, c.mark_out) == (2000, 5000)
+    c.toggle_mark_in_out(8000)  # đủ cặp -> vòng mới bằng In, Out cũ bị bỏ
+    assert (c.mark_in, c.mark_out) == (8000, None)
+
+
+def test_toggle_in_out_before_in_replaces_in_instead_of_dropping_it():
+    c = _canvas()
+    c.toggle_mark_in_out(5000)
+    c.toggle_mark_in_out(3000)  # nằm trước In: đặt lại In, không xoá In như set_mark_out
+    assert (c.mark_in, c.mark_out) == (3000, None)
+
+
+def test_toggle_marker_region_creates_range_on_second_press():
+    c = _canvas()
+    assert c.toggle_marker_region(1000) == ""
+    assert c._pending_marker_in == 1000
+    assert c.toggle_marker_region(1000)  # trùng vị trí -> báo, giữ In
+    assert c._pending_marker_in == 1000
+    assert c.toggle_marker_region(4000) == ""
+    assert c._pending_marker_in is None
+    assert [(m["start"], m["end"]) for m in c.sequence.markers] == [(1000, 4000)]
+
+
+def test_preset_crud_rules():
+    ps: list[dict] = []
+    assert add_preset(ps, "  Lỗi chính tả ", "#f00", "sửa") == ""
+    assert add_preset(ps, "lỗi chính tả")  # trùng tên không phân biệt hoa/thường
+    assert add_preset(ps, "   ")
+    assert update_preset(ps, "Lỗi chính tả", color="#0f0", note="x") == ""
+    assert ps[0] == {"name": "Lỗi chính tả", "color": "#0f0", "note": "x"}
+    add_preset(ps, "B")
+    assert update_preset(ps, "B", new_name="lỗi chính tả")  # đổi tên trùng preset khác
+    assert update_preset(ps, "B", new_name="C") == "" and ps[1]["name"] == "C"
+    assert update_preset(ps, "không có", note="y")
+    assert delete_preset(ps, "c") and not delete_preset(ps, "c")
+    for i in range(MAX_PRESETS):
+        add_preset(ps, f"p{i}")
+    assert len(ps) == MAX_PRESETS and add_preset(ps, "thừa")
+
+
+def test_sanitize_presets_tolerates_hand_edited_json():
+    raw = [{"name": "A", "color": 5, "note": None}, {"name": "a"}, {"name": ""}, "x", {"color": "#fff"}]
+    assert sanitize_presets(raw) == [{"name": "A", "color": "5", "note": ""}]
+    assert sanitize_presets("rác") == []
+    assert SystemSettingsManager._coerce("marker_presets", None) == []
+
+
+def test_apply_preset_and_create_from_in_out_is_single_marker():
+    c = _canvas()
+    preset = {"name": "Sửa lời", "color": "#123456", "note": "xem lại"}
+    c.set_mark_in(1000)
+    c.set_mark_out(3000)
+    assert c.create_range_marker_from_preset(preset) == ""
+    (m,) = c.sequence.markers
+    assert (m["name"], m["color"], m["note"], m["start"], m["end"]) == ("Sửa lời", "#123456", "xem lại", 1000, 3000)
+    # Preset không có màu thì giữ màu marker hiện có
+    keep = m["color"]
+    assert c.apply_marker_preset({"name": "Khác", "color": "", "note": ""}, [(m, None)]) == ""
+    assert m["color"] == keep and m["name"] == "Khác"
+    # Chưa đặt In/Out thì báo lý do và không tạo marker
+    c.clear_marks()
+    assert c.create_range_marker_from_preset(preset)
+    assert len(c.sequence.markers) == 1

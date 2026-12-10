@@ -111,6 +111,8 @@ SHORTCUT_GROUPS = (
         ("add_marker", "Thêm marker tại playhead (đang chọn clip: marker của clip)"),
         ("marker_in", "Đặt điểm đầu Marker vùng tại playhead (Marker In)"),
         ("marker_out", "Đặt điểm cuối Marker vùng tại playhead (Marker Out) và tạo vùng"),
+        ("toggle_in_out", "Gộp 1 phím: bấm lần 1 đặt điểm In, lần 2 đặt điểm Out"),
+        ("toggle_marker_region", "Gộp 1 phím: bấm lần 1 Marker In, lần 2 Marker Out và tạo vùng"),
         ("next_marker", "Nhảy tới marker sau"),
         ("prev_marker", "Nhảy về marker trước"),
     )),

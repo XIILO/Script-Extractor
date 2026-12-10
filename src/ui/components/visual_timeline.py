@@ -2239,6 +2239,12 @@ class VisualTimelineCanvas(QWidget):
         err, _ = self._create_range_marker(t_in, t_out, open_dialog=open_dialog)
         return err
 
+    def toggle_marker_region(self, ms: int | None = None) -> str:
+        """1 phím thay cho [ và ]: chưa có Marker In thì đặt In, có rồi thì chốt Out và tạo vùng."""
+        if self._pending_marker_in is None:
+            return self.set_marker_in(ms)
+        return self.set_marker_out(ms)
+
     def set_caption_mark_in(self, ms: int | None = None) -> str:
         """Phím 1: đặt điểm đầu (Mark In) cho khối phụ đề mới tại playhead trên track phụ đề đang chọn."""
         if self._guard_edit_lock():
@@ -2403,6 +2409,115 @@ class VisualTimelineCanvas(QWidget):
         self.markers_changed.emit()
         return True
 
+    # ---------------- Preset Marker vùng (CRUD) ----------------
+    @staticmethod
+    def _marker_presets() -> list[dict]:
+        from src.core.system_settings import SystemSettingsManager
+        return SystemSettingsManager().settings.marker_presets
+
+    @staticmethod
+    def _save_marker_presets():
+        from src.core.system_settings import SystemSettingsManager
+        SystemSettingsManager().save()
+
+    def _apply_preset_to_marker(self, m: dict, preset: dict):
+        m["name"] = preset["name"]
+        if preset.get("color"):
+            m["color"] = preset["color"]
+        m["note"] = preset.get("note", "")
+
+    def apply_marker_preset(self, preset: dict, entries: list | None = None, begin: bool = True) -> str:
+        """Áp preset (tên/màu/ghi chú) lên các marker đã chọn, bỏ qua marker đang khoá."""
+        entries = list(self.selected_markers if entries is None else entries)
+        targets = [(m, c) for m, c in entries if not self._is_marker_locked(m, c)]
+        if not targets:
+            return "Marker đang bị khoá — mở khoá trước khi áp preset."
+        if begin:
+            self.edit_begin.emit()
+        for m, _c in targets:
+            self._apply_preset_to_marker(m, preset)
+        self.update()
+        self.markers_changed.emit()
+        return ""
+
+    def create_range_marker_from_preset(self, preset: dict) -> str:
+        """Tạo Marker vùng theo In/Out rồi áp preset ngay (cùng 1 bước Undo)."""
+        err = self.add_marker(use_in_out=True)
+        if err:
+            return err
+        return self.apply_marker_preset(preset, list(self.selected_markers), begin=False)
+
+    def _prompt_preset_name(self, title: str, default: str = "") -> str | None:
+        from PySide6.QtWidgets import QInputDialog
+        text, ok = QInputDialog.getText(self, title, "Tên preset:", text=default)
+        return text.strip() if ok else None
+
+    def _preset_result(self, err: str, ok_msg: str):
+        event_bus.notify.emit("warning" if err else "success", err or ok_msg, 2200)
+
+    def save_marker_as_preset(self, m: dict):
+        from src.core.marker_presets import add_preset
+        name = self._prompt_preset_name("Lưu preset Marker vùng", (m.get("name") or "").strip())
+        if name is None:
+            return
+        err = add_preset(self._marker_presets(), name, m.get("color", ""), m.get("note", ""))
+        if not err:
+            self._save_marker_presets()
+        self._preset_result(err, f"Đã lưu preset “{name}”.")
+
+    def update_marker_preset(self, name: str, m: dict):
+        from src.core.marker_presets import update_preset
+        err = update_preset(self._marker_presets(), name, color=m.get("color", ""), note=m.get("note", ""))
+        if not err:
+            self._save_marker_presets()
+        self._preset_result(err, f"Đã cập nhật preset “{name}” theo marker này.")
+
+    def rename_marker_preset(self, name: str):
+        from src.core.marker_presets import update_preset
+        new_name = self._prompt_preset_name("Đổi tên preset", name)
+        if new_name is None or new_name == name:
+            return
+        err = update_preset(self._marker_presets(), name, new_name=new_name)
+        if not err:
+            self._save_marker_presets()
+        self._preset_result(err, f"Đã đổi tên preset thành “{new_name}”.")
+
+    def delete_marker_preset(self, name: str):
+        from src.core.marker_presets import delete_preset
+        if delete_preset(self._marker_presets(), name):
+            self._save_marker_presets()
+            self._preset_result("", f"Đã xoá preset “{name}”.")
+
+    def _add_marker_preset_menu(self, mk_sub, m: dict, is_locked: bool):
+        """Menu con Preset trong menu Marker: chọn để áp, lưu mới / cập nhật / đổi tên / xoá."""
+        from PySide6.QtWidgets import QMenu
+        from src.ui.icons import get_icon
+        presets = self._marker_presets()
+        sub = QMenu(f"Preset marker vùng ({len(presets)})" if presets else "Preset marker vùng (trống)", mk_sub)
+        sub.setIcon(get_icon("tag", "#48484a"))
+        mk_sub.addMenu(sub)
+        for p in presets:
+            act = sub.addAction(p["name"], lambda p=p: self._notify_if(self.apply_marker_preset(p)))
+            act.setEnabled(not is_locked)
+        if presets:
+            sub.addSeparator()
+        sub.addAction("Lưu marker này làm preset mới…", lambda: self.save_marker_as_preset(m))
+        for title, handler in (
+            ("Cập nhật preset từ marker này", lambda n: self.update_marker_preset(n, m)),
+            ("Đổi tên preset", self.rename_marker_preset),
+            ("Xoá preset", self.delete_marker_preset),
+        ):
+            manage = QMenu(title, sub)
+            sub.addMenu(manage)
+            manage.setEnabled(bool(presets))
+            for p in presets:
+                manage.addAction(p["name"], lambda n=p["name"], h=handler: h(n))
+
+    @staticmethod
+    def _notify_if(msg: str):
+        if msg:
+            event_bus.notify.emit("warning", msg, 2200)
+
     def _delete_marker(self, m: dict, clip: dict | None):
         if self._is_marker_locked(m, clip):
             event_bus.notify.emit("warning", "Marker đang bị khoá — mở khoá trước khi xoá.", 1800)
@@ -2457,6 +2572,7 @@ class VisualTimelineCanvas(QWidget):
             "Mở khoá marker" if m.get("locked") else "Khoá marker",
             lambda: self.toggle_marker_locked(m, clip),
         )
+        self._add_marker_preset_menu(mk_sub, m, is_locked)
         if clip is None:
             host_clip = next(
                 (c for c in self.sequence.audio_main.clips if c["start_ms"] <= g1 and g2 <= c["end_ms"]),
@@ -3255,6 +3371,17 @@ class VisualTimelineCanvas(QWidget):
             event_bus.notify.emit("info", f"Đã đặt điểm Out tại {self._fmt_ms(val)} (đặt lại điểm In bằng phím I).", 1800)
         self.update()
 
+    def toggle_mark_in_out(self, ms: int | None = None):
+        """1 phím thay cho I và O: lần 1 đặt In, lần 2 đặt Out; đủ cặp thì lần kế bắt đầu vòng mới bằng In."""
+        pos = int(self.current_pos_ms if ms is None else ms)
+        if self.mark_in is None or self.has_in_out() or pos <= self.mark_in:
+            # pos <= In: Out phải sau In, nên coi là đặt lại In thay vì xoá In như set_mark_out
+            if self.has_in_out():
+                self.mark_out = None
+            self.set_mark_in(ms)
+        else:
+            self.set_mark_out(ms)
+
     def clear_mark_in(self):
         self.mark_in = None
         self.update()
@@ -3491,6 +3618,15 @@ class VisualTimelineCanvas(QWidget):
             lambda: self.add_marker(use_in_out=True),
         )
         act_mk.setEnabled(has_io and not mk_locked)
+
+        presets = self._marker_presets()
+        if presets:
+            preset_menu = QMenu("Tạo marker vùng từ preset", target_menu)
+            preset_menu.setIcon(get_icon("tag", "#48484a"))
+            preset_menu.setEnabled(has_io and not mk_locked)
+            target_menu.addMenu(preset_menu)
+            for p in presets:
+                preset_menu.addAction(p["name"], lambda p=p: self._notify_if(self.create_range_marker_from_preset(p)))
 
         # XOÁ điểm In/Out: luôn là dòng cuối cùng của menu
         if has_marks:

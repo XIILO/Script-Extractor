@@ -26,8 +26,8 @@ def test_caption_mark_shortcuts_registered_without_conflict():
     assert DEFAULT_SHORTCUTS["caption_mark_out"] == "3"
     assert "caption_mark_in" in SHORTCUT_LABELS
     assert "caption_mark_out" in SHORTCUT_LABELS
-    # Không trùng với bất kỳ phím tắt mặc định nào khác
-    seqs = list(DEFAULT_SHORTCUTS.values())
+    # Không trùng với bất kỳ phím tắt mặc định nào khác (chuỗi rỗng = chưa gán, không tính)
+    seqs = [v for v in DEFAULT_SHORTCUTS.values() if v]
     assert len(seqs) == len(set(seqs))
 
 

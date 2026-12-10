@@ -71,6 +71,9 @@ DEFAULT_SHORTCUTS: Dict[str, str] = {
     "add_marker": "M",
     "marker_in": "[",
     "marker_out": "]",
+    # Phím gộp 1 nút (bấm lần 1 = In, lần 2 = Out); mặc định trống để không chiếm phím của người dùng
+    "toggle_in_out": "",
+    "toggle_marker_region": "",
     "next_marker": "Shift+M",
     "prev_marker": "Ctrl+Shift+M",
     # Tác vụ & Điều hướng
@@ -171,6 +174,8 @@ class SystemSettings:
     preprocess_highpass: bool = False
     preprocess_denoise: bool = False
     shortcuts: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SHORTCUTS))
+    # Preset Marker vùng: [{"name", "color", "note"}] — CRUD ở menu chuột phải timeline
+    marker_presets: List[Dict[str, str]] = field(default_factory=list)
     recent_projects: List[str] = field(default_factory=list)  # Đường dẫn .sesproj, mới mở nhất trước (trang chủ)
     dashboard_layout: str = "block"       # 'block' | 'list' trên giao diện chính dự án
     update_manifest_url: str = "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json"
@@ -242,6 +247,9 @@ class SystemSettingsManager:
             if isinstance(value, dict):
                 merged.update({str(a): str(s) for a, s in value.items()})
             return merged
+        if key == "marker_presets":
+            from src.core.marker_presets import sanitize_presets
+            return sanitize_presets(value)
         if key == "rechunk_config":
             merged = dict(DEFAULT_RECHUNK_CONFIG)
             if isinstance(value, dict):

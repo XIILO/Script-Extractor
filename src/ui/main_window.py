@@ -486,6 +486,8 @@ class AppWindow(QMainWindow):
             ("add_marker", lambda: self._timeline_trim(lambda c: c.add_marker()), True, False),
             ("marker_in", lambda: self._timeline_trim(lambda c: c.set_marker_in()), True, False),
             ("marker_out", lambda: self._timeline_trim(lambda c: c.set_marker_out()), True, False),
+            ("toggle_in_out", lambda: station.timeline_canvas.toggle_mark_in_out(), True, False),
+            ("toggle_marker_region", lambda: self._timeline_trim(lambda c: c.toggle_marker_region()), True, False),
             ("next_marker", lambda: self._jump_marker("next"), True, True),
             ("prev_marker", lambda: self._jump_marker("prev"), True, True),
             ("page_media", lambda: (self.show_workspace(), self._show_page(0)), False, False),
