@@ -54,10 +54,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Build Hot-Update patch & manifest
-        run: |
-          python tools/build_patch.py \
-            --version "${{ steps.meta.outputs.version }}" \
-            --notes "${{ steps.meta.outputs.notes }}"
+        # Ghi chú đi qua biến môi trường, KHÔNG nội suy thẳng vào lệnh shell: nội dung commit có dấu " ` $ vẫn an toàn.
+        env:
+          PATCH_VERSION: ${{ steps.meta.outputs.version }}
+          PATCH_NOTES: ${{ steps.meta.outputs.notes }}
+        run: python tools/build_patch.py --version "$PATCH_VERSION" --notes "$PATCH_NOTES"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
