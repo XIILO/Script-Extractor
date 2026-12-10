@@ -1,0 +1,152 @@
+{
+  "version": "1.0",
+  "model": "typesafe/jev-latest",
+  "confidence_threshold": 0.65,
+  "max_files_per_route": 4,
+  "task_types": {
+    "crud": {
+      "label": "CRUD / Dữ liệu & Trạng thái",
+      "description": "Thêm, đọc, sửa, xóa dự án (.sesproj), preset, metadata, phụ đề, xuất/nhập tệp hoặc cài đặt hệ thống."
+    },
+    "bugfix": {
+      "label": "Bắt lỗi & Sửa lỗi",
+      "description": "Sửa lỗi logic, crash, treo UI, sai mốc thời gian, lỗi giải mã media, lỗi cập nhật hoặc hồi quy."
+    },
+    "optimize": {
+      "label": "Tối ưu & Refactor",
+      "description": "Tăng tốc CPU/RAM/I/O, tách module lớn, giảm độ trễ, cải thiện thread/cache mà không đổi hành vi đầu ra."
+    },
+    "ui": {
+      "label": "Giao diện & Trải nghiệm",
+      "description": "Cập nhật bố cục widget/card, QSS Light/Dark theme, menu ngữ cảnh, phím tắt, timeline canvas."
+    }
+  },
+  "module_groups": {
+    "core_state": {
+      "label": "Lõi dữ liệu, Sequence & Cài đặt (src/core/*)",
+      "files": [
+        "src/core/types.py",
+        "src/core/sequence.py",
+        "src/core/system_settings.py",
+        "src/core/task_manager.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_core.py"
+      ]
+    },
+    "audio_media": {
+      "label": "Giải mã Audio/Video, Sóng âm & Phát Streaming (src/audio/*)",
+      "files": [
+        "src/audio/media_io.py",
+        "src/audio/streaming_audio.py",
+        "src/audio/audio_engine.py",
+        "src/audio/envelope.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_pcm_waveform_fix.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_wave_resume_mms_cpu_updater.py"
+      ]
+    },
+    "ai_engines": {
+      "label": "Whisper GPU, FireRedVAD & MMS-300M CPU (src/engines/*)",
+      "files": [
+        "src/engines/whisper_engine.py",
+        "src/engines/ctc_aligner.py",
+        "src/engines/firered_vad.py",
+        "src/engines/ort_providers.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_mms_advanced_precision.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_multilingual_mms_hybrid.py"
+      ]
+    },
+    "processors_rechunk": {
+      "label": "Rechunk nhịp thở, Căn chỉnh & Định dạng phụ đề (src/processors/*)",
+      "files": [
+        "src/processors/chunk_builder.py",
+        "src/processors/semantic_rechunker.py",
+        "src/processors/acoustic_aligner.py",
+        "src/processors/subtitle_formatter.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_rechunk_performance.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_mms_smart_pacing.py"
+      ]
+    },
+    "services_storage": {
+      "label": "Quản lý Project, Xuất phụ đề/MMS & Cập nhật (src/services/*)",
+      "files": [
+        "src/services/project_service.py",
+        "src/services/subtitle_document_service.py",
+        "src/services/word_timing_store.py",
+        "src/services/updater_service.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_project_management.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_update_jump.py"
+      ]
+    },
+    "ui_timeline_player": {
+      "label": "Timeline Canvas, AudioStation & Xem Video (src/ui/components/*)",
+      "files": [
+        "src/ui/components/visual_timeline.py",
+        "src/ui/components/audio_station_bar.py",
+        "src/ui/components/video_preview.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_caption_mark_in_out.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_wave_resume_mms_cpu_updater.py"
+      ]
+    },
+    "ui_shell_dialogs": {
+      "label": "Cửa sổ chính, Trang chủ, Cài đặt, Export Card & Theme (src/ui/*)",
+      "files": [
+        "src/ui/main_window.py",
+        "src/ui/components/welcome_dashboard.py",
+        "src/ui/components/system_settings_dialog.py",
+        "src/ui/components/script_export_dialog.py",
+        "src/ui/theme.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_script_export_dialog.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_shortcuts_and_veil.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py"
+      ]
+    }
+  },
+  "gates": {
+    "crud": {
+      "label": "Bộ quy tắc CRUD & Dữ liệu",
+      "questions": {
+        "scope_lock": "Phần thay đổi trong git diff có chỉ phục vụ đúng thao tác dữ liệu/CRUD được yêu cầu, không sửa lan sang các module không liên quan không?",
+        "atomic_and_compat": "Mọi thao tác ghi tệp cấu hình/dự án/xuất dữ liệu đều xử lý dữ liệu rỗng/lỗi đường dẫn an toàn, giữ tương thích với định dạng cũ và ghi atomic (.tmp + os.replace) khi cần không?",
+        "signature_preserved": "Tên hàm công khai, tham số mặc định và kiểu dữ liệu trả về được giữ tương thích với các nơi đang gọi trong codebase chứ?"
+      }
+    },
+    "bugfix": {
+      "label": "Bộ quy tắc Bắt lỗi & Sửa lỗi",
+      "questions": {
+        "root_cause_only": "Phần git diff có nhắm thẳng vào nguyên nhân gốc của lỗi được báo, tránh sửa vòng vo hoặc viết lại toàn bộ hàm không liên quan không?",
+        "regression_safe": "Các nhánh biên (None, mảng rỗng, hủy giữa chừng, đóng tài nguyên/thread) và tương thích với caller xung quanh đều đã được bảo toàn chưa?",
+        "no_new_deps_or_secrets": "Thay đổi có sạch thông tin nhạy cảm (API key, mật khẩu), không thêm phụ thuộc bên thứ ba mới làm vỡ RUNTIME_ABI=1 không?"
+      }
+    },
+    "optimize": {
+      "label": "Bộ quy tắc Tối ưu & Refactor",
+      "questions": {
+        "behavior_identical": "Thay đổi tối ưu/refactor có giữ nguyên hành vi nghiệp vụ, chữ ký hàm và cấu trúc dữ liệu đầu ra như trước không?",
+        "resource_safety": "Các luồng nền, bộ đệm cache, vòng lặp hoặc khóa đồng bộ (lock) trong diff đều có giới hạn, điều kiện thoát và giải phóng tài nguyên an toàn chứ?",
+        "no_overengineering": "Giải pháp có gọn gàng, không đẻ thêm tầng trừu tượng phức tạp hoặc phụ thuộc mới không cần thiết không?"
+      }
+    },
+    "ui": {
+      "label": "Bộ quy tắc Giao diện & Theme",
+      "questions": {
+        "theme_tokens": "Giao diện mới/sửa có dùng token màu/style từ theme.py hoặc design_tokens.py (tránh hardcode màu làm hỏng Light/Dark theme) không?",
+        "signal_lifecycle": "Các kết nối tín hiệu Qt (như theme_changed, aboutToQuit) hoặc sự kiện chuột/phím có được dọn dẹp an toàn khi đóng widget không?",
+        "ui_scope_clean": "Thay đổi UI có giữ nguyên tính nhất quán bố cục và không tự ý xóa/đổi menu hoặc phím tắt ngoài phạm vi yêu cầu không?"
+      }
+    }
+  }
+}

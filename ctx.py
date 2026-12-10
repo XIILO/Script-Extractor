@@ -169,6 +169,182 @@ def collect_files_optimized(project_dir: Path, pattern: str = "*.*") -> list[Pat
                 results.append(p)
     return results
 
+# ----------------------------------------------------------------------
+# PROFILE "JEV" - sieu tinh gon cho model ngu canh ~256 token
+# ----------------------------------------------------------------------
+# Thu muc KHONG bao gio la dich sua code cua Jev (test, tai lieu, script dev, du lieu, ban sao luu).
+JEV_EXCLUDE_DIRS = EXCLUDE_DIRS | {
+    "tests", "test", "docs", "Premire_Extention", "tools", "regression",
+    "_backup", "_AI_Context_Export", "config", "profiles", "models", "logs", "cache",
+    "migrations", "scripts", "examples", "__pypackages__",
+}
+# Ten file vo gia tri dinh tuyen (rong / ban sao / giao dien dong goi).
+JEV_EXCLUDE_FILES = {"__init__.py", "conftest.py", "repl_skin.py", "setup.py"}
+JEV_EXCLUDE_SUFFIXES = (" copy.py", "_backup.py", ".bak.py", "_old.py")
+JEV_CONTEXT_TOKENS = 256_000  # tran ngu canh cua Jev (256k token)
+
+
+def is_jev_noise(rel_path: str, include: tuple = ()) -> bool:
+    """True neu file nen bi loai khoi bo ngu canh Jev. `include` = thu muc cap 1 duoc phep quay lai (vd 'tools')."""
+    parts = rel_path.replace("\\", "/").split("/")
+    name = parts[-1]
+    if name in JEV_EXCLUDE_FILES or name.endswith(JEV_EXCLUDE_SUFFIXES):
+        return True
+    return any(d in JEV_EXCLUDE_DIRS and d not in include for d in parts[:-1])
+
+
+def collect_files_for_jev(project_dir: Path, pattern: str = "*.py", include: tuple = ()) -> list[Path]:
+    """collect_files_optimized() + loc bo ngu canh Jev (git ls-files bo qua EXCLUDE_DIRS nen phai loc lai)."""
+    out = []
+    for p in collect_files_optimized(project_dir, pattern):
+        try:
+            rel = p.relative_to(project_dir).as_posix()
+        except ValueError:
+            continue
+        if not is_jev_noise(rel, include):
+            out.append(p)
+    return sorted(out)
+
+
+def compact_skeleton(source: str, filepath: Path, max_chars: int = 400) -> str:
+    """Ten class + ham/method cong khai (khong chu ky, khong docstring) tren 1 dong, cat o max_chars."""
+    names: list = []
+    if filepath.suffix.lower() == ".py":
+        try:
+            for node in ast.parse(source).body:
+                if isinstance(node, ast.ClassDef):
+                    names.append(node.name)
+                    names += [m.name for m in node.body
+                              if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and not m.name.startswith("_")]
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names.append(node.name)
+        except Exception:
+            pass
+    if not names:
+        names = [m.group(1) for m in re.finditer(r"^\s*(?:export\s+)?(?:class|function|func|def)\s+(\w+)", source, re.M)]
+    line = ",".join(names)
+    return line if len(line) <= max_chars else line[:max_chars].rsplit(",", 1)[0] + ",..."
+
+
+def _short(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _sig(node, skip_self: bool = True) -> str:
+    """Chu ky ham: tham so (IN) kem kieu/mac dinh + kieu tra ve (OUT)."""
+    args = ast.unparse(node.args)
+    if skip_self:
+        for pre in ("self, ", "cls, "):
+            if args.startswith(pre):
+                args = args[len(pre):]
+                break
+        if args in ("self", "cls"):
+            args = ""
+    ret = f" -> {_short(ast.unparse(node.returns), 40)}" if node.returns else ""
+    return f"({_short(args, 110)}){ret}"
+
+
+def _decos(node) -> str:
+    keep = [ast.unparse(d) for d in node.decorator_list]
+    keep = [d for d in keep if d.split(".")[-1].split("(")[0] in ("staticmethod", "classmethod", "property", "setter", "Slot", "abstractmethod", "contextmanager", "lru_cache", "cached_property")]
+    return "".join(f"@{_short(d, 30)} " for d in keep)
+
+
+def map_line(source: str, filepath: Path, rel: str, name_chars: int = 150, purpose_chars: int = 60) -> str:
+    """TIER A (dinh tuyen): 1 dong/file = duong dan, so dong, muc dich (docstring module/class dau), ten cong khai chinh."""
+    n_lines = source.count(chr(10))
+    purpose, names = "", []
+    if filepath.suffix.lower() == ".py":
+        try:
+            tree = ast.parse(source)
+            doc = ast.get_docstring(tree)
+            classes = [n for n in tree.body if isinstance(n, ast.ClassDef)]
+            if not doc and classes:
+                doc = ast.get_docstring(classes[0])
+            if doc:
+                purpose = _short(doc.strip().splitlines()[0], purpose_chars)
+            names = [c.name for c in classes]
+            names += [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("_")]
+            for c in classes:
+                names += [m.name for m in c.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and not m.name.startswith("_")]
+        except Exception:
+            pass
+    if not names:
+        names = [m.group(1) for m in re.finditer(r"^\s*(?:export\s+)?(?:class|function|func|def)\s+(\w+)", source, re.M)]
+    seen, uniq = set(), []
+    for x in names:
+        if x not in seen:
+            seen.add(x)
+            uniq.append(x)
+    joined = ",".join(uniq)
+    if len(joined) > name_chars:
+        joined = joined[:name_chars].rsplit(",", 1)[0] + ",+" + str(max(0, len(uniq) - joined[:name_chars].count(",") - 1))
+    head = f"{rel} ({n_lines}d)"
+    return f"{head} {purpose} | {joined}" if purpose else f"{head} | {joined}"
+
+
+def signature_skeleton(source: str, filepath: Path, doc_chars: int = 60) -> str:
+    """Skeleton giau thong tin cho Jev/AI: chu ky day du (IN/OUT), so dong, Signal Qt, truong dataclass, doc 1 dong.
+    Ham/method private (_x) chi liet ke ten + dong de khong phinh. Fallback regex cho ngon ngu khac."""
+    if filepath.suffix.lower() != ".py":
+        return compact_skeleton(source, filepath, 600)
+    try:
+        tree = ast.parse(source)
+    except Exception:
+        return compact_skeleton(source, filepath, 600)
+    out: list = []
+
+    def doc_of(node) -> str:
+        d = ast.get_docstring(node)
+        return f" — {_short(d.strip().splitlines()[0], doc_chars)}" if d else ""
+
+    def func_line(node, indent: str) -> str:
+        kw = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+        return f"{indent}{_decos(node)}{kw} {node.name}{_sig(node)}  L{node.lineno}{doc_of(node)}"
+
+    def members(body, indent: str):
+        private = []
+        for item in body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if item.name.startswith("_") and not item.name.startswith("__"):
+                    private.append(f"{item.name} L{item.lineno}")
+                elif item.name.startswith("__") and item.name != "__init__":
+                    continue
+                else:
+                    out.append(func_line(item, indent))
+            elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                dflt = f" = {_short(ast.unparse(item.value), 30)}" if item.value is not None else ""
+                out.append(f"{indent}{item.target.id}: {_short(ast.unparse(item.annotation), 40)}{dflt}")
+            elif isinstance(item, ast.Assign) and isinstance(item.value, ast.Call) and ast.unparse(item.value.func).endswith("Signal"):
+                for t in item.targets:
+                    if isinstance(t, ast.Name):
+                        out.append(f"{indent}signal {t.id} = {_short(ast.unparse(item.value), 60)}")
+            elif isinstance(item, ast.ClassDef):
+                class_lines(item, indent)
+        if private:
+            out.append(f"{indent}private: " + ", ".join(private))
+
+    def class_lines(node, indent: str):
+        bases = ", ".join(_short(ast.unparse(b), 30) for b in node.bases)
+        out.append(f"{indent}class {node.name}({bases})  L{node.lineno}{doc_of(node)}" if bases else f"{indent}class {node.name}  L{node.lineno}{doc_of(node)}")
+        members(node.body, indent + "  ")
+
+    consts: list = []
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            class_lines(node, "")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            out.append(func_line(node, ""))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            out.append(f"{node.target.id}: {_short(ast.unparse(node.annotation), 40)}")
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id.isupper():
+            consts.append(f"{node.targets[0].id} L{node.lineno}")
+    if consts:
+        out.insert(0, "consts: " + ", ".join(consts))
+    return chr(10).join(out)
+
+
 def build_tree(root: Path, max_depth: int = DEFAULT_TREE_DEPTH) -> list[str]:
     lines = [f"{root.name}\\"]
     def walk(path: Path, prefix: str, depth: int):
@@ -396,13 +572,15 @@ def execute_step_1(project_dir: Path, files_pattern: str, out_dir: Path):
     open_folder(out_dir)
 
 
-def execute_step_2(project_dir: Path, files_pattern: str, out_dir: Path, selection_file: str = ""):
+def execute_step_2(project_dir: Path, files_pattern: str, out_dir: Path, selection_file: str = "", pick: str = "", quiet: bool = False):
     print("\n" + "="*55)
     print_msg(" [STEP 2] TAO FULL CONTENT CONTEXT", "info")
     print("="*55)
 
     selection_text = ""
-    if selection_file:
+    if pick:  # AI/script goi truc tiep: --pick a.py,b.py (khong can the ===SELECTED_FILES===)
+        selection_text = SELECTION_START + "\n" + "\n".join(x.strip() for x in pick.split(",") if x.strip()) + "\n" + SELECTION_END
+    elif selection_file:
         sel_path = Path(selection_file)
         if sel_path.exists():
             selection_text = sel_path.read_text(encoding="utf-8")
@@ -440,11 +618,22 @@ def execute_step_2(project_dir: Path, files_pattern: str, out_dir: Path, selecti
             return
         selection_text = "".join(lines)
 
-    blocks = [
+    blocks = [] if pick else [
         AI_STEP2_SYSTEM_HEADER.strip(),
         make_block("PROJECT_TREE", "text", "\n".join(build_tree(project_dir)))
     ]
 
+    ranges: dict = {}
+    if pick:
+        clean = []
+        for item in pick.split(","):
+            m = re.match(r"^(.*?):(\d+)-(\d+)$", item.strip())
+            if m:
+                ranges[Path(m.group(1)).name] = (int(m.group(2)), int(m.group(3)))
+                clean.append(m.group(1))
+            elif item.strip():
+                clean.append(item.strip())
+        selection_text = SELECTION_START + chr(10) + chr(10).join(clean) + chr(10) + SELECTION_END
     selected_rel = parse_selection(selection_text)
     if selected_rel:
         print_msg(f"AI da chon {len(selected_rel)} file. Dang lay full content...", "info")
@@ -459,7 +648,12 @@ def execute_step_2(project_dir: Path, files_pattern: str, out_dir: Path, selecti
             rel = f.relative_to(project_dir)
             content = safe_read_text(f)
             lang = f.suffix.lstrip(".") or "txt"
-            blocks.append(make_block(str(rel), lang, content))
+            label = str(rel)
+            if f.name in ranges:
+                a, b = ranges[f.name]
+                content = chr(10).join(content.splitlines()[max(a, 1) - 1:b]) + chr(10)
+                label = f"{rel} L{a}-{b}"
+            blocks.append(make_block(label, lang, content))
             full_count += 1
         except Exception as e:
             print_msg(f"Loi doc file {rel}: {e}", "err")
@@ -469,18 +663,126 @@ def execute_step_2(project_dir: Path, files_pattern: str, out_dir: Path, selecti
     step2_file.write_text(final_text, encoding="utf-8")
 
     print_msg(f"Hoan thanh Step 2: {full_count} files", "success")
-    print_msg(f"Uoc luong Token: ~{estimate_tokens(final_text):,} tokens", "warn")
-    open_folder(out_dir)
+    print_msg(f"Uoc luong Token: ~{estimate_tokens(final_text):,} tokens -> {step2_file}", "warn")
+    if not quiet and not pick and not selection_file:
+        open_folder(out_dir)
 
 # ======================================================================
 # MAIN ENTRY
 # ======================================================================
+def execute_jev(project_dir: Path, files_pattern: str, out_dir: Path, include: tuple = ()):
+    """TIER A: ban do 1 dong/file da loc nhieu (de Jev/AI dinh tuyen)."""
+    pattern = files_pattern if files_pattern != "*.*" else "*.py"
+    files = collect_files_for_jev(project_dir, pattern, include)
+    groups = {}
+    for f in files:
+        rel = f.relative_to(project_dir).as_posix()
+        src = safe_read_text(f)
+        entry = map_line(src, f, rel)
+        if not entry:
+            continue
+        parts = rel.split("/")
+        key = "/".join(parts[:2]) if len(parts) > 2 else (parts[0] if len(parts) > 1 else "root")
+        groups.setdefault(key, []).append(entry)
+    lines = []
+    for key, items in sorted(groups.items()):
+        lines.append(f"## {key} ({len(items)})")
+        lines += items
+    text = chr(10).join(lines) + chr(10)
+    out = out_dir / "Jev_Context.txt"
+    out.write_text(text, encoding="utf-8")
+    print_msg(f"Jev MAP: {len(files)} file, {len(text):,} ky tu, ~{int(len(text) / 2.75):,} tokens (do thuc te ~2.75 ky tu/token) -> {out}", "success")
+    return text
+
+
+def execute_sig(project_dir: Path, pick: str):
+    """TIER B: chu ky day du (IN/OUT, dong, signal) CHI cho file duoc chon; in ra stdout de AI doc truc tiep."""
+    paths = resolve_selected(project_dir, [x.strip() for x in pick.split(",") if x.strip()])
+    for f in paths:
+        src = safe_read_text(f)
+        print(f"### {f.relative_to(project_dir).as_posix()} ({src.count(chr(10))}d)")
+        print(signature_skeleton(src, f))
+
+
+HELP_EPILOG = """
+TANG NGU CANH (mo dan A -> B -> C, chi xuong tang sau cho file that su can):
+  A  ctx.py --jev [--include tools,docs]        Ban do 1 dong/file (~9k token)
+  B  ctx.py --sig "a.py,b.py"                   Chu ky IN/OUT + so dong Lxxx, in ra man hinh
+  C  ctx.py --step 2 --pick "a.py:100-220"      Ma nguon (bo :a-b de lay ca file)
+CHE DO CU:
+  ctx.py --step 1 [--files "*.py"]              Tree + skeleton day du (rat lon)
+  ctx.py --step 2 [--selection-file reply.txt]  Full content theo phan hoi AI (dan vao terminal neu khong co file)
+Khong tham so -> hien menu tuong tac.
+"""
+
+
+def _ask(prompt: str) -> str:
+    try:
+        return input(prompt).strip().strip('"')
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return ""
+
+
+def interactive_menu(project_dir: Path, out_dir: Path, files_pattern: str) -> None:
+    """Menu tuong tac: moi muc tuong ung 1 co dong lenh; sau khi chay in lai lenh tuong duong."""
+    print("=" * 66)
+    print("  CTX - NGU CANH TIET KIEM CHO JEV / AI")
+    print(f"  Du an: {project_dir}")
+    print("=" * 66)
+    print("  TANG (mo dan A -> B -> C)                        Co tuong duong")
+    print("  [A] Ban do 1 dong/file, ~9k token  <-- mac dinh   --jev [--include ..]")
+    print("  [B] Chu ky IN/OUT + so dong Lxxx (in ra man hinh)  --sig \"a.py,b.py\"")
+    print("  [C] Ma nguon cua file / dai dong                   --step 2 --pick \"a.py:100-220\"")
+    print("  CHE DO CU")
+    print("  [1] Step 1: Tree + Skeleton day du (rat lon)       --step 1")
+    print("  [2] Step 2: Full content theo phan hoi AI          --step 2 [--selection-file f]")
+    print("  [0] Thoat")
+    print("=" * 66)
+    choice = _ask("Chon (A/B/C/1/2/0, Enter = A): ").upper()
+    exe = "python ctx.py"
+    if choice in ("", "A"):
+        inc = _ask("Thu muc cap 1 muon dua lai (vd tools,docs; Enter = khong): ")
+        execute_jev(project_dir, files_pattern, out_dir, tuple(x for x in inc.split(",") if x.strip()))
+        print_msg(f"Lenh tuong duong: {exe} --jev" + (f" --include {inc}" if inc else ""), "info")
+    elif choice == "B":
+        pick = _ask("Nhap file (cach nhau dau phay, vd src/audio/audio_engine.py,audio_station_bar.py): ")
+        if not pick:
+            print_msg("Chua nhap file nao.", "warn")
+            return
+        execute_sig(project_dir, pick)
+        print_msg(f'Lenh tuong duong: {exe} --sig "{pick}"', "info")
+    elif choice == "C":
+        pick = _ask("Nhap file[:dong dau-dong cuoi] (vd src/ui/main_window.py:100-220,theme.py): ")
+        if not pick:
+            print_msg("Chua nhap file nao.", "warn")
+            return
+        execute_step_2(project_dir, files_pattern, out_dir, "", pick)
+        print_msg(f'Lenh tuong duong: {exe} --step 2 --pick "{pick}"', "info")
+    elif choice == "1":
+        execute_step_1(project_dir, files_pattern, out_dir)
+        print_msg(f"Lenh tuong duong: {exe} --step 1", "info")
+    elif choice == "2":
+        execute_step_2(project_dir, files_pattern, out_dir)
+        print_msg(f"Lenh tuong duong: {exe} --step 2 [--selection-file f]", "info")
+    else:
+        print_msg("Da thoat chuong trinh.", "warn")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="AI Context Exporter (Universal Enterprise)")
-    parser.add_argument("project_dir", nargs="?", default="", help="Duong dan thu muc project")
-    parser.add_argument("--step", type=int, choices=[1, 2], help="Chi dinh chay truc tiep Step 1 hoac 2")
-    parser.add_argument("--files", default="*.*", help="Glob pattern quet file (mac dinh: *.*)")
-    parser.add_argument("--selection-file", default="", help="File txt chua phan hoi cua AI (dung cho Step 2)")
+    parser = argparse.ArgumentParser(
+        description="CTX - xuat ngu canh tiet kiem cho Jev/AI (3 tang A/B/C) + che do cu Step 1/2",
+        epilog=HELP_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("project_dir", nargs="?", default="", help="Duong dan thu muc project (mac dinh: thu muc chua ctx.py)")
+    g = parser.add_argument_group("Tang A/B/C (khuyen dung)")
+    g.add_argument("--jev", action="store_true", help="[A] Ban do 1 dong/file da loc nhieu (~9k token)")
+    g.add_argument("--include", default="", help="[A] thu muc cap 1 cho phep quay lai, vd: tools,docs")
+    g.add_argument("--sig", default="", help="[B] chu ky IN/OUT + so dong cua file chon (a.py,b.py), in ra stdout")
+    g.add_argument("--pick", default="", help="[C] (--step 2) file can lay ma nguon, cach nhau dau phay; them :100-220 de chi lay dai dong")
+    o = parser.add_argument_group("Che do cu va tuy chon chung")
+    o.add_argument("--step", type=int, choices=[1, 2, 3], help="1 = Tree+Skeleton day du; 2 = Full content; 3 = giong --jev")
+    o.add_argument("--files", default="*.*", help="Glob pattern quet file (mac dinh: *.*; tang A mac dinh *.py)")
+    o.add_argument("--selection-file", default="", help="(--step 2) file txt chua phan hoi cua AI")
     args = parser.parse_args()
 
     raw_dir = args.project_dir.strip('"') if args.project_dir else ""
@@ -493,30 +795,17 @@ def main():
     out_dir = project_dir / "_AI_Context_Export"
     out_dir.mkdir(exist_ok=True)
 
-    choice = args.step
-    if choice is None:
-        print("="*55)
-        print("  AI CONTEXT EXPORTER WORKFLOW (UNIVERSAL EDITION)   ")
-        print("="*55)
-        print("  [1] Step 1: Xuat SKELETON (Tree, Config, Logic Signatures)")
-        print("  [2] Step 2: Xuat FULL CONTENT (Theo phan hoi AI)")
-        print("  [0] Thoat")
-        print("="*55)
-        try:
-            raw_choice = input("Chon buoc can chay (1/2): ").strip()
-            if raw_choice == "1": choice = 1
-            elif raw_choice == "2": choice = 2
-            else:
-                print_msg("Da thoat chuong trinh.", "warn")
-                return
-        except KeyboardInterrupt:
-            print_msg("\nDa thoat chuong trinh.", "warn")
-            return
-
-    if choice == 1:
+    if args.sig:
+        execute_sig(project_dir, args.sig)
+    elif args.jev or args.step == 3:
+        execute_jev(project_dir, args.files, out_dir, tuple(x for x in args.include.split(",") if x))
+    elif args.step == 1:
         execute_step_1(project_dir, args.files, out_dir)
-    elif choice == 2:
-        execute_step_2(project_dir, args.files, out_dir, args.selection_file)
+    elif args.step == 2:
+        execute_step_2(project_dir, args.files, out_dir, args.selection_file, args.pick)
+    else:
+        interactive_menu(project_dir, out_dir, args.files)
+
 
 if __name__ == "__main__":
     main()

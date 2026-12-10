@@ -2811,13 +2811,17 @@ class AppWindow(QMainWindow):
         raw_clips = list(target_clips) if target_clips is not None else self.media_studio.timeline_sequence.all_clips()
         planned_jobs, skipped_disabled, has_speed_change = timeline_mapping.media_export_jobs(
             raw_clips, mode, in_ms, out_ms, media_io.resolve_media_path, media_io.probe_media_streams)
+        merge_all = False
         if with_captions:
-            # Chỉ giữ job CÓ video: clip audio-only nằm cùng vùng không được làm hỏng việc ghép SRT.
-            # Menu cũng dùng đúng quy tắc này (timeline_mapping.video_export_spans) nên không còn lệch bật/tắt.
-            planned_jobs = [j for j in planned_jobs if (j.get("probe") or {}).get("has_video")]
-            if not planned_jobs:
+            # Menu cũng dùng đúng quy tắc "có video" này (timeline_mapping.video_export_spans) nên không lệch bật/tắt.
+            video_jobs = [j for j in planned_jobs if (j.get("probe") or {}).get("has_video")]
+            if not video_jobs:
                 event_bus.notify.emit("warning", "Vùng đã chọn không có clip video để ghép phụ đề.", 3000)
                 return
+            if len(video_jobs) == 1:
+                planned_jobs = video_jobs   # clip audio-only cùng vùng không được làm hỏng việc ghép SRT
+            else:
+                merge_all = True            # nhiều clip video: dựng gộp 1 tệp, gốc 0 của phụ đề = điểm In
         jobs = [(j["path"], j["s"], j["e"], j["name"], j["probe"]) for j in planned_jobs]
         job_maps = [(j["g1"], j["g2"], j["c_start"], j["clip_in"], j["speed"]) for j in planned_jobs]
 
@@ -2832,14 +2836,18 @@ class AppWindow(QMainWindow):
                 event_bus.notify.emit("warning", "Không có clip media nào nằm trong phạm vi đã chọn để xuất.", 3000)
             return
 
-        if with_captions:
-            # Phụ đề đi kèm chỉ khớp được khi vùng xuất là 1 đoạn video liền, tốc độ gốc (Stream Copy không đổi tốc độ)
-            if len(jobs) != 1:
-                event_bus.notify.emit("warning", "Video + phụ đề chỉ hỗ trợ vùng nằm trong 1 clip. Hãy xuất riêng từng phần.", 3500)
+        if with_captions and not merge_all and abs(job_maps[0][4] - 1.0) > 1e-3:
+            # Stream Copy không đổi tốc độ; bản gộp thì dựng lại đúng tốc độ nên không bị lệch
+            event_bus.notify.emit("warning", "Clip đang đổi tốc độ: video Stream Copy giữ tốc độ gốc nên phụ đề sẽ lệch.", 3500)
+            return
+        if not with_captions and len(planned_jobs) > 1:
+            choice = self._ask_merge_export(len(planned_jobs))
+            if choice is None:
                 return
-            if abs(job_maps[0][4] - 1.0) > 1e-3:
-                event_bus.notify.emit("warning", "Clip đang đổi tốc độ: video Stream Copy giữ tốc độ gốc nên phụ đề sẽ lệch.", 3500)
-                return
+            merge_all = choice
+        if merge_all:
+            self._run_merged_media_export(mode, planned_jobs, in_ms, out_ms, with_captions)
+            return
 
         def _fmt_tag(ms: int) -> str:
             s = max(0.0, ms / 1000.0)
@@ -2961,6 +2969,96 @@ class AppWindow(QMainWindow):
             "audio_mp3": "Đang trích xuất Audio MP3 192kbps...",
         }.get(mode, "Đang xuất media...")
         self._show_activity(mode_desc, PROGRESS_BUSY)
+        run_in_background(_worker, _done, _failed)
+
+    def _ask_merge_export(self, n_clips: int) -> bool | None:
+        """Vùng chạm nhiều clip: True = gộp 1 tệp, False = tách từng tệp (Stream Copy), None = hủy."""
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Xuất nhiều clip")
+        box.setText(f"Vùng đã chọn có {n_clips} clip. Bạn muốn xuất thế nào?")
+        box.setInformativeText(
+            "Gộp: ghép đúng vị trí trên timeline thành 1 tệp (trộn mọi âm thanh, lớp video trên cùng được lấy, "
+            "dựng lại nên lâu hơn).\nTách: mỗi clip 1 tệp, giữ nguyên chất lượng gốc (Stream Copy)."
+        )
+        merge_btn = box.addButton("Gộp thành 1 tệp", QMessageBox.ButtonRole.AcceptRole)
+        split_btn = box.addButton("Tách từng tệp", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Hủy", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(merge_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        return True if clicked is merge_btn else False if clicked is split_btn else None
+
+    def _run_merged_media_export(self, mode: str, jobs: list[dict], in_ms: int | None, out_ms: int | None,
+                                 with_captions: bool):
+        """Xuất GỘP nhiều clip trong vùng thành 1 tệp (src.services.media_merge), chạy nền."""
+        from PySide6.QtWidgets import QFileDialog
+        from src.services import media_merge
+        from src.ui.background import run_in_background
+
+        seq = self.media_studio.timeline_sequence
+
+        def _layer_of(job: dict):
+            clip = job.get("clip")
+            vt = [t for t in seq.tracks_of(clip) if t.kind == "video"] if clip is not None else []
+            if not vt:
+                return 0 if (job.get("probe") or {}).get("has_video") else None
+            visible = [t for t in vt if not t.hidden]
+            # seq.tracks xếp V2 trên V1: chỉ số nhỏ = lớp cao
+            return max(len(seq.tracks) - seq.tracks.index(t) for t in visible) if visible else None
+
+        def _audible(job: dict) -> bool:
+            clip = job.get("clip")
+            at = [t for t in seq.tracks_of(clip) if t.kind == "audio"] if clip is not None else []
+            return (not at) or any(not t.muted for t in at)
+
+        t0, t1 = media_merge.merged_bounds(jobs, in_ms, out_ms)
+        ext, file_filter = {
+            "audio_wav": (".wav", "Audio WAV (*.wav);;Tất cả (*.*)"),
+            "audio_copy": (".wav", "Audio WAV (*.wav);;Tất cả (*.*)"),  # gộp không thể Stream Copy -> WAV
+            "audio_mp3": (".mp3", "Audio MP3 (*.mp3);;Tất cả (*.*)"),
+        }.get(mode, (".mp4", "Video MP4 (*.mp4);;Video MOV (*.mov);;Tất cả (*.*)"))
+        tag = "_audio" if mode.startswith("audio_") else "_video_nosound" if mode == "video_only" else ""
+        first = jobs[0]["path"]
+        suggested = f"merged{tag}_{t0 // 1000}s-{t1 // 1000}s{ext}"
+        dst, _ = QFileDialog.getSaveFileName(
+            self, "Lưu tệp media đã gộp", os.path.join(os.path.dirname(first), suggested), file_filter)
+        if not dst:
+            return
+        if not os.path.splitext(dst)[1]:
+            dst += ext
+
+        def _worker():
+            return media_merge.export_merged(jobs, mode, dst, in_ms, out_ms, audible=_audible, layer_of=_layer_of)
+
+        def _done(result):
+            self._media_export_busy = False
+            self.media_studio.audio_station.timeline_canvas.set_media_export_busy(False)
+            self._clear_activity()
+            ok, res, info = result
+            if not ok:
+                event_bus.notify.emit("error", f"Không xuất được bản gộp: {res}", 4500)
+                return
+            name = os.path.basename(res)
+            if with_captions:
+                srt_path = os.path.splitext(res)[0] + ".srt"
+                if self._export_timeline_captions(info["t0"], info["t1"], "srt", origin_ms=info["t0"], path=srt_path):
+                    event_bus.notify.emit("success", f"Đã gộp {len(jobs)} clip -> {name} + phụ đề .srt khớp nhau", 4000)
+                else:
+                    event_bus.notify.emit("warning", f"Đã gộp {name} nhưng vùng này không có phụ đề.", 3500)
+            else:
+                event_bus.notify.emit("success", f"Đã gộp {len(jobs)} clip -> {name}", 3500)
+
+        def _failed(err: Exception):
+            self._media_export_busy = False
+            self.media_studio.audio_station.timeline_canvas.set_media_export_busy(False)
+            self._clear_activity()
+            event_bus.notify.emit("error", f"Lỗi xuất bản gộp: {err}", 4000)
+
+        self._media_export_busy = True
+        self.media_studio.audio_station.timeline_canvas.set_media_export_busy(True)
+        self._show_activity(f"Đang gộp {len(jobs)} clip thành 1 tệp (dựng lại, có thể mất vài phút)...", PROGRESS_BUSY)
         run_in_background(_worker, _done, _failed)
 
     def _export_selected_captions(self, block_indices: set[int], fmt: str, rebase: bool = False):

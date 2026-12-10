@@ -559,8 +559,8 @@
      ]
     ],
     [
-     "Xuất toàn bộ (chỉ khi vùng nằm trong 1 clip)",
-     false
+     "Xuất toàn bộ (gộp 2 clip + SRT khớp)...",
+     true
     ]
    ]
   ],

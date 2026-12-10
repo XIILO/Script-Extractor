@@ -1,0 +1,492 @@
+# -*- coding: utf-8 -*-
+"""
+Trạm điều phối & gác cổng Jev (TypeSafe AI System One: Choice / Noul) kết hợp ctx.py:
+- Tự động quét cấu trúc dự án mới nhất bằng ctx.py (không lo ARCHITECTURE.md bị lỗi thời khi tách/thêm file).
+- `route`: Tầng 1 chọn nhóm thư mục từ cây dự án thật -> Tầng 2 rút AST Skeleton (ctx.extract_universal_skeleton)
+  cho các file ứng viên và chốt đúng 1-4 file cần sửa + bộ quy tắc (crud/bugfix/optimize/ui).
+- `gate`: Đọc `git diff` -> chấm các câu hỏi nhị phân Noul theo bộ quy tắc tương ứng + chạy compileall/pytest.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+import ctx as ctx_tool  # noqa: E402
+
+DEFAULT_RULES_PATH = Path(__file__).resolve().with_name("rules.json")
+JEV_INCLUDE = tuple(x for x in os.environ.get("JEV_INCLUDE_DIRS", "").split(",") if x)  # vd: tools
+CODE_ROOTS = ("main.py", "src/", "tools/", "agent-harness/cli_anything/script_extractor/")
+
+
+def load_env_file(env_path: Path) -> None:
+    """Nạp biến môi trường từ .env.jev (nếu có) mà không ghi đè biến đã đặt sẵn."""
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        key = k.strip()
+        val = v.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
+def resolve_jev_credentials(base_url_override: str = "", model_override: str = "") -> tuple[str, str, str]:
+    """Trả về (api_key, base_url, model) theo thứ tự ưu tiên env JEV_* -> TYPESAFE_* -> OPENROUTER_*."""
+    load_env_file(REPO_ROOT / ".env.jev")
+    api_key = (
+        os.environ.get("JEV_API_KEY")
+        or os.environ.get("TYPESAFE_API_KEY")
+        or os.environ.get("OPENROUTER_API_KEY")
+        or ""
+    ).strip()
+
+    base_url = (
+        base_url_override
+        or os.environ.get("JEV_BASE_URL")
+        or os.environ.get("TYPESAFE_BASE_URL")
+        or ""
+    ).strip()
+    if not base_url:
+        base_url = "https://openrouter.ai/api" if api_key.startswith("sk-or-") else "https://api.typesafe.ai"
+
+    model = (model_override or os.environ.get("JEV_MODEL") or "").strip()
+    return api_key, base_url, model
+
+
+def load_rules(rules_path: Path = DEFAULT_RULES_PATH) -> dict[str, Any]:
+    return json.loads(rules_path.read_text(encoding="utf-8"))
+
+
+def discover_project_map(project_dir: Path = REPO_ROOT) -> dict[str, list[str]]:
+    """
+    Dùng ctx.collect_files_optimized() quét trực tiếp cấu trúc mã nguồn hiện hành (luôn mới 100% sau mỗi lần sửa/tách file),
+    gom nhóm theo thư mục cấp 2/3 để Jev định tuyến tầng 1.
+    """
+    all_files = ctx_tool.collect_files_for_jev(project_dir, "*.py", include=JEV_INCLUDE)
+    buckets: dict[str, list[str]] = {}
+    for p in all_files:
+        try:
+            rel = p.relative_to(project_dir).as_posix()
+        except ValueError:
+            continue
+        if not any(rel == root or rel.startswith(root) for root in CODE_ROOTS):
+            continue
+        parts = rel.split("/")
+        if rel == "main.py":
+            bucket = "root"
+        elif parts[0] == "src" and len(parts) >= 3:
+            bucket = f"{parts[0]}/{parts[1]}"
+        elif parts[0] == "agent-harness":
+            bucket = "agent-harness/cli_anything"
+        else:
+            bucket = parts[0]
+        buckets.setdefault(bucket, []).append(rel)
+
+    for b in buckets:
+        buckets[b].sort()
+    return dict(sorted(buckets.items()))
+
+
+def build_skeleton_bundle(rel_paths: list[str], project_dir: Path = REPO_ROOT, max_chars_per_file: int = 12500, level: str = "map") -> dict[str, str]:
+    """Tóm tắt file ứng viên. level="map": 1 dòng/file (gửi cho Jev, rẻ token); level="sig": chữ ký đầy đủ (chỉ dùng chấm điểm cục bộ ở dry-run)."""
+    out: dict[str, str] = {}
+    for rel in rel_paths:
+        p = project_dir / rel
+        if not p.is_file():
+            continue
+        try:
+            src = ctx_tool.safe_read_text(p)
+            skel = ctx_tool.signature_skeleton(src, p) if level == "sig" else ctx_tool.map_line(src, p, rel)
+        except Exception:
+            skel = ""
+        if not skel:
+            skel = "(no top-level classes/functions)"
+        if len(skel) > max_chars_per_file:
+            skel = skel[:max_chars_per_file] + "\n# ... [truncated]"
+        out[rel] = skel
+    return out
+
+
+def _create_client(api_key: str, base_url: str):
+    try:
+        from typesafe_sdk import TypeSafeClient
+    except ImportError as ex:
+        raise RuntimeError(
+            "Chưa cài 'typesafe-sdk'. Hãy chạy: .\\.venv\\Scripts\\pip.exe install typesafe-sdk"
+        ) from ex
+    return TypeSafeClient(api_key=api_key, base_url=base_url)
+
+
+def _batch_by_budget(files: list[str], skeletons: dict[str, str], request: str, budget_tokens: int = ctx_tool.JEV_CONTEXT_TOKENS) -> list[list[str]]:
+    """Chia file ứng viên thành các lô sao cho (yêu cầu + skeleton + câu hỏi) vừa trần ngữ cảnh của Jev (~3 ký tự/token, chừa 25% dự phòng)."""
+    cap = int(budget_tokens * 0.75) * 3 - len(request)
+    batches: list[list[str]] = []
+    cur: list[str] = []
+    used = 0
+    for f in files:
+        cost = len(f) * 2 + len(skeletons.get(f, "")) + 12  # đường dẫn xuất hiện ở state + câu hỏi
+        if cur and used + cost > cap:
+            batches.append(cur)
+            cur, used = [], 0
+        cur.append(f)
+        used += cost
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def _extract_choice(resp: Any, key: str) -> tuple[str, float]:
+    ch = resp.choices[key]
+    label = str(getattr(ch, "choice", "") or "")
+    conf = float(getattr(ch, "confidence", 0.0) or 0.0)
+    return label, conf
+
+
+def _extract_noul(resp: Any, key: str) -> float:
+    return float(getattr(resp.nouls[key], "noul", 0.0) or 0.0)
+
+
+def _infer_task_type_heuristic(request: str) -> tuple[str, float]:
+    low = request.lower()
+    if any(k in low for k in ("lỗi", "bug", "crash", "fix", "sửa lỗi", "đặc", "treo", "không load")):
+        return "bugfix", 0.85
+    if any(k in low for k in ("tối ưu", "nhanh", "chậm", "refactor", "tách", "cpu", "ram", "cache")):
+        return "optimize", 0.85
+    if any(k in low for k in ("ui", "giao diện", "card", "nút", "theme", "màu", "menu", "dialog")):
+        return "ui", 0.85
+    return "crud", 0.80
+
+
+def _dry_run_route(request: str, project_map: dict[str, list[str]]) -> tuple[str, float, dict[str, float]]:
+    low = request.lower()
+    task_type, task_conf = _infer_task_type_heuristic(request)
+    kw_map = {
+        "src/audio": ("sóng âm", "waveform", "mp4", "audio", "pcm", "phát", "play", "wasapi", "mixdown", "đặc"),
+        "src/engines": ("mms", "whisper", "vad", "gpu", "cpu", "onnx", "model"),
+        "src/processors": ("rechunk", "nhịp thở", "câu", "ngắt", "dấu câu", "romanize", "srt", "vtt"),
+        "src/services": ("project", "dự án", "sesproj", "export", "xuất", "update", "cập nhật", "rollback"),
+        "src/ui": ("timeline", "kéo", "clip", "track", "video", "trang chủ", "home", "cài đặt", "card", "menu", "theme", "dialog", "giao diện", "ui"),
+        "src/core": ("config", "settings", "sequence", "queue", "hàng đợi", "version"),
+        "tools": ("jev", "patch", "build_patch", "menu_snapshot"),
+    }
+    bucket_probs: dict[str, float] = {}
+    for b in project_map:
+        hits = sum(1 for kw in kw_map.get(b, ()) if kw in low)
+        bucket_probs[b] = min(0.95, 0.40 + 0.20 * hits) if hits > 0 else 0.20
+    return task_type, task_conf, bucket_probs
+
+
+def _suggest_tests_for_files(files: list[str], rules: dict[str, Any]) -> list[str]:
+    tests: list[str] = []
+    file_set = set(files)
+    for ginfo in rules.get("module_groups", {}).values():
+        if file_set.intersection(ginfo.get("files", [])):
+            for t in ginfo.get("tests", []):
+                if t not in tests:
+                    tests.append(t)
+    return tests
+
+
+def route_request(
+    request: str,
+    *,
+    rules_path: Path = DEFAULT_RULES_PATH,
+    project_dir: Path = REPO_ROOT,
+    base_url: str = "",
+    model: str = "",
+    dry_run: bool = False,
+    max_files: int | None = None,
+) -> dict[str, Any]:
+    rules = load_rules(rules_path)
+    task_types = rules.get("task_types", {})
+    threshold = float(rules.get("confidence_threshold", 0.65))
+    limit_files = max(1, int(max_files or rules.get("max_files_per_route", 4)))
+
+    # Bước 0: Dùng ctx.py quét cấu trúc dự án mới nhất theo thời gian thực
+    project_map = discover_project_map(project_dir)
+    if not project_map:
+        raise RuntimeError(f"ctx.py không tìm thấy tệp mã nguồn nào trong {project_dir}")
+
+    if dry_run:
+        task_type, task_conf, bucket_probs = _dry_run_route(request, project_map)
+        ranked_buckets = sorted(bucket_probs.items(), key=lambda x: x[1], reverse=True)
+        chosen_buckets = [b for b, p in ranked_buckets if p >= threshold][:2] or [ranked_buckets[0][0]]
+        candidate_files = [f for b in chosen_buckets for f in project_map.get(b, [])]
+        skeletons = build_skeleton_bundle(candidate_files, project_dir, level="sig")  # cục bộ, không tốn token
+
+        low = request.lower()
+        tokens = [w for w in low.replace("/", " ").replace("_", " ").split() if len(w) >= 3]
+        file_scores: list[tuple[str, float]] = []
+        for f, skel in skeletons.items():
+            hay = (f + "\n" + skel).lower()
+            hits = sum(1 for tok in tokens if tok in hay)
+            hits += 3 * sum(1 for tok in tokens if f"class {tok}" in hay)  # nhắc đúng tên class -> gần như chắc chắn
+            file_scores.append((f, min(0.95, 0.45 + 0.12 * hits) if hits > 0 else 0.30))
+        file_scores.sort(key=lambda x: x[1], reverse=True)
+        selected_files = [f for f, _p in file_scores[:limit_files]]
+        file_probs = {f: round(p, 4) for f, p in file_scores[:limit_files]}
+    else:
+        api_key, resolved_url, resolved_model = resolve_jev_credentials(base_url, model)
+        if not api_key:
+            raise RuntimeError(
+                "Thiếu JEV_API_KEY (hoặc TYPESAFE_API_KEY / OPENROUTER_API_KEY). "
+                "Hãy đặt biến môi trường hoặc tạo tệp .env.jev, hoặc dùng --dry-run."
+            )
+        from typesafe_sdk import Choice, Noul
+
+        client = _create_client(api_key, resolved_url)
+        active_model = resolved_model or rules.get("model", "typesafe/jev-latest")
+
+        # Tầng 1: Jev phân loại tác vụ + chọn thư mục ứng viên từ bản đồ động của ctx.py
+        criteria = {k: v.get("description", v.get("label", k)) for k, v in task_types.items()}
+        q1: dict[str, Any] = {
+            "task_type": Choice(
+                instructions="Phân loại chính xác mục đích của yêu cầu thay đổi phần mềm.",
+                criteria=criteria,
+            )
+        }
+        for idx, (bucket, b_files) in enumerate(project_map.items()):
+            q1[f"b_{idx}"] = Noul(
+                instructions=f"Yêu cầu có liên quan tới nhóm thư mục '{bucket}' ({len(b_files)} tệp) không?"
+            )
+        resp1 = client.system_one(
+            model=active_model,
+            state={"request": request, "project_tree_map": project_map},
+            questions=q1,
+        )
+        task_type, task_conf = _extract_choice(resp1, "task_type")
+        if task_type not in task_types:
+            task_type = "bugfix"
+        bucket_probs = {
+            bucket: _extract_noul(resp1, f"b_{idx}")
+            for idx, bucket in enumerate(project_map)
+        }
+        ranked_buckets = sorted(bucket_probs.items(), key=lambda x: x[1], reverse=True)
+        chosen_buckets = [b for b, p in ranked_buckets if p >= threshold][:2] or [ranked_buckets[0][0]]
+
+        # Tầng 2: Rút AST Skeleton qua ctx.py cho đúng các file trong nhóm đã chọn -> Jev chốt 1-4 file cuối
+        candidate_files = [f for b in chosen_buckets for f in project_map.get(b, [])]
+        skeletons = build_skeleton_bundle(candidate_files, project_dir)
+        ranked_files = []
+        for batch in _batch_by_budget(candidate_files, skeletons, request):
+            q2 = {f"f_{i}": Noul(instructions=f"Mở '{rel}'?") for i, rel in enumerate(batch)}
+            resp2 = client.system_one(
+                model=active_model,
+                state={"request": request, "file_skeletons": {rel: skeletons.get(rel, "") for rel in batch}},
+                questions=q2,
+            )
+            ranked_files += [(rel, _extract_noul(resp2, f"f_{i}")) for i, rel in enumerate(batch)]
+        ranked_files.sort(key=lambda x: x[1], reverse=True)
+        picked = [(f, p) for f, p in ranked_files if p >= threshold][:limit_files]
+        if not picked and ranked_files:
+            picked = ranked_files[: min(2, len(ranked_files))]
+        selected_files = [f for f, _p in picked]
+        file_probs = {f: round(p, 4) for f, p in picked}
+
+    gate_info = rules.get("gates", {}).get(task_type, {})
+    return {
+        "request": request,
+        "task_type": task_type,
+        "task_label": task_types.get(task_type, {}).get("label", task_type),
+        "task_confidence": round(task_conf, 4),
+        "chosen_buckets": chosen_buckets,
+        "discovered_files_total": sum(len(v) for v in project_map.values()),
+        "target_files": selected_files,
+        "file_probs": file_probs,
+        "suggested_tests": _suggest_tests_for_files(selected_files, rules),
+        "gate_label": gate_info.get("label", ""),
+        "gate_rules": gate_info.get("questions", {}),
+        "dry_run": dry_run,
+    }
+
+
+def collect_git_diff(max_chars: int = 24000) -> str:
+    """Lấy diff hiện tại (ưu tiên staged nếu có, ngược lại lấy unstaged)."""
+    for args in (["git", "diff", "--cached"], ["git", "diff"]):
+        res = subprocess.run(args, cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if res.returncode == 0 and res.stdout.strip():
+            text = res.stdout
+            if len(text) > max_chars:
+                return text[:max_chars] + f"\n... [TRUNCATED {len(text) - max_chars} chars]"
+            return text
+    return ""
+
+
+def gate_diff(
+    request: str,
+    task_type: str,
+    *,
+    diff_text: str | None = None,
+    pass_prob: float = 0.70,
+    rules_path: Path = DEFAULT_RULES_PATH,
+    base_url: str = "",
+    model: str = "",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    rules = load_rules(rules_path)
+    gate_cfg = rules.get("gates", {}).get(task_type)
+    if not gate_cfg:
+        raise ValueError(f"Loại tác vụ không hợp lệ: '{task_type}'. Chọn: {', '.join(rules.get('gates', {}))}")
+
+    diff_payload = diff_text if diff_text is not None else collect_git_diff()
+    if not diff_payload.strip():
+        return {
+            "task_type": task_type,
+            "passed": False,
+            "reason": "Không có thay đổi git diff nào để kiểm duyệt.",
+            "checks": [],
+        }
+
+    q_map: dict[str, str] = gate_cfg.get("questions", {})
+    if dry_run:
+        probs = {qk: 0.90 for qk in q_map}
+    else:
+        api_key, resolved_url, resolved_model = resolve_jev_credentials(base_url, model)
+        if not api_key:
+            raise RuntimeError("Thiếu JEV_API_KEY để chạy gate. Hãy đặt biến môi trường hoặc dùng --dry-run.")
+        from typesafe_sdk import Noul
+
+        client = _create_client(api_key, resolved_url)
+        questions = {qk: Noul(instructions=q_desc) for qk, q_desc in q_map.items()}
+        resp = client.system_one(
+            model=resolved_model or rules.get("model", "typesafe/jev-latest"),
+            state={"request": request, "task_type": task_type, "git_diff": diff_payload},
+            questions=questions,
+        )
+        probs = {qk: _extract_noul(resp, qk) for qk in q_map}
+
+    checks = []
+    all_ok = True
+    for qk, q_desc in q_map.items():
+        p = round(probs.get(qk, 0.0), 4)
+        ok = p >= pass_prob
+        if not ok:
+            all_ok = False
+        checks.append({"rule": qk, "question": q_desc, "prob": p, "passed": ok})
+
+    return {
+        "task_type": task_type,
+        "gate_label": gate_cfg.get("label", task_type),
+        "pass_prob": pass_prob,
+        "passed": all_ok,
+        "checks": checks,
+        "dry_run": dry_run,
+    }
+
+
+def run_deterministic_checks(test_files: list[str] | None = None) -> int:
+    """Chạy compileall + menu_snapshot + pytest nhắm đúng tệp test được định tuyến."""
+    py = sys.executable
+    cmds = [
+        [py, "-m", "compileall", "-q", "src", "tools/jev_router"],
+        [py, "tools/menu_snapshot.py"],
+    ]
+    valid_tests = [t for t in (test_files or []) if (REPO_ROOT / t).is_file()]
+    if valid_tests:
+        cmds.append([py, "-m", "pytest", *valid_tests, "-q"])
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT / "agent-harness")
+    for cmd in cmds:
+        print(f"[check] {' '.join(cmd)}")
+        res = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env)
+        if res.returncode != 0:
+            return res.returncode
+    return 0
+
+
+def _print_route_brief(result: dict[str, Any]) -> None:
+    print(f"=== JEV ROUTE + CTX.PY ({'DRY-RUN' if result.get('dry_run') else 'LIVE'}) ===")
+    print(f"Quet dong    : {result['discovered_files_total']} tep | Nhom chon: {', '.join(result['chosen_buckets'])}")
+    print(f"Yeu cau      : {result['request']}")
+    print(f"Loai tac vu  : {result['task_type']} ({result['task_label']}) [conf={result['task_confidence']}]")
+    print("File can mo  :")
+    for f in result["target_files"]:
+        p = result["file_probs"].get(f, 0.0)
+        print(f"  - {f} ({p:.2f})")
+    print(f"Bo quy tac   : {result['gate_label']}")
+    for qk, q_desc in result["gate_rules"].items():
+        print(f"  * [{qk}] {q_desc}")
+    if result["suggested_tests"]:
+        tests_str = " ".join(result["suggested_tests"])
+        print(f"Lenh test    : pytest {tests_str} -q")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Jev System-One Router + ctx.py Skeleton & Diff Gate")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_route = sub.add_parser("route", help="Quet ctx.py + phan loai yeu cau + chot dung file & bo quy tac")
+    p_route.add_argument("request", help="Mo ta yeu cau sua/them/toi uu")
+    p_route.add_argument("--max-files", type=int, default=0, help="So file toi da chot cho LLM")
+    p_route.add_argument("--base-url", default="", help="URL API Jev (mac dinh tu env)")
+    p_route.add_argument("--model", default="", help="Ten model Jev (mac dinh trong rules.json)")
+    p_route.add_argument("--dry-run", action="store_true", help="Chay thu bang tu khoa khong can API key")
+    p_route.add_argument("--json", action="store_true", help="Xuat JSON")
+
+    p_gate = sub.add_parser("gate", help="Kiem duyet git diff bang bo quy tac Noul tuong ung")
+    p_gate.add_argument("request", help="Mo ta yeu cau ban dau")
+    p_gate.add_argument("--task", required=True, choices=["crud", "bugfix", "optimize", "ui"])
+    p_gate.add_argument("--pass-prob", type=float, default=0.70)
+    p_gate.add_argument("--base-url", default="")
+    p_gate.add_argument("--model", default="")
+    p_gate.add_argument("--dry-run", action="store_true")
+    p_gate.add_argument("--run-checks", action="store_true", help="Chay them compileall + menu_snapshot + pytest")
+    p_gate.add_argument("--json", action="store_true")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "route":
+        res = route_request(
+            args.request,
+            base_url=args.base_url,
+            model=args.model,
+            dry_run=args.dry_run,
+            max_files=args.max_files or None,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            _print_route_brief(res)
+        return 0
+
+    if args.cmd == "gate":
+        res = gate_diff(
+            args.request,
+            args.task,
+            pass_prob=args.pass_prob,
+            base_url=args.base_url,
+            model=args.model,
+            dry_run=args.dry_run,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print(f"=== JEV GATE [{res['task_type']}] -> {'PASS' if res['passed'] else 'FAIL'} ===")
+            if res.get("reason"):
+                print(res["reason"])
+            for c in res["checks"]:
+                mark = "PASS" if c["passed"] else "FAIL"
+                print(f"  [{mark} {c['prob']:.2f}] {c['rule']}: {c['question']}")
+        if not res["passed"]:
+            return 2
+        if args.run_checks:
+            routed = route_request(args.request, dry_run=True)
+            return run_deterministic_checks(routed.get("suggested_tests"))
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

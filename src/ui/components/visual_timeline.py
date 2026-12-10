@@ -3851,22 +3851,21 @@ class VisualTimelineCanvas(QWidget):
             sub_aud.addAction("WAV 48kHz", lambda: emit_media("audio_wav"))
             sub_aud.addAction("MP3 192kbps", lambda: emit_media("audio_mp3"))
 
-        # Toàn bộ = video cắt đúng vùng + .srt đã dời mốc về 0 để khớp đoạn cắt ra.
-        # Stream Copy chỉ cắt được trong 1 clip video liên tục nên phải giới hạn như vậy.
+        # Toàn bộ = video cắt đúng vùng + .srt đã dời mốc về 0 để khớp. Vùng chạm 1 clip video: Stream Copy;
+        # nhiều clip video: dựng gộp thành 1 tệp (media_merge) nên phụ đề khớp từng khung hình.
         if include_captions and include_media:
             from src.services.timeline_mapping import video_export_spans
 
             # Cùng một quy tắc với handler xuất: đếm đoạn media CÓ video sau khi khử trùng clip V1+A1 liên kết.
             spans = video_export_spans(active_clips, in_ms, out_ms)
-            single = len(spans) == 1
-            can_all = can_media and cap_cnt > 0 and single
+            can_all = can_media and cap_cnt > 0 and bool(spans)
             exp_menu.addSeparator()
-            if single or not active_clips:
+            if len(spans) > 1:
+                all_lbl = f"Xuất toàn bộ (gộp {len(spans)} clip + SRT khớp)..."
+            elif spans or not active_clips:
                 all_lbl = "Xuất toàn bộ (Video + SRT khớp)..."
-            elif not spans:
-                all_lbl = "Xuất toàn bộ (vùng không có video)"
             else:
-                all_lbl = "Xuất toàn bộ (chỉ khi vùng nằm trong 1 clip)"
+                all_lbl = "Xuất toàn bộ (vùng không có video)"
             act_all = exp_menu.addAction(
                 get_icon("scissors", "primary" if can_all else "#48484a"),
                 all_lbl,

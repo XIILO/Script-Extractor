@@ -142,7 +142,7 @@ def media_export_jobs(
     Xuất media theo vùng (Timeline > Xuất): mỗi đoạn media cần cắt, đã quy về giờ media.
     Bỏ clip tắt; khử trùng clip V1+A1 liên kết (cùng media, cùng đoạn); bỏ clip không có luồng cần xuất.
     Trả về (jobs, số clip tắt bị bỏ, có clip đổi tốc độ). Mỗi job: path, name, s, e (giờ media), g1, g2 (giờ
-    timeline), c_start, clip_in, speed, probe. Stream copy không áp tốc độ nên có clip đổi tốc độ là kết quả lệch.
+    timeline), c_start, clip_in, speed, probe, clip (dict gốc, để tra track/mute/ẩn khi gộp). Stream copy không áp tốc độ nên có clip đổi tốc độ là kết quả lệch.
     """
     has_range = in_ms is not None and out_ms is not None
     jobs: list[dict] = []
@@ -190,7 +190,7 @@ def media_export_jobs(
             continue
         jobs.append({"path": src, "name": c.get("name") or src.replace("\\", "/").rsplit("/", 1)[-1],
                      "s": s_ms, "e": e_ms, "g1": int(g1), "g2": int(g2), "c_start": c_start, "clip_in": clip_in,
-                     "speed": sp, "probe": info})
+                     "speed": sp, "probe": info, "clip": c})
     return jobs, skipped_disabled, has_speed_change
 
 
