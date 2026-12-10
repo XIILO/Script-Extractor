@@ -116,10 +116,7 @@ def preflight(version: str, files: list[str], skip_tests: bool, accept_new_modul
             problems.append("pytest có test lỗi")
         for cmd, label in (([py, "tools/menu_snapshot.py"], "menu_snapshot"), ([py, "tools/regression.py"], "regression"), ([py, "tools/selfcheck.py"], "selfcheck")):
             if not _run(cmd, label):
-                if label == "regression":   # baseline chunk_builder đang lệch từ trước: cảnh báo, chưa chặn (xem SOFT_CHECKS ở router.py)
-                    print("[warn] regression lệch baseline (tồn tại từ trước) - không chặn phát hành")
-                else:
-                    problems.append(f"{label} lỗi")
+                problems.append(f"{label} lỗi")
     return problems
 
 

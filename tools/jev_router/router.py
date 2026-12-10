@@ -564,18 +564,13 @@ def gate_diff(
     }
 
 
-# Kiểm tra chỉ cảnh báo: regression.py đang lệch baseline từ trước (chunk_builder), chờ người dùng quyết định --record.
-# Khi baseline đã khớp lại, bỏ mục này để nó thành cổng chặn.
-SOFT_CHECKS = ("tools/regression.py",)
-
-
 def run_deterministic_checks(test_files: list[str] | None = None) -> int:
     """Chạy compileall + menu_snapshot + pytest nhắm đúng tệp test được định tuyến."""
     py = sys.executable
     cmds = [
         [py, "-m", "compileall", "-q", "src", "tools/jev_router"],
         [py, "tools/menu_snapshot.py"],
-        [py, "tools/regression.py"],     # snapshot hồi quy chunk_builder/aligner/formatter (CLAUDE.md bắt buộc)
+        [py, "tools/regression.py"],     # snapshot hồi quy chunk_builder/aligner/formatter (cổng chặn; baseline ghi lại ở v2.1.76)
         [py, "tools/selfcheck.py"],      # bất biến thuần: quy tắc 1 clip, ghi cache nguyên tử, khoá/khử trùng
     ]
     valid_tests = [t for t in (test_files or []) if (REPO_ROOT / t).is_file()]
@@ -588,9 +583,6 @@ def run_deterministic_checks(test_files: list[str] | None = None) -> int:
         print(f"[check] {' '.join(cmd)}")
         res = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env)
         if res.returncode != 0:
-            if any(c in SOFT_CHECKS for c in cmd):
-                print(f"[warn] {' '.join(cmd[1:])} lỗi nhưng chỉ cảnh báo (baseline có thể đã cũ; chưa chặn).")
-                continue
             return res.returncode
     return 0
 
