@@ -39,6 +39,13 @@ Dùng skill `jev-script-extractor-dev`; không quét cả repo. Thứ tự:
 
 Khóa API Jev nằm ở `.env.jev` (đã ignore, bị chặn đọc trong `.claude/settings.json`); không commit.
 
+## Chu kỳ commit (gom lô, không commit từng việc nhỏ)
+
+- Không commit sau mỗi việc nhỏ. Gom khoảng **10–20 bản cập nhật** (mỗi việc đã xong và test qua là một bản) rồi commit **một lần, tách theo nhóm tính năng** (mỗi nhóm một commit, tiêu đề `feat/fix/chore: ...`).
+- Vì mỗi phiên không nhớ bộ đếm, dùng dấu hiệu đo được: chạy `git status --short` (bỏ `config/system_settings.json`, `_AI_Context_Export/`); khi còn **≥ 15 tệp** chưa commit, hoặc **trước mọi lần phát hành**, hoặc khi người dùng yêu cầu, thì gom và commit.
+- Chỉ `git add` đúng tệp của từng nhóm; không bao giờ add `config/system_settings.json`, `.env.jev`, `_AI_Context_Export/`; không commit lẫn thay đổi của phiên khác.
+- Commit xong cũng chưa tự đẩy: `git push` chỉ khi người dùng yêu cầu (hoặc cùng bước phát hành bằng `tools/release.py`). Trước khi đẩy quét khóa API trong diff.
+
 ## Menu chuột phải
 
 Quy ước khi thêm/sửa lệnh trong menu chuột phải (timeline, khối phụ đề, clip, track) (tài liệu `MENU_DESIGN.md` đã gỡ, đây là bản tóm tắt còn lại): mỗi đối tượng một nhóm lệnh; đối tượng vừa bấm thì nhóm của nó nằm thẳng cấp 1; mục không dùng được
