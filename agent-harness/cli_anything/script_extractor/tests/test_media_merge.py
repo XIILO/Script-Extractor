@@ -235,6 +235,8 @@ def _gui_window(monkeypatch, media, answer):
     a2 = seq.add_track("audio")
     a2.clips = [_clip(media["a1"], 1000, 2000, False)]
     asked = []
+    # win.close() khi timeline có clip sẽ bật hộp thoại "Lưu dự án trước khi thoát?" (modal) và treo test chờ người bấm
+    monkeypatch.setattr(win, "_confirm_leave_project", lambda exiting=False: True)
     monkeypatch.setattr(win, "_ask_merge_export", lambda n: asked.append(n) or answer)
     monkeypatch.setattr(background, "run_in_background",
                         lambda fn, ok, bad: ok(fn()))   # chạy đồng bộ cho test
