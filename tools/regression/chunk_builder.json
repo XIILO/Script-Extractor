@@ -27,7 +27,7 @@
   ]
  },
  {
-  "end": 4.55,
+  "end": 4.595,
   "start": 1.292,
   "text": "hôm nay chúng ta cùng xếp ba lô nhé.",
   "words": [
@@ -79,7 +79,7 @@
   ]
  },
  {
-  "end": 8.35,
+  "end": 8.395,
   "start": 4.6,
   "text": "Bên trong có một quyển vở và một cây thước.",
   "words": [
@@ -136,7 +136,7 @@
   ]
  },
  {
-  "end": 12.350000000000003,
+  "end": 14.000000000000004,
   "start": 8.4,
   "text": "Đoạn này không có mốc từng từ nên chunker phải tự chia theo độ dài.",
   "words": [
