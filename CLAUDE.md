@@ -39,12 +39,12 @@ Dùng skill `jev-script-extractor-dev`; không quét cả repo. Thứ tự:
 
 Khóa API Jev nằm ở `.env.jev` (đã ignore, bị chặn đọc trong `.claude/settings.json`); không commit.
 
-## Chu kỳ commit (gom lô, không commit từng việc nhỏ)
+## Chu kỳ commit (có sửa đổi là commit)
 
-- Không commit sau mỗi việc nhỏ. Gom khoảng **10–20 bản cập nhật** (mỗi việc đã xong và test qua là một bản) rồi commit **một lần, tách theo nhóm tính năng** (mỗi nhóm một commit, tiêu đề `feat/fix/chore: ...`).
-- Vì mỗi phiên không nhớ bộ đếm, dùng dấu hiệu đo được: chạy `git status --short` (bỏ `config/system_settings.json`, `_AI_Context_Export/`); khi còn **≥ 15 tệp** chưa commit, hoặc **trước mọi lần phát hành**, hoặc khi người dùng yêu cầu, thì gom và commit.
-- Chỉ `git add` đúng tệp của từng nhóm; không bao giờ add `config/system_settings.json`, `.env.jev`, `_AI_Context_Export/`; không commit lẫn thay đổi của phiên khác.
-- Commit xong cũng chưa tự đẩy: `git push` chỉ khi người dùng yêu cầu (hoặc cùng bước phát hành bằng `tools/release.py`). Trước khi đẩy quét khóa API trong diff.
+- **Mỗi lần sửa đổi xong** (đã chạy test/kiểm tra liên quan và qua) thì **commit ngay**, trước khi nhận việc kế tiếp. Không để dồn.
+- Mỗi commit một nhóm việc, tiêu đề `feat/fix/chore/docs: ...`, kèm dòng `Co-Authored-By` theo hướng dẫn hiện hành. Nếu thay đổi chưa qua kiểm tra thì chưa commit, báo rõ cho người dùng.
+- Chỉ `git add` đúng tệp của việc vừa làm; không bao giờ add `config/system_settings.json`, `.env.jev`, `_AI_Context_Export/`; không gom lẫn thay đổi dang dở của phiên khác (xem `git status` trước khi add).
+- Commit khác với đẩy: `git push` chỉ khi người dùng yêu cầu (hoặc cùng bước phát hành bằng `tools/release.py`). Trước khi đẩy quét khóa API trong diff.
 
 ## Menu chuột phải
 
