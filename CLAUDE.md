@@ -6,7 +6,7 @@ Script Extractor Studio: app desktop PySide6 trích xuất phụ đề bằng fa
 
 - Python **3.11** trong `.venv` (numpy 1.26.4 không chạy trên 3.12+). Luôn gọi `.venv\Scripts\python.exe`, không dùng Python hệ thống.
 - Chạy app: `.venv\Scripts\python.exe main.py`.
-- Dependency runtime ở `requirements.txt`, công cụ build ở `requirements-dev.txt`. Sau khi đổi gói, chạy `export_requirements.py` để sinh lại `requirements.txt`, không sửa tay rồi để lệch.
+- Dependency runtime ở `requirements.txt`, công cụ build ở `requirements-dev.txt`. Sau khi đổi gói, chạy `tools/build/export_requirements.py` để sinh lại `requirements.txt`, không sửa tay rồi để lệch.
 - cuBLAS lấy từ `.venv\Lib\site-packages\nvidia\cublas\bin`. `main.py` tự đưa thư mục này vào PATH khi chạy từ source; bản build PyInstaller copy DLL vào `_internal`.
 - Comment, log và thông báo UI viết bằng tiếng Việt, giữ đúng giọng văn của code xung quanh.
 

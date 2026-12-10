@@ -5,3 +5,6 @@
 -r requirements.txt
 
 PyInstaller==6.21.0
+
+# Trạm điều phối Jev (tools/jev_router): chỉ dùng khi phát triển, không đóng gói
+typesafe-sdk==0.7.6

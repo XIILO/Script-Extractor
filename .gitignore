@@ -7,7 +7,7 @@ venv/
 .pytest_cache/
 .mypy_cache/
 
-# --- Build (PyInstaller / build_pipeline.py) ---
+# --- Build (PyInstaller / tools/build/build_pipeline.py) ---
 build/
 dist/
 

@@ -12,7 +12,7 @@ import importlib.metadata
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 MODULE_TO_PKG_MAP = {
     "PySide6": "PySide6",
@@ -63,6 +63,9 @@ def scan_all_project_imports() -> set[str]:
     scanner = CodebaseImportScanner()
     for root, dirs, files in os.walk(BASE_DIR):
         if any(ex in root.lower() for ex in [".venv", "venv", ".git", "build", "dist", "__pycache__"]):
+            continue
+        # Chỉ quét mã chạy lúc runtime: tools/ và tests/ import thư viện dev (pytest, typesafe_sdk...) không được lọt vào requirements.txt
+        if {"tools", "tests"} & set(os.path.relpath(root, BASE_DIR).replace("\\", "/").split("/")):
             continue
         for f in files:
             if f.endswith(".py") and f != "export_requirements.py":

@@ -26,7 +26,7 @@ Headless, agent-native CLI harness for **Script Extractor Studio** (`Speech-To-T
 .venv\Scripts\cli-anything-script-extractor --json doctor
 ```
 
-The packaged build ships `dist\Script Extractor\cli-anything-script-extractor.exe` (built by `build_pipeline.py` from `STT_App.spec`).
+The packaged build ships `dist\Script Extractor\cli-anything-script-extractor.exe` (built by `tools/build/build_pipeline.py` from `STT_App.spec`).
 
 ## Tests
 

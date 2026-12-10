@@ -106,7 +106,7 @@ def preflight(version: str, files: list[str], skip_tests: bool, accept_new_modul
         local = scan_required_modules([str(REPO_ROOT / "src"), str(REPO_ROOT / "agent-harness" / "cli_anything")])
         added = new_modules(local, published)
         if added and not accept_new_modules:
-            problems.append(f"Thư viện bên thứ ba MỚI {added}: bản vá nhẹ không cài được; cần build đầy đủ (build_pipeline.py). "
+            problems.append(f"Thư viện bên thứ ba MỚI {added}: bản vá nhẹ không cài được; cần build đầy đủ (tools/build/build_pipeline.py). "
                             "Nếu chắc chắn muốn phát hành patch, thêm --accept-new-modules")
     except Exception as ex:  # mạng lỗi không chặn, chỉ cảnh báo
         print(f"[warn] Không đọc được latest.json để đối chiếu thư viện: {ex}")

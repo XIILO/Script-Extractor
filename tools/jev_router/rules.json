@@ -49,14 +49,14 @@
         "Chạy MỘT lệnh kiểm tra trước: python tools/release/release.py X.Y.Z --notes \"...\" --files <các tệp thuộc thay đổi>  (không đổi gì, chỉ kiểm tra + in kế hoạch).",
         "Lệnh trên tự kiểm: số phiên bản hợp lệ & lớn hơn bản hiện tại, tag chưa tồn tại (local + remote), đang ở nhánh main, không có tệp riêng, không có thư viện bên thứ ba MỚI, pytest + menu_snapshot + regression + selfcheck đều qua.",
         "Chỉ khi người dùng đã yêu cầu phát hành: chạy lại đúng lệnh đó kèm --execute (tăng version, commit, tag mới, push main + tag, chờ CI, đối chiếu latest.json).",
-        "Thư viện mới => KHÔNG phát hành patch; cần build đầy đủ bằng build_pipeline.py và báo người dùng.",
+        "Thư viện mới => KHÔNG phát hành patch; cần build đầy đủ bằng tools/build/build_pipeline.py và báo người dùng.",
         "CI lỗi: sửa nguyên nhân rồi phát hành SỐ KẾ TIẾP; không xóa/di chuyển tag đã đẩy.",
         "Cần quay lui bản lỗi: phát hành số mới chứa mã đã hoàn tác (không xóa tag/bản cũ)."
       ]
     },
     "tooling": {
       "label": "Công cụ AI: ctx.py, Jev router, skill, đóng gói",
-      "description": "Sửa ctx.py, tools/jev_router (router.py, rules.json), SKILL.md, build_pipeline.py, build_patch.py, workflow CI, cấu hình .claude; đổi tên/đồng bộ skill.",
+      "description": "Sửa ctx.py, tools/jev_router (router.py, rules.json), SKILL.md, tools/build/build_pipeline.py, build_patch.py, workflow CI, cấu hình .claude; đổi tên/đồng bộ skill.",
       "fixed_files": [
         "ctx.py",
         "tools/jev_router/router.py",
@@ -64,7 +64,7 @@
       ],
       "checklist": [
         "Bản SKILL.md trong repo (agent-harness/.../skills) và ~/.agents/skills/jev-script-extractor-cli phải GIỐNG HỆT nhau.",
-        "Đổi tên skill => sửa cả ~/.claude/CLAUDE.md, liên kết ~/.claude/skills và đường dẫn trong build_pipeline.py.",
+        "Đổi tên skill => sửa cả ~/.claude/CLAUDE.md, liên kết ~/.claude/skills và đường dẫn trong tools/build/build_pipeline.py.",
         "Sau khi sửa rules.json/router.py chạy test_jev_router.py (kiểm tra mọi tệp src được gắn nhóm, mọi test được gắn).",
         "Không để khóa API trong bất kỳ tệp nào được commit."
       ]
@@ -184,7 +184,7 @@
       "label": "Phát hành, hot-update & đóng gói",
       "files": [
         ".github/workflows/release-patch.yml",
-        "build_pipeline.py",
+        "tools/build/build_pipeline.py",
         "src/core/update_compat.py",
         "src/core/version.py",
         "src/services/updater_service.py",
@@ -261,7 +261,7 @@
     "tooling": {
       "label": "Bộ quy tắc Công cụ AI & đóng gói",
       "questions": {
-        "skills_in_sync": "Các bản SKILL.md và tham chiếu tên skill (CLAUDE.md, build_pipeline.py, liên kết) còn đồng bộ, không lệch tên/nội dung không?",
+        "skills_in_sync": "Các bản SKILL.md và tham chiếu tên skill (CLAUDE.md, tools/build/build_pipeline.py, liên kết) còn đồng bộ, không lệch tên/nội dung không?",
         "config_consistent": "rules.json/ctx.py/router.py nhất quán: mọi đường dẫn tồn tại, mọi tệp src được gắn nhóm, mọi test được gắn không?",
         "no_keys_committed": "Không có khóa API/token nào bị ghi vào tệp được commit không?"
       }

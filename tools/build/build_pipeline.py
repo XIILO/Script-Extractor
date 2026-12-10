@@ -16,7 +16,7 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DIST_ROOT = os.path.join(BASE_DIR, "dist")
 DIST_DIR = os.path.join(DIST_ROOT, "Script Extractor")
 BUILD_ROOT = os.path.join(BASE_DIR, "build")
@@ -134,7 +134,8 @@ def phase_execute_build():
     spec_file = os.path.join(BASE_DIR, "STT_App.spec")
     try:
         import PyInstaller.__main__
-        PyInstaller.__main__.run([spec_file, "--noconfirm"])
+        # Chỉ định thư mục xuất tường minh: mặc định PyInstaller dùng ./dist theo thư mục đang đứng, không theo vị trí script
+        PyInstaller.__main__.run([spec_file, "--noconfirm", "--distpath", DIST_ROOT, "--workpath", BUILD_ROOT])
         log_success("PyInstaller hoàn thành tiến trình đóng gói.")
     except Exception as e:
         log_error(f"Tiến trình PyInstaller thất bại: {e}")
