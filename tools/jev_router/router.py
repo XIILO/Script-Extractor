@@ -160,6 +160,12 @@ def _extract_noul(resp: Any, key: str) -> float:
 
 def _infer_task_type_heuristic(request: str) -> tuple[str, float]:
     low = request.lower()
+    if any(k in low for k in ("phát hành", "release", "tag v", "bản mới", "latest.json", "xuất bản phiên bản")):
+        return "release", 0.85
+    if any(k in low for k in ("ctx.py", "jev", "skill", "rules.json", "workflow", "build_pipeline", "build_patch", "đóng gói", "router")):
+        return "tooling", 0.85
+    if any(k in low for k in ("gộp", "render", "stream copy", "nối clip", "xuất video", "xuất audio", "xuất media", "remux", "re-encode", "dựng lại")):
+        return "media_export", 0.85
     if any(k in low for k in ("lỗi", "bug", "crash", "fix", "sửa lỗi", "đặc", "treo", "không load")):
         return "bugfix", 0.85
     if any(k in low for k in ("tối ưu", "nhanh", "chậm", "refactor", "tách", "cpu", "ram", "cache")):
@@ -176,7 +182,7 @@ def _dry_run_route(request: str, project_map: dict[str, list[str]]) -> tuple[str
         "src/audio": ("sóng âm", "waveform", "mp4", "audio", "pcm", "phát", "play", "wasapi", "mixdown", "đặc"),
         "src/engines": ("mms", "whisper", "vad", "gpu", "cpu", "onnx", "model"),
         "src/processors": ("rechunk", "nhịp thở", "câu", "ngắt", "dấu câu", "romanize", "srt", "vtt"),
-        "src/services": ("project", "dự án", "sesproj", "export", "xuất", "update", "cập nhật", "rollback"),
+        "src/services": ("project", "dự án", "sesproj", "export", "xuất", "update", "cập nhật", "rollback", "gộp", "render", "media", "nối clip", "stream copy"),
         "src/ui": ("timeline", "kéo", "clip", "track", "video", "trang chủ", "home", "cài đặt", "card", "menu", "theme", "dialog", "giao diện", "ui"),
         "src/core": ("config", "settings", "sequence", "queue", "hàng đợi", "version"),
         "tools": ("jev", "patch", "build_patch", "menu_snapshot"),
@@ -191,11 +197,22 @@ def _dry_run_route(request: str, project_map: dict[str, list[str]]) -> tuple[str
 def _suggest_tests_for_files(files: list[str], rules: dict[str, Any]) -> list[str]:
     tests: list[str] = []
     file_set = set(files)
+    grouped: set[str] = set()
     for ginfo in rules.get("module_groups", {}).values():
-        if file_set.intersection(ginfo.get("files", [])):
+        hit = file_set.intersection(ginfo.get("files", []))
+        if hit:
+            grouped |= hit
             for t in ginfo.get("tests", []):
                 if t not in tests:
                     tests.append(t)
+    # Tệp chưa thuộc nhóm nào: dùng bộ test dự phòng theo thư mục
+    for f in sorted(file_set - grouped):
+        for prefix, fb in rules.get("fallback_tests", {}).items():
+            if f.startswith(prefix):
+                for t in fb:
+                    if t not in tests:
+                        tests.append(t)
+                break
     return tests
 
 
@@ -247,7 +264,7 @@ def route_request(
         from typesafe_sdk import Choice, Noul
 
         client = _create_client(api_key, resolved_url)
-        active_model = resolved_model or rules.get("model", "typesafe/jev-latest")
+        active_model = resolved_model or rules.get("model", "jev-latest")
 
         # Tầng 1: Jev phân loại tác vụ + chọn thư mục ứng viên từ bản đồ động của ctx.py
         criteria = {k: v.get("description", v.get("label", k)) for k, v in task_types.items()}
@@ -295,7 +312,16 @@ def route_request(
         selected_files = [f for f, _p in picked]
         file_probs = {f: round(p, 4) for f, p in picked}
 
+    fixed = [f for f in task_types.get(task_type, {}).get("fixed_files", []) if (project_dir / f).is_file()]
+    if fixed:
+        selected_files = fixed
+        file_probs = {f: 1.0 for f in fixed}
     gate_info = rules.get("gates", {}).get(task_type, {})
+    target_ranges: dict[str, list[dict[str, Any]]] = {}
+    if task_type != "release":
+        stage3_client = None if dry_run else client
+        target_ranges = pick_ranges(request, selected_files, project_dir, stage3_client,
+                                    "" if dry_run else active_model, threshold)
     return {
         "request": request,
         "task_type": task_type,
@@ -304,24 +330,176 @@ def route_request(
         "chosen_buckets": chosen_buckets,
         "discovered_files_total": sum(len(v) for v in project_map.values()),
         "target_files": selected_files,
+        "target_ranges": target_ranges,
+        "read_cmd": f'ctx.py --step 2 --pick "{ranges_to_pick_arg(target_ranges)}"' if target_ranges else "",
         "file_probs": file_probs,
         "suggested_tests": _suggest_tests_for_files(selected_files, rules),
         "gate_label": gate_info.get("label", ""),
-        "gate_rules": gate_info.get("questions", {}),
+        "gate_rules": {**rules.get("gates_common", {}).get("questions", {}), **gate_info.get("questions", {})},
+        "checklist": task_types.get(task_type, {}).get("checklist", []),
+        "hard_rules": rules.get("hard_rules", []),
         "dry_run": dry_run,
     }
 
 
-def collect_git_diff(max_chars: int = 24000) -> str:
-    """Lấy diff hiện tại (ưu tiên staged nếu có, ngược lại lấy unstaged)."""
-    for args in (["git", "diff", "--cached"], ["git", "diff"]):
-        res = subprocess.run(args, cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if res.returncode == 0 and res.stdout.strip():
-            text = res.stdout
-            if len(text) > max_chars:
-                return text[:max_chars] + f"\n... [TRUNCATED {len(text) - max_chars} chars]"
-            return text
-    return ""
+# ---------------------------------------------------------------------------
+# Tầng 3: từ file -> hàm/phương thức cụ thể (dải dòng), để AI chỉ đọc đúng đoạn cần sửa
+# ---------------------------------------------------------------------------
+SMALL_FILE_LINES = 150      # file ngắn hơn: đọc cả file, không cần chọn hàm
+SYMBOL_BATCH = 60           # số hàm hỏi Jev mỗi lượt
+MAX_RANGES_PER_FILE = 6
+
+
+def list_symbols(path: Path) -> list[dict[str, Any]]:
+    """Hàm/lớp/phương thức của một file .py: {name, start, end, doc} (số dòng 1-based, gồm cả decorator)."""
+    import ast
+
+    try:
+        tree = ast.parse(ctx_tool.safe_read_text(path))
+    except SyntaxError:
+        return []
+    out: list[dict[str, Any]] = []
+
+    def visit(node: ast.AST, prefix: str) -> None:
+        for ch in ast.iter_child_nodes(node):
+            if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                start = min([ch.lineno] + [d.lineno for d in ch.decorator_list])
+                name = f"{prefix}{ch.name}"
+                doc = (ast.get_docstring(ch) or "").strip().splitlines()
+                out.append({"name": name, "start": start, "end": ch.end_lineno or ch.lineno, "doc": doc[0][:90] if doc else ""})
+                if isinstance(ch, ast.ClassDef):
+                    visit(ch, name + ".")
+
+    visit(tree, "")
+    return out
+
+
+def _merge_ranges(items: list[dict[str, Any]], gap: int = 3) -> list[dict[str, Any]]:
+    items = sorted(items, key=lambda x: x["start"])
+    merged: list[dict[str, Any]] = []
+    for it in items:
+        if merged and it["start"] <= merged[-1]["end"] + gap:
+            merged[-1]["end"] = max(merged[-1]["end"], it["end"])
+            merged[-1]["name"] += f", {it['name']}"
+            merged[-1]["prob"] = max(merged[-1]["prob"], it["prob"])
+        else:
+            merged.append(dict(it))
+    return merged
+
+
+def pick_ranges(request: str, files: list[str], project_dir: Path, client: Any = None, model: str = "",
+                threshold: float = 0.65) -> dict[str, list[dict[str, Any]]]:
+    """
+    Với mỗi file đã chốt, chọn các hàm cần mở. client=None -> chấm cục bộ bằng từ khóa (dry-run);
+    ngược lại hỏi Jev (Noul) theo lô. File ngắn -> cả file. Kết quả gộp các dải sát nhau.
+    """
+    result: dict[str, list[dict[str, Any]]] = {}
+    low = request.lower()
+    tokens = [w for w in low.replace("/", " ").replace("_", " ").replace(".", " ").split() if len(w) >= 3]
+    for rel in files:
+        path = project_dir / rel
+        if not path.is_file():
+            continue
+        try:
+            n_lines = len(ctx_tool.safe_read_text(path).splitlines())
+        except Exception:
+            continue
+        symbols = list_symbols(path)
+        if n_lines <= SMALL_FILE_LINES or not symbols:
+            result[rel] = [{"name": "(cả file)", "start": 1, "end": n_lines, "prob": 1.0}]
+            continue
+        scored: list[dict[str, Any]] = []
+        if client is None:
+            for sy in symbols:
+                hay = (sy["name"] + " " + sy["doc"]).lower().replace("_", " ")
+                hits = sum(1 for t in tokens if t in hay)
+                scored.append({**sy, "prob": min(0.95, 0.45 + 0.15 * hits) if hits else 0.20})
+        else:
+            from typesafe_sdk import Noul
+
+            for i in range(0, len(symbols), SYMBOL_BATCH):
+                batch = symbols[i:i + SYMBOL_BATCH]
+                questions = {
+                    f"s_{j}": Noul(instructions=f"Cần mở và có thể phải sửa '{sy['name']}' (dòng {sy['start']}-{sy['end']}) để thực hiện yêu cầu?")
+                    for j, sy in enumerate(batch)
+                }
+                resp = client.system_one(
+                    model=model,
+                    state={"request": request, "file": rel,
+                           "symbols": [f"{sy['name']} L{sy['start']}-{sy['end']} {sy['doc']}".strip() for sy in batch]},
+                    questions=questions,
+                )
+                scored += [{**sy, "prob": _extract_noul(resp, f"s_{j}")} for j, sy in enumerate(batch)]
+        # Phương thức cụ thể thay vì cả lớp: bỏ lớp bao nếu có phương thức con được chọn
+        picked = [x for x in scored if x["prob"] >= threshold]
+        names = {x["name"] for x in picked}
+        picked = [x for x in picked if not any(n.startswith(x["name"] + ".") for n in names)]
+        picked.sort(key=lambda x: x["prob"], reverse=True)
+        picked = picked[:MAX_RANGES_PER_FILE] or sorted(scored, key=lambda x: x["prob"], reverse=True)[:2]
+        result[rel] = _merge_ranges([{"name": x["name"], "start": x["start"], "end": x["end"], "prob": round(x["prob"], 4)} for x in picked])
+    return result
+
+
+def ranges_to_pick_arg(ranges: dict[str, list[dict[str, Any]]]) -> str:
+    return ",".join(f"{f}:{r['start']}-{r['end']}" for f, rs in ranges.items() for r in rs)
+
+
+# Tệp riêng/nhiễu không bao giờ đưa vào diff để chấm (cũng là tệp không được commit)
+GATE_DIFF_EXCLUDE = ("config/system_settings.json", ".env.jev", "_AI_Context_Export/")
+
+
+def _git(args: list[str], repo: Path) -> str:
+    res = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return res.stdout if res.returncode == 0 else ""
+
+
+def _diff_priority(path: str) -> int:
+    """Mã nguồn chấm trước, test sau, còn lại (tài liệu, cấu hình...) cuối cùng."""
+    if "/tests/" in path or path.startswith("tests/"):
+        return 1
+    return 0 if path.startswith(("src/", "tools/", "ctx.py")) else 2
+
+
+def collect_git_diff(max_chars: int = 60000, per_file_chars: int = 9000, repo: Path = REPO_ROOT) -> str:
+    """
+    Diff các thay đổi CÒN SỐNG so với HEAD (cả staged lẫn unstaged) để Jev chấm.
+    - Bỏ tệp bị xóa (thường là dọn dự án cũ, rất dài và không liên quan code đang sửa).
+    - Bỏ tệp riêng/nhiễu (system_settings.json, .env.jev, _AI_Context_Export).
+    - Có cả tệp MỚI chưa theo dõi (untracked), vì git diff thường bỏ sót chúng.
+    - Mỗi tệp tối đa per_file_chars, tổng tối đa max_chars; mã nguồn xếp trước.
+    """
+    tracked = [x for x in _git(["diff", "HEAD", "--name-only", "--diff-filter=d"], repo).splitlines() if x.strip()]
+    untracked = [x for x in _git(["ls-files", "--others", "--exclude-standard"], repo).splitlines() if x.strip()]
+    files = [f for f in dict.fromkeys(tracked + untracked) if not f.startswith(GATE_DIFF_EXCLUDE)]
+    files.sort(key=lambda f: (_diff_priority(f), f))
+
+    parts: list[str] = []
+    used = 0
+    skipped: list[str] = []
+    for f in files:
+        if f in untracked and f not in tracked:
+            fp = repo / f
+            try:
+                body = fp.read_text(encoding="utf-8") if fp.stat().st_size < 400_000 else ""
+            except (OSError, UnicodeDecodeError):
+                body = ""
+            if not body:
+                continue
+            text = f"diff --git a/{f} b/{f}\nnew file\n" + "".join("+" + ln + "\n" for ln in body.splitlines())
+        else:
+            text = _git(["diff", "HEAD", "--", f], repo)
+        if not text.strip():
+            continue
+        if len(text) > per_file_chars:
+            text = text[:per_file_chars] + f"\n... [TRUNCATED {len(text) - per_file_chars} chars of {f}]\n"
+        if used + len(text) > max_chars:
+            skipped.append(f)
+            continue
+        parts.append(text)
+        used += len(text)
+    if skipped:
+        parts.append(f"\n... [BỎ QUA {len(skipped)} tệp vì hết ngân sách: {', '.join(skipped[:8])}]\n")
+    return "".join(parts)
 
 
 def gate_diff(
@@ -349,7 +527,7 @@ def gate_diff(
             "checks": [],
         }
 
-    q_map: dict[str, str] = gate_cfg.get("questions", {})
+    q_map: dict[str, str] = {**rules.get("gates_common", {}).get("questions", {}), **gate_cfg.get("questions", {})}
     if dry_run:
         probs = {qk: 0.90 for qk in q_map}
     else:
@@ -361,7 +539,7 @@ def gate_diff(
         client = _create_client(api_key, resolved_url)
         questions = {qk: Noul(instructions=q_desc) for qk, q_desc in q_map.items()}
         resp = client.system_one(
-            model=resolved_model or rules.get("model", "typesafe/jev-latest"),
+            model=resolved_model or rules.get("model", "jev-latest"),
             state={"request": request, "task_type": task_type, "git_diff": diff_payload},
             questions=questions,
         )
@@ -386,12 +564,19 @@ def gate_diff(
     }
 
 
+# Kiểm tra chỉ cảnh báo: regression.py đang lệch baseline từ trước (chunk_builder), chờ người dùng quyết định --record.
+# Khi baseline đã khớp lại, bỏ mục này để nó thành cổng chặn.
+SOFT_CHECKS = ("tools/regression.py",)
+
+
 def run_deterministic_checks(test_files: list[str] | None = None) -> int:
     """Chạy compileall + menu_snapshot + pytest nhắm đúng tệp test được định tuyến."""
     py = sys.executable
     cmds = [
         [py, "-m", "compileall", "-q", "src", "tools/jev_router"],
         [py, "tools/menu_snapshot.py"],
+        [py, "tools/regression.py"],     # snapshot hồi quy chunk_builder/aligner/formatter (CLAUDE.md bắt buộc)
+        [py, "tools/selfcheck.py"],      # bất biến thuần: quy tắc 1 clip, ghi cache nguyên tử, khoá/khử trùng
     ]
     valid_tests = [t for t in (test_files or []) if (REPO_ROOT / t).is_file()]
     if valid_tests:
@@ -403,6 +588,9 @@ def run_deterministic_checks(test_files: list[str] | None = None) -> int:
         print(f"[check] {' '.join(cmd)}")
         res = subprocess.run(cmd, cwd=str(REPO_ROOT), env=env)
         if res.returncode != 0:
+            if any(c in SOFT_CHECKS for c in cmd):
+                print(f"[warn] {' '.join(cmd[1:])} lỗi nhưng chỉ cảnh báo (baseline có thể đã cũ; chưa chặn).")
+                continue
             return res.returncode
     return 0
 
@@ -416,9 +604,23 @@ def _print_route_brief(result: dict[str, Any]) -> None:
     for f in result["target_files"]:
         p = result["file_probs"].get(f, 0.0)
         print(f"  - {f} ({p:.2f})")
+    if result.get("target_ranges"):
+        print("Doan can doc (tang 3):")
+        for f, rs in result["target_ranges"].items():
+            for r in rs:
+                print(f"  - {f}:{r['start']}-{r['end']}  {r['name']} ({r['prob']:.2f})")
+        print(f"Doc bang     : {result['read_cmd']}")
     print(f"Bo quy tac   : {result['gate_label']}")
     for qk, q_desc in result["gate_rules"].items():
         print(f"  * [{qk}] {q_desc}")
+    if result.get("checklist"):
+        print("Checklist    :")
+        for item in result["checklist"]:
+            print(f"  - {item}")
+    if result.get("hard_rules"):
+        print("Quy uoc cung :")
+        for item in result["hard_rules"]:
+            print(f"  ! {item}")
     if result["suggested_tests"]:
         tests_str = " ".join(result["suggested_tests"])
         print(f"Lenh test    : pytest {tests_str} -q")

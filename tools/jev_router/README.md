@@ -11,7 +11,7 @@ Trạm điều phối & gác cổng dùng **Jev** (TypeSafe AI `System One` — 
 JEV_API_KEY=your_api_key_here
 # Nếu dùng qua OpenRouter:
 # JEV_BASE_URL=https://openrouter.ai/api
-# JEV_MODEL=typesafe/jev-latest
+# JEV_MODEL=jev-latest
 ```
 
 ## 2. Sử dụng hằng ngày

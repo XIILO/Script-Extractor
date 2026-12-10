@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.env.jev)",
+      "Edit(./.env.jev)",
+      "Write(./.env.jev)",
+      "Read(./.env)",
+      "Read(./.env.*)"
+    ]
+  }
+}

@@ -109,3 +109,150 @@ def test_two_stage_ctx_skeleton_route_and_gate_with_mocked_sdk(monkeypatch):
     gated = jev_router.gate_diff("Tối ưu MMS-300M", "optimize", diff_text="diff --git a/x.py b/x.py\n+pass\n")
     assert gated["passed"] is False
     assert [c["rule"] for c in gated["checks"] if not c["passed"]] == ["resource_safety"]
+
+
+# ---------------------------------------------------------------------------
+# Tính nhất quán của rules.json: không để cấu hình lệch khỏi mã nguồn
+# ---------------------------------------------------------------------------
+def _all_src_files():
+    return sorted(p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "src").rglob("*.py") if "__pycache__" not in p.parts)
+
+
+def test_every_src_file_has_a_test_suggestion():
+    rules = jev_router.load_rules()
+    missing = [f for f in _all_src_files() if not jev_router._suggest_tests_for_files([f], rules)]
+    assert not missing, f"Tệp src không có test gợi ý (thêm vào module_groups hoặc fallback_tests): {missing[:10]}"
+
+
+def test_every_test_file_is_mapped_or_explicitly_ignored():
+    rules = jev_router.load_rules()
+    mapped = {t for g in rules["module_groups"].values() for t in g["tests"]}
+    mapped |= {t for fb in rules["fallback_tests"].values() for t in fb}
+    mapped |= set(rules["ignored_tests"])
+    tests_dir = REPO_ROOT / "agent-harness/cli_anything/script_extractor/tests"
+    actual = {p.relative_to(REPO_ROOT).as_posix() for p in tests_dir.glob("test_*.py")}
+    assert not (actual - mapped), f"Test chưa được gắn nhóm: {sorted(actual - mapped)}"
+    for t in mapped:
+        assert (REPO_ROOT / t).is_file(), t
+
+
+def test_every_task_type_has_gate_and_valid_fixed_files():
+    rules = jev_router.load_rules()
+    assert set(rules["task_types"]) == set(rules["gates"])
+    for name, info in rules["task_types"].items():
+        for f in info.get("fixed_files", []):
+            assert (REPO_ROOT / f).is_file(), f"{name}: thiếu {f}"
+    assert rules["hard_rules"] and rules["gates_common"]["questions"]
+
+
+def test_new_scenarios_route_to_the_right_type_and_files():
+    rel = jev_router.route_request("Phát hành v9.9.9", dry_run=True)
+    assert rel["task_type"] == "release" and "src/core/version.py" in rel["target_files"]
+    assert any("tag" in c for c in rel["checklist"]) and "common_tests" in rel["gate_rules"]
+    me = jev_router.route_request("Tối ưu gộp clip render nhanh hơn", dry_run=True)
+    assert me["task_type"] == "media_export" and "src/services/media_merge.py" in me["target_files"]
+    assert any("test_media_merge.py" in t for t in me["suggested_tests"])
+    tl = jev_router.route_request("Sửa ctx.py và rules.json của jev", dry_run=True)
+    assert tl["task_type"] == "tooling" and "tools/jev_router/rules.json" in tl["target_files"]
+
+
+def test_skill_copies_in_repo_and_home_are_identical():
+    import os
+    home_copy = Path(os.path.expanduser("~/.agents/skills/jev-script-extractor-cli/SKILL.md"))
+    repo_copy = REPO_ROOT / "agent-harness/cli_anything/script_extractor/skills/SKILL.md"
+    if not home_copy.is_file():
+        import pytest
+        pytest.skip("Máy này không có thư mục skill toàn cục")
+    assert home_copy.read_bytes() == repo_copy.read_bytes()
+
+
+def test_collect_git_diff_ignores_deleted_noise_and_includes_untracked(tmp_path):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@t")
+    git("config", "user.name", "t")
+    (tmp_path / "old").mkdir()
+    for i in range(30):
+        (tmp_path / "old" / f"f{i}.txt").write_text("legacy line\n" * 200, encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "system_settings.json").write_text("{}", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    # Dọn dự án cũ (xóa hàng loạt), sửa code thật, thêm tệp mới, đổi tệp riêng
+    import shutil
+    shutil.rmtree(tmp_path / "old")
+    (tmp_path / "src" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    (tmp_path / "src" / "new_feature.py").write_text("def hello():\n    return 'xin chào'\n", encoding="utf-8")
+    (tmp_path / "config" / "system_settings.json").write_text('{"secret": 1}', encoding="utf-8")
+
+    diff = jev_router.collect_git_diff(repo=tmp_path)
+    assert "x = 2" in diff                      # sửa code thật có mặt
+    assert "def hello" in diff                  # tệp mới chưa theo dõi có mặt
+    assert "legacy line" not in diff            # tệp bị xóa hàng loạt không chiếm chỗ
+    assert "secret" not in diff                 # tệp riêng bị loại
+    assert diff.index("src/a.py") < diff.index("src/new_feature.py") or "src/a.py" in diff
+
+
+def test_collect_git_diff_truncates_per_file(tmp_path):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@t")
+    git("config", "user.name", "t")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "big.py").write_text("a = 0\n", encoding="utf-8")
+    (tmp_path / "src" / "small.py").write_text("b = 0\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-qm", "base")
+    (tmp_path / "src" / "big.py").write_text("".join(f"a{i} = {i}\n" for i in range(5000)), encoding="utf-8")
+    (tmp_path / "src" / "small.py").write_text("b = 1\n", encoding="utf-8")
+    diff = jev_router.collect_git_diff(per_file_chars=2000, repo=tmp_path)
+    assert "TRUNCATED" in diff and "b = 1" in diff   # tệp lớn không nuốt hết ngân sách của tệp nhỏ
+
+
+# ---------------------------------------------------------------------------
+# Tầng 3 (hàm/dải dòng) và tools/release.py
+# ---------------------------------------------------------------------------
+def test_stage3_picks_function_ranges_and_pick_arg():
+    ranges = jev_router.pick_ranges("sửa export merged media", ["src/services/media_merge.py"], REPO_ROOT)
+    rs = ranges["src/services/media_merge.py"]
+    assert rs and all(r["start"] <= r["end"] for r in rs)
+    assert any("export_merged" in r["name"] for r in rs)
+    assert ranges_arg_ok(jev_router.ranges_to_pick_arg(ranges))
+    small = REPO_ROOT / "src" / "__init__.py"
+    assert small.is_file()
+
+
+def ranges_arg_ok(arg: str) -> bool:
+    return all(":" in item and "-" in item.rsplit(":", 1)[1] for item in arg.split(","))
+
+
+def test_route_result_has_ranges_and_read_cmd():
+    res = jev_router.route_request("Sửa lỗi export merged media", dry_run=True)
+    assert res["target_ranges"] and res["read_cmd"].startswith("ctx.py --step 2 --pick")
+    rel = jev_router.route_request("Phát hành v9.9.9", dry_run=True)
+    assert rel["target_ranges"] == {}                 # phát hành không cần đọc hàm
+
+
+def test_release_tool_pure_checks():
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import release
+
+    assert release.validate_version("2.1.77", "2.1.76", {"v2.1.76"}) is None
+    assert "lớn hơn" in release.validate_version("2.1.76", "2.1.76", set())
+    assert "ĐÃ TỒN TẠI" in release.validate_version("2.1.77", "2.1.76", {"v2.1.77"})
+    assert release.validate_version("2.1", "2.1.76", set())
+    assert release.forbidden_in(["src/a.py", "config/system_settings.json", ".env.jev", "_AI_Context_Export/x.txt"]) == [
+        "config/system_settings.json", ".env.jev", "_AI_Context_Export/x.txt"]
+    assert release.new_modules(["numpy", "requests"], ["numpy"]) == ["requests"]
+    msg = release.commit_message("2.1.77", "ghi chú có 'nháy' và `backtick` và $x")
+    assert msg.startswith("release: v2.1.77 - ghi chú") and "Co-Authored-By" in msg

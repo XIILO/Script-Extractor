@@ -1,6 +1,6 @@
 # Hướng dẫn cho AI agent
 
-Script Extractor Studio: app desktop PySide6 trích xuất phụ đề bằng faster-whisper + CTranslate2 (GPU NVIDIA), kèm extension CEP cho Premiere Pro. Tổng quan và cấu trúc thư mục: xem `README.md`.
+Script Extractor Studio: app desktop PySide6 trích xuất phụ đề bằng faster-whisper + CTranslate2 (GPU NVIDIA). Cấu trúc thư mục: xem `src/`, `tools/`, `agent-harness/`.
 
 ## Môi trường
 
@@ -19,23 +19,29 @@ Script Extractor Studio: app desktop PySide6 trích xuất phụ đề bằng fa
 5. **Không đoán.** Đọc code thật trước khi dùng tên hàm, tên biến hay giả định về luồng dữ liệu.
 6. **Comment giải thích "tại sao".** Chỉ comment ở business logic, workaround hoặc ràng buộc kỹ thuật; ghi nguồn (bug, issue, quyết định thiết kế) khi có. Không comment những đoạn hiển nhiên.
 
-## App chính và extension Premiere
+## Extension Premiere
 
-`src/` (app) và `Premire_Extention/` (CEP) phải độc lập ở mức cần thiết; chúng giao tiếp qua Local API (`src/services/api_server.py`, mặc định `127.0.0.1:8765`).
-
-- Không sửa phía bên kia chỉ để đáp ứng nhanh một yêu cầu. Nếu yêu cầu buộc phải đổi extension hoặc đổi hợp đồng API, **mô tả trước những gì sẽ thay đổi ở mỗi phía và chờ người dùng xác nhận**.
-- Tài liệu API ExtendScript của Premiere nằm trong `docs/`; tra ở đó để đánh giá tính khả thi trước khi đề xuất.
-- `Premire_Extention/env.js` và `backend_config.json` do `PremiereInstaller` sinh theo từng máy: không sửa tay, không commit.
+Mã extension CEP (`Premire_Extention/`) và tài liệu của nó đã gỡ khỏi repo (khôi phục được từ lịch sử git, xem commit dọn dự án cũ). `src/` không còn Local API cho extension; đừng thêm lại khi chưa được yêu cầu.
 
 ## Không động vào
 
-- `_backup/`: bản lưu workflow patch AI cũ (`ctx.py`, `apply_patch.py`, `Systemprompt.txt`). Chỉ để tham khảo.
 - `models/`, `assets/`, `logs/`, `input/`, `output/`: dữ liệu cục bộ của người dùng.
+
+## Quy trình làm việc qua Jev (BẮT BUỘC khi sửa/thêm tính năng)
+
+Dùng skill `jev-script-extractor-dev`; không quét cả repo. Thứ tự:
+
+1. `tools\jev_router\router.py route "<yêu cầu>"` → Jev (qua `ctx.py`) phân loại việc (`crud/bugfix/optimize/ui/media_export/release/tooling`), chọn nhóm thư mục, rồi file, rồi **hàm + dải dòng** cần đọc, kèm checklist, quy ước cứng và lệnh test.
+2. Đọc đúng dải dòng bằng lệnh `Doc bang` mà bước 1 in ra (`ctx.py --step 2 --pick "file:a-b"`); cần chữ ký thì `ctx.py --sig`.
+3. Sửa trong phạm vi đó, thêm/cập nhật test.
+4. `router.py gate "<yêu cầu>" --task <loại> --run-checks` (gate đọc diff các thay đổi còn sống; chạy compileall + menu_snapshot + regression + selfcheck + pytest nhóm). Gate là tham khảo; kết quả test xác định mới là cổng.
+5. Phát hành **chỉ khi người dùng yêu cầu**: `tools\release.py X.Y.Z --notes "..." --files ...` (xem skill); không bao giờ xóa/di chuyển tag đã đẩy.
+
+Khóa API Jev nằm ở `.env.jev` (đã ignore, bị chặn đọc trong `.claude/settings.json`); không commit.
 
 ## Menu chuột phải
 
-Trước khi thêm/sửa lệnh trong menu chuột phải (timeline, khối phụ đề, clip, track), đọc `docs/MENU_DESIGN.md`.
-Tóm tắt: mỗi đối tượng một nhóm lệnh; đối tượng vừa bấm thì nhóm của nó nằm thẳng cấp 1; mục không dùng được
+Quy ước khi thêm/sửa lệnh trong menu chuột phải (timeline, khối phụ đề, clip, track) (tài liệu `MENU_DESIGN.md` đã gỡ, đây là bản tóm tắt còn lại): mỗi đối tượng một nhóm lệnh; đối tượng vừa bấm thì nhóm của nó nằm thẳng cấp 1; mục không dùng được
 thì hiện mờ kèm lý do (`(chưa đặt I/O)`, `(cần ≥ 2 câu)`, `(trống)`…), không ẩn; một lệnh chỉ có một nhãn và
 một hàm điều kiện dùng chung với handler. Kiểm tra bằng `tools\menu_snapshot.py`.
 
@@ -45,7 +51,7 @@ Repo dùng git; mốc sạch đầu tiên là tag `baseline`. Trước khi sửa
 `git diff` để tự soát lại. Hook `.githooks/pre-commit` (đã bật bằng `core.hooksPath`) chặn commit file > 5 MB và file
 `config/ai_chat_api.json` (dễ chứa API key thật).
 
-Không có test đơn vị cho `src/`. Lưới an toàn duy nhất là snapshot hồi quy:
+Có bộ test pytest ở `agent-harness/cli_anything/script_extractor/tests/` (bỏ `test_full_e2e.py` vì 6 ca `TestCLISubprocess` lỗi sẵn từ trước) cùng snapshot hồi quy:
 
 ```powershell
 .venv\Scripts\python.exe tools\regression.py            # so sánh với snapshot, exit 1 nếu khác

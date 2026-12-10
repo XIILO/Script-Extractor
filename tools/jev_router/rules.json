@@ -1,6 +1,6 @@
 {
-  "version": "1.0",
-  "model": "typesafe/jev-latest",
+  "version": "2.0",
+  "model": "jev-latest",
   "confidence_threshold": 0.65,
   "max_files_per_route": 4,
   "task_types": {
@@ -18,7 +18,56 @@
     },
     "ui": {
       "label": "Giao diện & Trải nghiệm",
-      "description": "Cập nhật bố cục widget/card, QSS Light/Dark theme, menu ngữ cảnh, phím tắt, timeline canvas."
+      "description": "Cập nhật bố cục widget/card, QSS Light/Dark theme, menu ngữ cảnh, phím tắt, timeline canvas.",
+      "checklist": [
+        "Chạy tools/menu_snapshot.py; chỉ --record khi thay đổi menu là chủ ý và đã nêu rõ diff."
+      ]
+    },
+    "media_export": {
+      "label": "Xuất / Render / Gộp media",
+      "description": "Xuất video/audio/phụ đề theo vùng In/Out, gộp nhiều clip thành một tệp, nối gói tin (stream copy), dựng lại (re-encode), mix âm thanh, đồng bộ hình-tiếng, SRT khớp bản xuất.",
+      "checklist": [
+        "Đường nhanh (nối gói tin) chỉ bật khi đủ điều kiện chính xác; mọi trường hợp còn lại PHẢI rơi về đường dựng lại.",
+        "Có test kiểm tra màu khung hình tại chỗ nối, tần số/âm lượng, độ dài tổng.",
+        "Không render bản cuối cho người dùng khi chưa được OK."
+      ],
+      "fixed_files": [
+        "src/services/media_merge.py",
+        "src/services/timeline_mapping.py",
+        "src/ui/main_window.py"
+      ]
+    },
+    "release": {
+      "label": "Phát hành phiên bản mới",
+      "description": "Tăng APP_VERSION, commit release, gắn tag, đẩy lên GitHub, theo dõi CI và kiểm tra latest.json (hot-update). Chỉ khi người dùng yêu cầu phát hành.",
+      "fixed_files": [
+        "tools/release.py",
+        "src/core/version.py",
+        ".github/workflows/release-patch.yml"
+      ],
+      "checklist": [
+        "Chạy MỘT lệnh kiểm tra trước: python tools/release.py X.Y.Z --notes \"...\" --files <các tệp thuộc thay đổi>  (không đổi gì, chỉ kiểm tra + in kế hoạch).",
+        "Lệnh trên tự kiểm: số phiên bản hợp lệ & lớn hơn bản hiện tại, tag chưa tồn tại (local + remote), đang ở nhánh main, không có tệp riêng, không có thư viện bên thứ ba MỚI, pytest + menu_snapshot + regression + selfcheck đều qua.",
+        "Chỉ khi người dùng đã yêu cầu phát hành: chạy lại đúng lệnh đó kèm --execute (tăng version, commit, tag mới, push main + tag, chờ CI, đối chiếu latest.json).",
+        "Thư viện mới => KHÔNG phát hành patch; cần build đầy đủ bằng build_pipeline.py và báo người dùng.",
+        "CI lỗi: sửa nguyên nhân rồi phát hành SỐ KẾ TIẾP; không xóa/di chuyển tag đã đẩy.",
+        "Cần quay lui bản lỗi: phát hành số mới chứa mã đã hoàn tác (không xóa tag/bản cũ)."
+      ]
+    },
+    "tooling": {
+      "label": "Công cụ AI: ctx.py, Jev router, skill, đóng gói",
+      "description": "Sửa ctx.py, tools/jev_router (router.py, rules.json), SKILL.md, build_pipeline.py, build_patch.py, workflow CI, cấu hình .claude; đổi tên/đồng bộ skill.",
+      "fixed_files": [
+        "ctx.py",
+        "tools/jev_router/router.py",
+        "tools/jev_router/rules.json"
+      ],
+      "checklist": [
+        "Bản SKILL.md trong repo (agent-harness/.../skills) và ~/.agents/skills/jev-script-extractor-cli phải GIỐNG HỆT nhau.",
+        "Đổi tên skill => sửa cả ~/.claude/CLAUDE.md, liên kết ~/.claude/skills và đường dẫn trong build_pipeline.py.",
+        "Sau khi sửa rules.json/router.py chạy test_jev_router.py (kiểm tra mọi tệp src được gắn nhóm, mọi test được gắn).",
+        "Không để khóa API trong bất kỳ tệp nào được commit."
+      ]
     }
   },
   "module_groups": {
@@ -28,6 +77,7 @@
         "src/core/types.py",
         "src/core/sequence.py",
         "src/core/system_settings.py",
+        "src/core/marker_presets.py",
         "src/core/task_manager.py"
       ],
       "tests": [
@@ -44,7 +94,9 @@
       ],
       "tests": [
         "agent-harness/cli_anything/script_extractor/tests/test_pcm_waveform_fix.py",
-        "agent-harness/cli_anything/script_extractor/tests/test_wave_resume_mms_cpu_updater.py"
+        "agent-harness/cli_anything/script_extractor/tests/test_wave_resume_mms_cpu_updater.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_audio_instant_playback.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_pipeline_optimizations.py"
       ]
     },
     "ai_engines": {
@@ -96,7 +148,9 @@
       ],
       "tests": [
         "agent-harness/cli_anything/script_extractor/tests/test_caption_mark_in_out.py",
-        "agent-harness/cli_anything/script_extractor/tests/test_wave_resume_mms_cpu_updater.py"
+        "agent-harness/cli_anything/script_extractor/tests/test_wave_resume_mms_cpu_updater.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_high_refresh_120hz.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_marker_presets_and_toggle.py"
       ]
     },
     "ui_shell_dialogs": {
@@ -112,6 +166,46 @@
         "agent-harness/cli_anything/script_extractor/tests/test_script_export_dialog.py",
         "agent-harness/cli_anything/script_extractor/tests/test_shortcuts_and_veil.py",
         "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py"
+      ]
+    },
+    "media_pipeline": {
+      "label": "Xuất / Gộp media (src/services/media_merge.py, timeline_mapping)",
+      "files": [
+        "src/services/media_merge.py",
+        "src/services/timeline_mapping.py",
+        "src/audio/media_io.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_media_merge.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_caption_mark_in_out.py"
+      ]
+    },
+    "release_infra": {
+      "label": "Phát hành, hot-update & đóng gói",
+      "files": [
+        ".github/workflows/release-patch.yml",
+        "build_pipeline.py",
+        "src/core/update_compat.py",
+        "src/core/version.py",
+        "src/services/updater_service.py",
+        "tools/build_patch.py",
+        "tools/release.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_jev_router.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_update_jump.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_wave_resume_mms_cpu_updater.py"
+      ]
+    },
+    "jev_tooling": {
+      "label": "Công cụ Jev & ctx.py",
+      "files": [
+        "ctx.py",
+        "tools/jev_router/router.py",
+        "tools/jev_router/rules.json"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_jev_router.py"
       ]
     }
   },
@@ -147,6 +241,78 @@
         "signal_lifecycle": "Các kết nối tín hiệu Qt (như theme_changed, aboutToQuit) hoặc sự kiện chuột/phím có được dọn dẹp an toàn khi đóng widget không?",
         "ui_scope_clean": "Thay đổi UI có giữ nguyên tính nhất quán bố cục và không tự ý xóa/đổi menu hoặc phím tắt ngoài phạm vi yêu cầu không?"
       }
+    },
+    "media_export": {
+      "label": "Bộ quy tắc Xuất/Gộp media",
+      "questions": {
+        "fast_path_exact": "Đường nối nhanh (stream copy) chỉ được dùng khi chắc chắn chính xác (cùng thông số, xếp khít, mép đúng keyframe), còn lại có rơi về đường dựng lại đúng không?",
+        "sync_and_timing": "Hình và tiếng không lệch tại chỗ nối; độ dài, mốc In/Out và SRT khớp với tệp xuất không?",
+        "cancel_progress_cleanup": "Khi lỗi/hủy giữa chừng, tệp dở dang và luồng/khung hình mở có được dọn sạch, không để lại tệp hỏng không?"
+      }
+    },
+    "release": {
+      "label": "Bộ quy tắc Phát hành",
+      "questions": {
+        "version_single_bump": "APP_VERSION được tăng đúng một lần, nhất quán với tên tag/commit release và không đổi RUNTIME_ABI vô cớ không?",
+        "only_intended_files": "Chỉ các tệp thuộc thay đổi được đưa vào commit (không có system_settings.json, .env.jev, _AI_Context_Export) không?",
+        "no_tag_rewrite": "Không có thao tác xóa/di chuyển/ghi đè tag đã đẩy; nếu CI lỗi thì dùng số phiên bản mới không?"
+      }
+    },
+    "tooling": {
+      "label": "Bộ quy tắc Công cụ AI & đóng gói",
+      "questions": {
+        "skills_in_sync": "Các bản SKILL.md và tham chiếu tên skill (CLAUDE.md, build_pipeline.py, liên kết) còn đồng bộ, không lệch tên/nội dung không?",
+        "config_consistent": "rules.json/ctx.py/router.py nhất quán: mọi đường dẫn tồn tại, mọi tệp src được gắn nhóm, mọi test được gắn không?",
+        "no_keys_committed": "Không có khóa API/token nào bị ghi vào tệp được commit không?"
+      }
+    }
+  },
+  "hard_rules": [
+    "Trả lời người dùng bằng tiếng Việt.",
+    "KHÔNG render/xuất bản media cuối cùng khi người dùng chưa đồng ý; bản thử chỉ ghi vào thư mục tạm.",
+    "KHÔNG commit config/system_settings.json, .env.jev, _AI_Context_Export/; sao lưu và khôi phục system_settings.json quanh mọi lần chạy thử có thể chạm vào nó.",
+    "Phát hành chỉ khi người dùng yêu cầu; KHÔNG xóa/di chuyển/ghi đè tag đã đẩy lên remote.",
+    "Giữ RUNTIME_ABI = 1: không thêm thư viện bên thứ ba mới vào src/ khi chưa bàn.",
+    "Mọi thay đổi hành vi phải có test; không ghi đè tệp nguồn của người dùng."
+  ],
+  "fallback_tests": {
+    "src/processors/": [
+      "agent-harness/cli_anything/script_extractor/tests/test_rechunk_performance.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_mms_smart_pacing.py"
+    ],
+    "src/services/": [
+      "agent-harness/cli_anything/script_extractor/tests/test_project_management.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py"
+    ],
+    "src/engines/": [
+      "agent-harness/cli_anything/script_extractor/tests/test_mms_advanced_precision.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_multilingual_mms_hybrid.py"
+    ],
+    "src/audio/": [
+      "agent-harness/cli_anything/script_extractor/tests/test_pcm_waveform_fix.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_audio_instant_playback.py"
+    ],
+    "src/core/": [
+      "agent-harness/cli_anything/script_extractor/tests/test_core.py"
+    ],
+    "src/ui/": [
+      "agent-harness/cli_anything/script_extractor/tests/test_shortcuts_and_veil.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_script_export_dialog.py"
+    ],
+    "src/": [
+      "agent-harness/cli_anything/script_extractor/tests/test_core.py"
+    ]
+  },
+  "ignored_tests": {
+    "agent-harness/cli_anything/script_extractor/tests/test_full_e2e.py": "6 test TestCLISubprocess lỗi sẵn từ trước (cần cli-anything-script-extractor.CMD cài sẵn); không dùng làm cổng."
+  },
+  "gates_common": {
+    "questions": {
+      "common_tests": "Thay đổi hành vi có kèm test mới hoặc cập nhật test tương ứng (không chỉ sửa code) không?",
+      "common_ui_thread": "Nếu diff có thêm việc nặng (I/O đĩa, giải mã media, mạng, vòng lặp dài) thì nó có chạy ngoài luồng giao diện không? (Diff không có việc nặng nào thì trả lời CÓ.)",
+      "common_paths": "Nếu diff có xử lý đường dẫn/tệp thì có hỗ trợ dấu tiếng Việt, khoảng trắng, ổ đĩa khác và KHÔNG ghi đè tệp nguồn của người dùng không? (Diff không đụng tới đường dẫn/tệp thì trả lời CÓ.)",
+      "common_compat": "Nếu diff thêm/đổi khóa cài đặt hoặc định dạng dự án thì dự án .sesproj và cài đặt cũ (thiếu khóa mới) vẫn mở được không? (Diff không đụng tới dữ liệu lưu thì trả lời CÓ.)",
+      "common_no_private_files": "Diff có sạch khỏi khóa API, mật khẩu và các tệp riêng (system_settings.json, .env.jev, _AI_Context_Export) không?"
     }
   }
 }

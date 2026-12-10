@@ -1,6 +1,6 @@
 ---
-name: "cli-anything-script-extractor"
-description: "Headless CLI for Script Extractor Studio: make captions/subtitles from video or audio with Whisper CTranslate2 + FireRedVAD (whole file, a Mark In/Out range, or marked language regions), then clean, rechunk, snap, change letter case, edit and export SRT/VTT/TXT/JSON (whole or one range); export a range as video+audio, video only or audio only (copy/WAV/MP3); manage .sesproj projects, timelines and markers. Use when asked to transcribe, caption, subtitle, fix/re-time subtitles, or cut/export part of a video or its audio."
+name: "jev-script-extractor-cli"
+description: "Headless CLI for Script Extractor Studio: transcribe and analyze video/audio content with Whisper CTranslate2 + FireRedVAD (whole file, a Mark In/Out range, or marked language regions), then clean, rechunk, snap, change letter case, edit and export SRT/VTT/TXT/JSON (whole or one range); export a range as video+audio, video only or audio only (copy/WAV/MP3); manage .sesproj projects, timelines and markers. ALWAYS use when asked to analyze/summarize/understand video content (phân tích nội dung video), transcribe, caption, subtitle, fix/re-time subtitles, or cut/export part of a video or its audio."
 ---
 
 # cli-anything-script-extractor

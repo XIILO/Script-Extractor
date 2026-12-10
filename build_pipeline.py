@@ -185,10 +185,10 @@ def phase_sync_assets():
 
     skill_src = os.path.join(BASE_DIR, "agent-harness", "cli_anything", "script_extractor", "skills", "SKILL.md")
     if os.path.isfile(skill_src):
-        skill_dst = os.path.join(DIST_DIR, "skills", "cli-anything-script-extractor", "SKILL.md")
+        skill_dst = os.path.join(DIST_DIR, "skills", "jev-script-extractor-cli", "SKILL.md")
         os.makedirs(os.path.dirname(skill_dst), exist_ok=True)
         shutil.copy2(skill_src, skill_dst)
-        log_success("Đã đồng bộ sạch: 'SKILL.md' -> 'skills/cli-anything-script-extractor/SKILL.md'")
+        log_success("Đã đồng bộ sạch: 'SKILL.md' -> 'skills/jev-script-extractor-cli/SKILL.md'")
 
     # Đồng bộ lớp mã nguồn ngoài `app/` để bản Portable hỗ trợ Hot-Update ngay từ đầu
     app_overlay_dir = os.path.join(DIST_DIR, "app")
