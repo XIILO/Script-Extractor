@@ -13,14 +13,14 @@ Báo cả F1 khớp đúng khe và F1 cho phép lệch 1 chữ, kèm số khối
 Mốc từng từ lấy từ cache (word_timing_store); chưa có thì chạy Whisper 1 lần rồi lưu cache.
 
 Ví dụ:
-    .venv\\Scripts\\python.exe tools\\eval_segmentation.py D:\\bo_clip --dwell 40,80,120 --out ket_qua.json
+    .venv\\Scripts\\python.exe tools\\diagnostics\\eval_segmentation.py D:\\bo_clip --dwell 40,80,120 --out ket_qua.json
 """
 import argparse
 import json
 import os
 import sys
 
-project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 os.chdir(project_root)

@@ -109,7 +109,7 @@ def test_stage_zip_rejects_patch_needing_missing_module(tmp_path):
 
 
 def test_build_patch_writes_history_and_modules(tmp_path):
-    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    sys.path.insert(0, os.path.join(ROOT, "tools", "release"))
     try:
         import build_patch
     finally:
@@ -132,7 +132,7 @@ def test_build_patch_runs_without_third_party_packages(tmp_path):
     import subprocess
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     r = subprocess.run(
-        [sys.executable, "-S", os.path.join(ROOT, "tools", "build_patch.py"), "--version", "0.0.1", "--out-dir", str(tmp_path)],
+        [sys.executable, "-S", os.path.join(ROOT, "tools", "release", "build_patch.py"), "--version", "0.0.1", "--out-dir", str(tmp_path)],
         capture_output=True, text=True, encoding="utf-8", env=env, cwd=ROOT,
     )
     assert r.returncode == 0, r.stderr[-800:]

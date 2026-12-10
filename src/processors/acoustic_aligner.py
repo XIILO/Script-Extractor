@@ -24,7 +24,7 @@ MIN_WORD_DURATION = 0.080  # Giới hạn vật lý của một âm tiết
 EDGE_PAD_FRAMES = 2        # ~20ms đệm giữ phụ âm bật/xát khi gọt mốc từ
 MIN_SUB_BLOCK_SEC = 0.100
 # Rechunk nhịp thở gộp các khối cách nhau không quá khoảng này rồi mới chẻ lại; khoảng im dài hơn luôn là ranh giới
-# (cùng ngưỡng với rechunk theo số từ và tools/eval_segmentation.py)
+# (cùng ngưỡng với rechunk theo số từ và tools/diagnostics/eval_segmentation.py)
 MERGE_GAP_SEC = 1.2
 # Bán kính tìm đáy năng lượng quanh ranh giới 2 từ. Mốc từ của Whisper thường dính liền (khe = 0) và lệch
 # 40-130ms so với chỗ thật sự lặng (đo trên audio thật), nên không thể chỉ đo trong khe giữa 2 mốc
@@ -47,7 +47,7 @@ def _voice_channel(envelope: AcousticEnvelope) -> Tuple[np.ndarray, float]:
         return v_rms, float(getattr(envelope, "voice_noise_floor", envelope.noise_floor))
     return envelope.rms, float(envelope.noise_floor)
 
-# Trọng số chấm điểm chế độ Nhịp thở thông minh: gom 1 chỗ để dò tự động bằng tools/eval_segmentation.py
+# Trọng số chấm điểm chế độ Nhịp thở thông minh: gom 1 chỗ để dò tự động bằng tools/diagnostics/eval_segmentation.py
 # (so với SRT do người dùng ngắt tay) thay vì chỉnh tay từng con số rải trong code.
 SMART_PACING_WEIGHTS = {
     "threshold": 60.0,            # Điểm tối thiểu để cắt

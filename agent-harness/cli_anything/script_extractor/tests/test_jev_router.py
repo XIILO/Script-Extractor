@@ -220,7 +220,7 @@ def test_collect_git_diff_truncates_per_file(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Tầng 3 (hàm/dải dòng) và tools/release.py
+# Tầng 3 (hàm/dải dòng) và tools/release/release.py
 # ---------------------------------------------------------------------------
 def test_stage3_picks_function_ranges_and_pick_arg():
     ranges = jev_router.pick_ranges("sửa export merged media", ["src/services/media_merge.py"], REPO_ROOT)
@@ -244,7 +244,7 @@ def test_route_result_has_ranges_and_read_cmd():
 
 
 def test_release_tool_pure_checks():
-    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "release"))
     import release
 
     assert release.validate_version("2.1.77", "2.1.76", {"v2.1.76"}) is None

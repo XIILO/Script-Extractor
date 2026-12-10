@@ -76,4 +76,4 @@ if __name__ == '__main__':
     if len(sys.argv) > 1:
         run_diagnostics(sys.argv[1])
     else:
-        print("Cách dùng: python tools/diagnose_srt.py <đường_dẫn_file_srt>")
+        print("Cách dùng: python tools/diagnostics/diagnose_srt.py <đường_dẫn_file_srt>")

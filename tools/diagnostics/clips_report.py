@@ -2,9 +2,9 @@
 """
 Chạy pipeline trích xuất trên media thật và in bảng chẩn đoán (không cần mở app).
 
-    .venv\\Scripts\\python.exe tools\\clips_report.py "D:\\footage" --limit 5
-    .venv\\Scripts\\python.exe tools\\clips_report.py clip1.mp4 clip2.wav --out output\\bench
-    .venv\\Scripts\\python.exe tools\\clips_report.py "D:\\footage" --model "CTranslate2 - Whisper_v3 - small"
+    .venv\\Scripts\\python.exe tools\\diagnostics\\clips_report.py "D:\\footage" --limit 5
+    .venv\\Scripts\\python.exe tools\\diagnostics\\clips_report.py clip1.mp4 clip2.wav --out output\\bench
+    .venv\\Scripts\\python.exe tools\\diagnostics\\clips_report.py "D:\\footage" --model "CTranslate2 - Whisper_v3 - small"
 
 Mục đích: trước khi sửa tiếp phần ASR/chia câu, phải có số trên chính footage của mình (số khối, RTF, câu đầu).
 Cột `khối` = 0 là trường hợp từng bị mất trắng; bảng này in rõ để không còn im lặng.
@@ -16,7 +16,7 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from src.core.types import ProcessingOptions  # noqa: E402
 from src.engines.model_manager import ModelManager  # noqa: E402

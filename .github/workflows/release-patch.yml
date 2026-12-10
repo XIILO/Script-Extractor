@@ -58,7 +58,7 @@ jobs:
         env:
           PATCH_VERSION: ${{ steps.meta.outputs.version }}
           PATCH_NOTES: ${{ steps.meta.outputs.notes }}
-        run: python tools/build_patch.py --version "$PATCH_VERSION" --notes "$PATCH_NOTES"
+        run: python tools/release/build_patch.py --version "$PATCH_VERSION" --notes "$PATCH_NOTES"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

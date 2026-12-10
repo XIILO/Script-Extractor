@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 Công cụ phát hành 1 lệnh ở nhà:
-  python tools/publish_patch.py 2.1.1 "Mô tả bản cập nhật"
+  python tools/release/publish_patch.py 2.1.1 "Mô tả bản cập nhật"
 Tự cập nhật APP_VERSION trong src/core/version.py, commit, gắn tag v<ver>, và push lên GitHub.
 GitHub Actions sẽ tự động build file patch .zip + latest.json và đăng lên GitHub Releases.
 """
@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 VERSION_FILE = os.path.join(BASE_DIR, "src", "core", "version.py")
 
 

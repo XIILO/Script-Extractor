@@ -569,9 +569,9 @@ def run_deterministic_checks(test_files: list[str] | None = None) -> int:
     py = sys.executable
     cmds = [
         [py, "-m", "compileall", "-q", "src", "tools/jev_router"],
-        [py, "tools/menu_snapshot.py"],
-        [py, "tools/regression.py"],     # snapshot hồi quy chunk_builder/aligner/formatter (cổng chặn; baseline ghi lại ở v2.1.76)
-        [py, "tools/selfcheck.py"],      # bất biến thuần: quy tắc 1 clip, ghi cache nguyên tử, khoá/khử trùng
+        [py, "tools/quality/menu_snapshot.py"],
+        [py, "tools/quality/regression.py"],     # snapshot hồi quy chunk_builder/aligner/formatter (cổng chặn; baseline ghi lại ở v2.1.76)
+        [py, "tools/quality/selfcheck.py"],      # bất biến thuần: quy tắc 1 clip, ghi cache nguyên tử, khoá/khử trùng
     ]
     valid_tests = [t for t in (test_files or []) if (REPO_ROOT / t).is_file()]
     if valid_tests:

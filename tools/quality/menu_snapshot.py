@@ -2,8 +2,8 @@
 """
 Chụp / so sánh cây menu chuột phải của timeline để phát hiện hồi quy khi tái cấu trúc menu.
 
-    .venv\\Scripts\\python.exe tools\\menu_snapshot.py --record
-    .venv\\Scripts\\python.exe tools\\menu_snapshot.py
+    .venv\\Scripts\\python.exe tools\\quality\\menu_snapshot.py --record
+    .venv\\Scripts\\python.exe tools\\quality\\menu_snapshot.py
 
 Vì sao cần: menu được dựng bởi ~9 hàm khác nhau, mỗi hàm tự quyết định ẩn/hiện/disable. Trước khi gom về một
 chuẩn, phải có ảnh chụp "trước" để chứng minh mọi lệnh vẫn còn và chỉ đổi chỗ.
@@ -17,7 +17,7 @@ import re
 import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 

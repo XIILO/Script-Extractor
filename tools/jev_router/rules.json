@@ -20,7 +20,7 @@
       "label": "Giao diện & Trải nghiệm",
       "description": "Cập nhật bố cục widget/card, QSS Light/Dark theme, menu ngữ cảnh, phím tắt, timeline canvas.",
       "checklist": [
-        "Chạy tools/menu_snapshot.py; chỉ --record khi thay đổi menu là chủ ý và đã nêu rõ diff."
+        "Chạy tools/quality/menu_snapshot.py; chỉ --record khi thay đổi menu là chủ ý và đã nêu rõ diff."
       ]
     },
     "media_export": {
@@ -41,12 +41,12 @@
       "label": "Phát hành phiên bản mới",
       "description": "Tăng APP_VERSION, commit release, gắn tag, đẩy lên GitHub, theo dõi CI và kiểm tra latest.json (hot-update). Chỉ khi người dùng yêu cầu phát hành.",
       "fixed_files": [
-        "tools/release.py",
+        "tools/release/release.py",
         "src/core/version.py",
         ".github/workflows/release-patch.yml"
       ],
       "checklist": [
-        "Chạy MỘT lệnh kiểm tra trước: python tools/release.py X.Y.Z --notes \"...\" --files <các tệp thuộc thay đổi>  (không đổi gì, chỉ kiểm tra + in kế hoạch).",
+        "Chạy MỘT lệnh kiểm tra trước: python tools/release/release.py X.Y.Z --notes \"...\" --files <các tệp thuộc thay đổi>  (không đổi gì, chỉ kiểm tra + in kế hoạch).",
         "Lệnh trên tự kiểm: số phiên bản hợp lệ & lớn hơn bản hiện tại, tag chưa tồn tại (local + remote), đang ở nhánh main, không có tệp riêng, không có thư viện bên thứ ba MỚI, pytest + menu_snapshot + regression + selfcheck đều qua.",
         "Chỉ khi người dùng đã yêu cầu phát hành: chạy lại đúng lệnh đó kèm --execute (tăng version, commit, tag mới, push main + tag, chờ CI, đối chiếu latest.json).",
         "Thư viện mới => KHÔNG phát hành patch; cần build đầy đủ bằng build_pipeline.py và báo người dùng.",
@@ -188,8 +188,8 @@
         "src/core/update_compat.py",
         "src/core/version.py",
         "src/services/updater_service.py",
-        "tools/build_patch.py",
-        "tools/release.py"
+        "tools/release/build_patch.py",
+        "tools/release/release.py"
       ],
       "tests": [
         "agent-harness/cli_anything/script_extractor/tests/test_jev_router.py",

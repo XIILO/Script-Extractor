@@ -3,7 +3,7 @@
 Đo ảnh hưởng của tiền xử lý âm thanh lên chất lượng script: chạy Whisper trên từng biến thể (gốc, cắt trầm, khử
 ồn, chuẩn hóa độ to, chọn kênh...) rồi so với SRT đã sửa đúng chữ.
 
-Bộ dữ liệu giống tools/eval_segmentation.py: <tên>.<media> + <tên>.ref.srt trong 1 thư mục.
+Bộ dữ liệu giống tools/diagnostics/eval_segmentation.py: <tên>.<media> + <tên>.ref.srt trong 1 thư mục.
 Chỉ số:
 - WER: tỉ lệ lỗi chữ (thay + thiếu + thừa) / số chữ đáp án, sau khi bỏ dấu câu và viết thường. Càng thấp càng tốt.
 - F1±1 chữ: điểm ngắt khối lúc trích xuất so với đáp án (đáp án phải ngắt khối đúng ý người dùng).
@@ -12,7 +12,7 @@ Chỉ số:
 Không dùng cache mốc từng từ: mỗi biến thể phải nghe lại audio đã xử lý.
 
 Ví dụ:
-    .venv\\Scripts\\python.exe tools\\eval_transcription.py D:\\bo_clip --presets goc,khu_on,loudnorm --lang vi
+    .venv\\Scripts\\python.exe tools\\diagnostics\\eval_transcription.py D:\\bo_clip --presets goc,khu_on,loudnorm --lang vi
 """
 import argparse
 import json
@@ -22,7 +22,7 @@ import sys
 import time
 import unicodedata
 
-project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 os.chdir(project_root)

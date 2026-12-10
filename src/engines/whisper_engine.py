@@ -895,7 +895,7 @@ class WhisperEngine(BaseCTranslate2Engine):
         """
         Lấy mốc thời gian từng từ bằng cách transcribe lại với `text` làm initial_prompt (word_timestamps).
         Đây KHÔNG phải forced alignment thật: từ trả về là từ Whisper nghe được, chỉ được "lái" bởi prompt.
-        Dùng bởi tools/debug_audio_pacing.py.
+        Dùng bởi tools/diagnostics/debug_audio_pacing.py.
         """
         if not text or not text.strip():
             return []

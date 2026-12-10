@@ -9,7 +9,7 @@ Phân tích chất lượng âm thanh 1 clip trước khi tạo script: đo các
 - Lệch kênh: mic cài áo thu 1 kênh, kênh còn lại gần như câm; trộn mono sẽ kéo giọng xuống 6dB và thêm ồn.
 - Ù tần số thấp: tỉ lệ năng lượng dưới 80Hz trong các giây đang nói (tiếng điều hoà, gió, tay chạm mic).
 
-Ngưỡng gợi ý là ngưỡng thực nghiệm tạm thời; đo WER trên clip thật bằng tools/eval_transcription.py để chỉnh.
+Ngưỡng gợi ý là ngưỡng thực nghiệm tạm thời; đo WER trên clip thật bằng tools/diagnostics/eval_transcription.py để chỉnh.
 """
 from __future__ import annotations
 

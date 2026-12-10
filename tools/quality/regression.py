@@ -3,8 +3,8 @@
 Chụp / so sánh kết quả các hàm thuần để phát hiện hồi quy khi refactor.
 
 Dùng:
-    .venv\\Scripts\\python.exe tools\\regression.py --record   # chụp baseline (chỉ khi CỐ Ý đổi hành vi)
-    .venv\\Scripts\\python.exe tools\\regression.py            # so sánh, exit 1 nếu khác
+    .venv\\Scripts\\python.exe tools\\quality\\regression.py --record   # chụp baseline (chỉ khi CỐ Ý đổi hành vi)
+    .venv\\Scripts\\python.exe tools\\quality\\regression.py            # so sánh, exit 1 nếu khác
 
 Vì sao cần: các hàm này đã được tinh chỉnh bằng tay với nhiều ngưỡng đo trên clip thật và không có test đơn vị nào
 bao. Fixture cố định dưới đây buộc mọi thay đổi cấu trúc phải chứng minh không đổi kết quả.
@@ -16,7 +16,7 @@ import io
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from src.core.types import ProcessingOptions, TranscriptionSegment, Word  # noqa: E402
 from src.processors.acoustic_aligner import block_tokens  # noqa: E402

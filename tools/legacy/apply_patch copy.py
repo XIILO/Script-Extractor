@@ -2,7 +2,7 @@
 """
 BULLETPROOF ATOMIC PATCH ENGINE (ENTERPRISE GRADE)
 Tính năng:
-- Smart Auto-Detection: Tự động nạp tools/patch.json hoặc patch.json nếu không truyền tham số
+- Smart Auto-Detection: Tự động nạp tools/legacy/patch.json hoặc patch.json nếu không truyền tham số
 - 3-Tier Fallback Matching (Exact -> CRLF/LF Normalization -> Fuzzy Whitespace)
 - Ambiguity Guard (Chống thay thế nhầm khi code trùng lặp)
 - AST Syntax Validation (Kiểm tra cú pháp Python trước khi ghi đĩa)
@@ -245,16 +245,6 @@ class PatchEngine:
     def _normalize_line_endings(self, text: str) -> str:
         return text.replace("\r\n", "\n").replace("\r", "\n")
 
-    def _is_already_applied(self, content: str, search_block: str, replace_block: str) -> bool:
-        normalized_content = self._normalize_line_endings(content)
-        normalized_search = self._normalize_line_endings(search_block)
-        normalized_replace = self._normalize_line_endings(replace_block)
-        return (
-            normalized_search not in normalized_content
-            and normalized_replace in normalized_content
-            and normalized_content.count(normalized_replace) == 1
-        )
-
     def _match_fuzzy_block(self, content: str, search_block: str, replace_block: str) -> str:
         """
         Thuật toán 3-Tier Matcher:
@@ -330,53 +320,7 @@ class PatchEngine:
             suffix = "".join(c_lines[match_end:])
             return prefix + "".join(adjusted_replace) + suffix
 
-        # Tier 3.5: Function / Method Anchor Matcher
-        first_search_line = s_lines[0]
-        func_match = re.match(r'^(def|class)\s+([a-zA-Z0-9_]+)\b', first_search_line)
-        if func_match:
-            keyword, symbol_name = func_match.groups()
-            pattern = re.compile(rf'^[ \t]*{keyword}\s+{symbol_name}\b', re.MULTILINE)
-            matches = list(pattern.finditer(norm_content))
-            if len(matches) == 1:
-                match_start = matches[0].start()
-                line_start = norm_content.rfind('\n', 0, match_start) + 1
-                base_indent = norm_content[line_start:match_start]
-                base_indent_len = len(base_indent)
-
-                lines_after = norm_content[line_start:].splitlines(keepends=True)
-                func_end_line_idx = len(lines_after)
-                for line_index in range(1, len(lines_after)):
-                    line_str = lines_after[line_index]
-                    if not line_str.strip():
-                        continue
-                    current_indent_len = len(line_str) - len(line_str.lstrip())
-                    if current_indent_len <= base_indent_len:
-                        func_end_line_idx = line_index
-                        break
-
-                matched_func_text = "".join(lines_after[:func_end_line_idx])
-                prefix = norm_content[:line_start]
-                suffix = norm_content[line_start + len(matched_func_text):]
-
-                rep_lines = norm_replace.splitlines(keepends=True)
-                adjusted_replace = []
-                for r_line in rep_lines:
-                    if r_line.strip():
-                        adjusted_replace.append(base_indent + r_line.lstrip() if not r_line.startswith(base_indent) else r_line)
-                    else:
-                        adjusted_replace.append(r_line)
-
-                return prefix + "".join(adjusted_replace).rstrip() + "\n\n" + suffix.lstrip("\n")
-
-        # Tier 4: SequenceMatcher diagnostic output
-        import difflib
-        matcher = difflib.SequenceMatcher(None, [line.strip() for line in c_lines], s_lines)
-        match = matcher.find_longest_match(0, len(c_lines), 0, len(s_lines))
-        hint_msg = "Không tìm thấy đoạn code cần thay thế trong file."
-        if match.size > 2:
-            best_line = match.a + 1
-            hint_msg += f"\n  -> [DIAGNOSTIC] Đoạn gần giống nhất tại dòng {best_line} (khớp {match.size}/{len(s_lines)} dòng)."
-        raise ValueError(hint_msg)
+        raise ValueError("Không tìm thấy đoạn code cần thay thế trong file.")
 
     def validate_syntax(self, file_path: Path, code_content: str):
         """Chốt chặn an toàn: Kiểm tra cú pháp Python và định dạng JSON trước khi ghi đĩa."""
@@ -553,9 +497,6 @@ class PatchEngine:
                 try:
                     search_block = self._read_text_reference(act, "search", "search_file")
                     replace_block = self._read_text_reference(act, "replace", "replace_file")
-                    if self._is_already_applied(original_content, search_block, replace_block):
-                        print(f"  [SKIP] Already applied: {rel_path}")
-                        continue
                     patched_code = self._match_fuzzy_block(original_content, search_block, replace_block)
                     patched_code = self._validate_python_content(target, patched_code)
                     self.staged_writes[target] = ("patch_block", patched_code)
@@ -676,7 +617,7 @@ def resolve_manifest_path(input_path: str | None) -> Path:
             return alt_p.resolve()
         return p.resolve()
     
-    # Fallback tự động: 1. tools/patch.json -> 2. patch.json (gốc)
+    # Fallback tự động: 1. tools/legacy/patch.json -> 2. patch.json (gốc)
     script_dir_patch = SCRIPT_DIR / "patch.json"
     root_dir_patch = SCRIPT_DIR.parent / "patch.json"
     if script_dir_patch.is_file():
@@ -688,7 +629,7 @@ def resolve_manifest_path(input_path: str | None) -> Path:
 
 def main():
     parser = argparse.ArgumentParser(description="Bulletproof Atomic Patch Engine")
-    parser.add_argument("manifest", nargs="?", default=None, help="Đường dẫn patch.json (Mặc định: tools/patch.json hoặc ./patch.json)")
+    parser.add_argument("manifest", nargs="?", default=None, help="Đường dẫn patch.json (Mặc định: tools/legacy/patch.json hoặc ./patch.json)")
     parser.add_argument("--root", type=Path, default=None, help="Thư mục gốc dự án (mặc định: suy ra từ manifest)")
     parser.add_argument("--dry-run", action="store_true", help="Chạy giả lập kiểm tra tính hợp lệ mà không ghi file")
     args = parser.parse_args()

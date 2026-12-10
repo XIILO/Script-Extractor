@@ -2,9 +2,9 @@
 """
 Kiểm tra nhanh các bất biến thuần (không cần model/audio/GPU). Chạy sau mỗi lần sửa phần lõi:
 
-    .venv\\Scripts\\python.exe tools\\selfcheck.py
+    .venv\\Scripts\\python.exe tools\\quality\\selfcheck.py
 
-Khác với tools\\regression.py (so snapshot đầu ra), file này khẳng định các quy tắc đã từng bị lệch giữa
+Khác với tools\\quality\\regression.py (so snapshot đầu ra), file này khẳng định các quy tắc đã từng bị lệch giữa
 menu và handler, và các bất biến của kho cache.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from src.core.cache_store import write_json_atomic  # noqa: E402
 from src.core.types import ProcessingOptions, TranscriptionSegment, Word  # noqa: E402

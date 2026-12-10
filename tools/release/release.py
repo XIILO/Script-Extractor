@@ -2,8 +2,8 @@
 """
 Phát hành phiên bản mới theo đúng quy trình dự án (xác định, không đoán):
 
-  python tools/release.py 2.1.76 --notes "Ghi chú" --files src/a.py tools/b.py     # KIỂM TRA + in kế hoạch (không đổi gì)
-  python tools/release.py 2.1.76 --notes "Ghi chú" --files ... --execute           # thực hiện thật
+  python tools/release/release.py 2.1.76 --notes "Ghi chú" --files src/a.py tools/b.py     # KIỂM TRA + in kế hoạch (không đổi gì)
+  python tools/release/release.py 2.1.76 --notes "Ghi chú" --files ... --execute           # thực hiện thật
 
 Các bước --execute: kiểm tra -> tăng APP_VERSION -> commit "release: vX.Y.Z - ghi chú" -> tag MỚI -> push main + tag
 -> chờ CI và đối chiếu latest.json trên GitHub.
@@ -25,7 +25,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -114,7 +114,7 @@ def preflight(version: str, files: list[str], skip_tests: bool, accept_new_modul
         py = sys.executable
         if not _run([py, "-m", "pytest", TESTS_DIR, f"--ignore={TESTS_DIR}/test_full_e2e.py", "-q", "-p", "no:cacheprovider"], "pytest toàn bộ (bỏ test_full_e2e đã lỗi sẵn)"):
             problems.append("pytest có test lỗi")
-        for cmd, label in (([py, "tools/menu_snapshot.py"], "menu_snapshot"), ([py, "tools/regression.py"], "regression"), ([py, "tools/selfcheck.py"], "selfcheck")):
+        for cmd, label in (([py, "tools/quality/menu_snapshot.py"], "menu_snapshot"), ([py, "tools/quality/regression.py"], "regression"), ([py, "tools/quality/selfcheck.py"], "selfcheck")):
             if not _run(cmd, label):
                 problems.append(f"{label} lỗi")
     return problems

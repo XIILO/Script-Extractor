@@ -73,7 +73,7 @@ AI_STEP2_SYSTEM_HEADER = """# ==================================================
 # ================================================================
 # VAI TRÒ (ROLE):
 # Bạn là Senior Software Architect. Tuân thủ LEAN, DRY, SOLID, KISS, YAGNI.
-# Xuất bản vá mã nguồn dạng JSON Manifest tương thích 100% với tools/apply_patch.py.
+# Xuất bản vá mã nguồn dạng JSON Manifest tương thích 100% với tools/legacy/apply_patch.py.
 
 # RÀNG BUỘC THÉP (HARD INVARIANTS):
 # 1. ZERO-LAZY: Tuyệt đối CẤM comment rút gọn như '// ... giữ nguyên', '# TODO'. Code phải đầy đủ 100%.

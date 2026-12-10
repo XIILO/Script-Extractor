@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Phần dùng chung giữa app và công cụ đóng gói (tools/build_patch.py, chạy trên GitHub Actions không cài thư viện app):
+Phần dùng chung giữa app và công cụ đóng gói (tools/release/build_patch.py, chạy trên GitHub Actions không cài thư viện app):
 chỉ dùng thư viện chuẩn. Đừng import gì từ src.services ở đây: gói đó kéo theo numpy/Qt.
 """
 from __future__ import annotations

@@ -35,7 +35,7 @@ Dùng skill `jev-script-extractor-dev`; không quét cả repo. Thứ tự:
 2. Đọc đúng dải dòng bằng lệnh `Doc bang` mà bước 1 in ra (`ctx.py --step 2 --pick "file:a-b"`); cần chữ ký thì `ctx.py --sig`.
 3. Sửa trong phạm vi đó, thêm/cập nhật test.
 4. `router.py gate "<yêu cầu>" --task <loại> --run-checks` (gate đọc diff các thay đổi còn sống; chạy compileall + menu_snapshot + regression + selfcheck + pytest nhóm). Gate là tham khảo; kết quả test xác định mới là cổng.
-5. Phát hành **chỉ khi người dùng yêu cầu**: `tools\release.py X.Y.Z --notes "..." --files ...` (xem skill); không bao giờ xóa/di chuyển tag đã đẩy.
+5. Phát hành **chỉ khi người dùng yêu cầu**: `tools\release\release.py X.Y.Z --notes "..." --files ...` (xem skill); không bao giờ xóa/di chuyển tag đã đẩy.
 
 Khóa API Jev nằm ở `.env.jev` (đã ignore, bị chặn đọc trong `.claude/settings.json`); không commit.
 
@@ -44,13 +44,13 @@ Khóa API Jev nằm ở `.env.jev` (đã ignore, bị chặn đọc trong `.clau
 - **Mỗi lần sửa đổi xong** (đã chạy test/kiểm tra liên quan và qua) thì **commit ngay**, trước khi nhận việc kế tiếp. Không để dồn.
 - Mỗi commit một nhóm việc, tiêu đề `feat/fix/chore/docs: ...`, kèm dòng `Co-Authored-By` theo hướng dẫn hiện hành. Nếu thay đổi chưa qua kiểm tra thì chưa commit, báo rõ cho người dùng.
 - Chỉ `git add` đúng tệp của việc vừa làm; không bao giờ add `config/system_settings.json`, `.env.jev`, `_AI_Context_Export/`; không gom lẫn thay đổi dang dở của phiên khác (xem `git status` trước khi add).
-- Commit khác với đẩy: `git push` chỉ khi người dùng yêu cầu (hoặc cùng bước phát hành bằng `tools/release.py`). Trước khi đẩy quét khóa API trong diff.
+- Commit khác với đẩy: `git push` chỉ khi người dùng yêu cầu (hoặc cùng bước phát hành bằng `tools/release/release.py`). Trước khi đẩy quét khóa API trong diff.
 
 ## Menu chuột phải
 
 Quy ước khi thêm/sửa lệnh trong menu chuột phải (timeline, khối phụ đề, clip, track) (tài liệu `MENU_DESIGN.md` đã gỡ, đây là bản tóm tắt còn lại): mỗi đối tượng một nhóm lệnh; đối tượng vừa bấm thì nhóm của nó nằm thẳng cấp 1; mục không dùng được
 thì hiện mờ kèm lý do (`(chưa đặt I/O)`, `(cần ≥ 2 câu)`, `(trống)`…), không ẩn; một lệnh chỉ có một nhãn và
-một hàm điều kiện dùng chung với handler. Kiểm tra bằng `tools\menu_snapshot.py`.
+một hàm điều kiện dùng chung với handler. Kiểm tra bằng `tools\quality\menu_snapshot.py`.
 
 ## Git & kiểm tra hồi quy
 
@@ -61,18 +61,18 @@ Repo dùng git; mốc sạch đầu tiên là tag `baseline`. Trước khi sửa
 Có bộ test pytest ở `agent-harness/cli_anything/script_extractor/tests/` (bỏ `test_full_e2e.py` vì 6 ca `TestCLISubprocess` lỗi sẵn từ trước) cùng snapshot hồi quy:
 
 ```powershell
-.venv\Scripts\python.exe tools\regression.py            # so sánh với snapshot, exit 1 nếu khác
-.venv\Scripts\python.exe tools\regression.py --record   # chỉ chạy khi CỐ Ý đổi hành vi
+.venv\Scripts\python.exe tools\quality\regression.py            # so sánh với snapshot, exit 1 nếu khác
+.venv\Scripts\python.exe tools\quality\regression.py --record   # chỉ chạy khi CỐ Ý đổi hành vi
 ```
 
-Snapshot nằm ở `tools/regression/chunk_builder.json` (đầu vào cố định, chạy vài giây, không cần model/audio/GPU). Sửa
+Snapshot nằm ở `tools/quality/regression/chunk_builder.json` (đầu vào cố định, chạy vài giây, không cần model/audio/GPU). Sửa
 `chunk_builder`, `acoustic_aligner`, `subtitle_formatter`… thì phải chạy lệnh này trước khi báo xong. Nếu diff là chủ ý,
 ghi lý do vào commit message rồi `--record` lại.
 
 Các bất biến thuần (quy tắc "1 clip video" dùng chung giữa menu và handler, ghi cache nguyên tử, khoá/khử trùng) nằm ở:
 
 ```powershell
-.venv\Scripts\python.exe tools\selfcheck.py            # ~1 giây, phải in "TẤT CẢ OK"
+.venv\Scripts\python.exe tools\quality\selfcheck.py            # ~1 giây, phải in "TẤT CẢ OK"
 ```
 
 

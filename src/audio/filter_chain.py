@@ -26,7 +26,7 @@ LOUDNORM: FilterSpec = ("loudnorm", {"I": "-16", "TP": "-1.5", "LRA": "11"})
 # thời gian của Whisper khớp media gốc. highpass/loudnorm không trễ.
 _LATENCY_SEC = {"afftdn": 0.025}
 
-# Các biến thể tiền xử lý dùng cho đo đạc (tools/eval_transcription.py)
+# Các biến thể tiền xử lý dùng cho đo đạc (tools/diagnostics/eval_transcription.py)
 PRESETS: dict[str, list[FilterSpec]] = {
     "goc": [],
     "cat_tram": [HIGHPASS],

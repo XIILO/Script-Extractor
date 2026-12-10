@@ -8,7 +8,7 @@ import sys
 import json
 import numpy as np
 
-project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
@@ -197,6 +197,6 @@ if __name__ == "__main__":
         s_path = os.path.splitext(a_path)[0] + ".srt" if a_path else ""
 
     if not a_path:
-        print("Cú pháp: python tools/debug_audio_pacing.py <đường_dẫn_audio> [đường_dẫn_srt]")
+        print("Cú pháp: python tools/diagnostics/debug_audio_pacing.py <đường_dẫn_audio> [đường_dẫn_srt]")
     else:
         run_diagnostics(a_path, s_path)

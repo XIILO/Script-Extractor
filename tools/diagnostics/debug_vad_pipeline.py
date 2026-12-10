@@ -4,7 +4,7 @@ import sys
 import time
 
 # Thiết lập đường dẫn root
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 from src.core.types import RuntimePaths, ProcessingOptions
 from src.audio import media_io
@@ -28,7 +28,7 @@ def run_diagnostic(media_path: str = ""):
 
     if not media_path or not os.path.exists(media_path):
         print(f"❌ Không tìm thấy tệp media để test: {media_path}")
-        print("👉 Cách dùng: python tools/debug_vad_pipeline.py <đường_dẫn_tệp_media>")
+        print("👉 Cách dùng: python tools/diagnostics/debug_vad_pipeline.py <đường_dẫn_tệp_media>")
         return
 
     dur_ms = get_accurate_audio_duration_ms(media_path)
