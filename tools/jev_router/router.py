@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+JEV_DIR = Path(__file__).resolve().parent
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -44,7 +45,8 @@ def load_env_file(env_path: Path) -> None:
 
 def resolve_jev_credentials(base_url_override: str = "", model_override: str = "") -> tuple[str, str, str]:
     """Trả về (api_key, base_url, model) theo thứ tự ưu tiên env JEV_* -> TYPESAFE_* -> OPENROUTER_*."""
-    load_env_file(REPO_ROOT / ".env.jev")
+    load_env_file(JEV_DIR / ".env.jev")   # vị trí chuẩn: cạnh router.py
+    load_env_file(REPO_ROOT / ".env.jev")  # dự phòng cho máy cũ (không ghi đè biến đã nạp)
     api_key = (
         os.environ.get("JEV_API_KEY")
         or os.environ.get("TYPESAFE_API_KEY")
@@ -259,7 +261,7 @@ def route_request(
         if not api_key:
             raise RuntimeError(
                 "Thiếu JEV_API_KEY (hoặc TYPESAFE_API_KEY / OPENROUTER_API_KEY). "
-                "Hãy đặt biến môi trường hoặc tạo tệp .env.jev, hoặc dùng --dry-run."
+                "Hãy đặt biến môi trường hoặc tạo tệp tools/jev_router/.env.jev, hoặc dùng --dry-run."
             )
         from typesafe_sdk import Choice, Noul
 
@@ -445,7 +447,13 @@ def ranges_to_pick_arg(ranges: dict[str, list[dict[str, Any]]]) -> str:
 
 
 # Tệp riêng/nhiễu không bao giờ đưa vào diff để chấm (cũng là tệp không được commit)
-GATE_DIFF_EXCLUDE = ("config/system_settings.json", ".env.jev", "_AI_Context_Export/")
+GATE_DIFF_EXCLUDE = ("config/system_settings.json", "_AI_Context_Export/")
+
+
+def _is_private(path: str) -> bool:
+    """Tệp riêng không bao giờ đưa vào diff: danh sách cố định hoặc bất kỳ .env* ở mọi thư mục."""
+    p = path.replace("\\", "/")
+    return p.startswith(GATE_DIFF_EXCLUDE) or os.path.basename(p).startswith(".env")
 
 
 def _git(args: list[str], repo: Path) -> str:
@@ -470,7 +478,7 @@ def collect_git_diff(max_chars: int = 60000, per_file_chars: int = 9000, repo: P
     """
     tracked = [x for x in _git(["diff", "HEAD", "--name-only", "--diff-filter=d"], repo).splitlines() if x.strip()]
     untracked = [x for x in _git(["ls-files", "--others", "--exclude-standard"], repo).splitlines() if x.strip()]
-    files = [f for f in dict.fromkeys(tracked + untracked) if not f.startswith(GATE_DIFF_EXCLUDE)]
+    files = [f for f in dict.fromkeys(tracked + untracked) if not _is_private(f)]
     files.sort(key=lambda f: (_diff_priority(f), f))
 
     parts: list[str] = []

@@ -251,8 +251,8 @@ def test_release_tool_pure_checks():
     assert "lớn hơn" in release.validate_version("2.1.76", "2.1.76", set())
     assert "ĐÃ TỒN TẠI" in release.validate_version("2.1.77", "2.1.76", {"v2.1.77"})
     assert release.validate_version("2.1", "2.1.76", set())
-    assert release.forbidden_in(["src/a.py", "config/system_settings.json", ".env.jev", "_AI_Context_Export/x.txt"]) == [
-        "config/system_settings.json", ".env.jev", "_AI_Context_Export/x.txt"]
+    assert release.forbidden_in(["src/a.py", "config/system_settings.json", ".env.jev", "tools/jev_router/.env.jev", "_AI_Context_Export/x.txt"]) == [
+        "config/system_settings.json", ".env.jev", "tools/jev_router/.env.jev", "_AI_Context_Export/x.txt"]
     assert release.new_modules(["numpy", "requests"], ["numpy"]) == ["requests"]
     msg = release.commit_message("2.1.77", "ghi chú có 'nháy' và `backtick` và $x")
     assert msg.startswith("release: v2.1.77 - ghi chú") and "Co-Authored-By" in msg

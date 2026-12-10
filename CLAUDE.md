@@ -37,13 +37,13 @@ Dùng skill `jev-script-extractor-dev`; không quét cả repo. Thứ tự:
 4. `router.py gate "<yêu cầu>" --task <loại> --run-checks` (gate đọc diff các thay đổi còn sống; chạy compileall + menu_snapshot + regression + selfcheck + pytest nhóm). Gate là tham khảo; kết quả test xác định mới là cổng.
 5. Phát hành **chỉ khi người dùng yêu cầu**: `tools\release\release.py X.Y.Z --notes "..." --files ...` (xem skill); không bao giờ xóa/di chuyển tag đã đẩy.
 
-Khóa API Jev nằm ở `.env.jev` (đã ignore, bị chặn đọc trong `.claude/settings.json`); không commit.
+Khóa API Jev nằm ở `tools/jev_router/.env.jev` (đã ignore, bị chặn đọc trong `.claude/settings.json`); không commit.
 
 ## Chu kỳ commit (có sửa đổi là commit)
 
 - **Mỗi lần sửa đổi xong** (đã chạy test/kiểm tra liên quan và qua) thì **commit ngay**, trước khi nhận việc kế tiếp. Không để dồn.
 - Mỗi commit một nhóm việc, tiêu đề `feat/fix/chore/docs: ...`, kèm dòng `Co-Authored-By` theo hướng dẫn hiện hành. Nếu thay đổi chưa qua kiểm tra thì chưa commit, báo rõ cho người dùng.
-- Chỉ `git add` đúng tệp của việc vừa làm; không bao giờ add `config/system_settings.json`, `.env.jev`, `_AI_Context_Export/`; không gom lẫn thay đổi dang dở của phiên khác (xem `git status` trước khi add).
+- Chỉ `git add` đúng tệp của việc vừa làm; không bao giờ add `config/system_settings.json`, mọi tệp `.env*`, `_AI_Context_Export/`; không gom lẫn thay đổi dang dở của phiên khác (xem `git status` trước khi add).
 - Commit khác với đẩy: `git push` chỉ khi người dùng yêu cầu (hoặc cùng bước phát hành bằng `tools/release/release.py`). Trước khi đẩy quét khóa API trong diff.
 
 ## Menu chuột phải

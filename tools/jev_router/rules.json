@@ -254,7 +254,7 @@
       "label": "Bộ quy tắc Phát hành",
       "questions": {
         "version_single_bump": "APP_VERSION được tăng đúng một lần, nhất quán với tên tag/commit release và không đổi RUNTIME_ABI vô cớ không?",
-        "only_intended_files": "Chỉ các tệp thuộc thay đổi được đưa vào commit (không có system_settings.json, .env.jev, _AI_Context_Export) không?",
+        "only_intended_files": "Chỉ các tệp thuộc thay đổi được đưa vào commit (không có system_settings.json, mọi .env*, _AI_Context_Export) không?",
         "no_tag_rewrite": "Không có thao tác xóa/di chuyển/ghi đè tag đã đẩy; nếu CI lỗi thì dùng số phiên bản mới không?"
       }
     },
@@ -270,7 +270,7 @@
   "hard_rules": [
     "Trả lời người dùng bằng tiếng Việt.",
     "KHÔNG render/xuất bản media cuối cùng khi người dùng chưa đồng ý; bản thử chỉ ghi vào thư mục tạm.",
-    "KHÔNG commit config/system_settings.json, .env.jev, _AI_Context_Export/; sao lưu và khôi phục system_settings.json quanh mọi lần chạy thử có thể chạm vào nó.",
+    "KHÔNG commit config/system_settings.json, mọi .env*, _AI_Context_Export/; sao lưu và khôi phục system_settings.json quanh mọi lần chạy thử có thể chạm vào nó.",
     "Phát hành chỉ khi người dùng yêu cầu; KHÔNG xóa/di chuyển/ghi đè tag đã đẩy lên remote.",
     "Giữ RUNTIME_ABI = 1: không thêm thư viện bên thứ ba mới vào src/ khi chưa bàn.",
     "Mọi thay đổi hành vi phải có test; không ghi đè tệp nguồn của người dùng."
@@ -312,7 +312,7 @@
       "common_ui_thread": "Nếu diff có thêm việc nặng (I/O đĩa, giải mã media, mạng, vòng lặp dài) thì nó có chạy ngoài luồng giao diện không? (Diff không có việc nặng nào thì trả lời CÓ.)",
       "common_paths": "Nếu diff có xử lý đường dẫn/tệp thì có hỗ trợ dấu tiếng Việt, khoảng trắng, ổ đĩa khác và KHÔNG ghi đè tệp nguồn của người dùng không? (Diff không đụng tới đường dẫn/tệp thì trả lời CÓ.)",
       "common_compat": "Nếu diff thêm/đổi khóa cài đặt hoặc định dạng dự án thì dự án .sesproj và cài đặt cũ (thiếu khóa mới) vẫn mở được không? (Diff không đụng tới dữ liệu lưu thì trả lời CÓ.)",
-      "common_no_private_files": "Diff có sạch khỏi khóa API, mật khẩu và các tệp riêng (system_settings.json, .env.jev, _AI_Context_Export) không?"
+      "common_no_private_files": "Diff có sạch khỏi khóa API, mật khẩu và các tệp riêng (system_settings.json, mọi .env*, _AI_Context_Export) không?"
     }
   }
 }

@@ -8,7 +8,7 @@ Phát hành phiên bản mới theo đúng quy trình dự án (xác định, kh
 Các bước --execute: kiểm tra -> tăng APP_VERSION -> commit "release: vX.Y.Z - ghi chú" -> tag MỚI -> push main + tag
 -> chờ CI và đối chiếu latest.json trên GitHub.
 
-An toàn: chỉ add đúng các tệp trong --files (+ version.py); từ chối tệp riêng (system_settings.json, .env.jev,
+An toàn: chỉ add đúng các tệp trong --files (+ version.py); từ chối tệp riêng (system_settings.json, mọi .env*,
 _AI_Context_Export); không bao giờ xóa/di chuyển/ghi đè tag; tag đã tồn tại -> dừng, hãy dùng số kế tiếp.
 Chỉ chạy khi người dùng yêu cầu phát hành.
 """
@@ -32,7 +32,7 @@ if str(REPO_ROOT) not in sys.path:
 from src.core.update_compat import scan_required_modules  # noqa: E402
 from src.core.version import APP_VERSION, parse_version  # noqa: E402
 
-FORBIDDEN_PREFIXES = ("config/system_settings.json", ".env.jev", "_AI_Context_Export/", "config/ai_chat_api.json")
+FORBIDDEN_PREFIXES = ("config/system_settings.json", "_AI_Context_Export/", "config/ai_chat_api.json")
 VERSION_FILE = "src/core/version.py"
 MANIFEST_URL = "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json"
 DEFAULT_TRAILER = "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
@@ -47,9 +47,15 @@ def _git(*args: str, check: bool = True) -> str:
 
 
 def forbidden_in(files: list[str]) -> list[str]:
-    """Các tệp riêng/nhạy cảm không được phép đưa vào commit phát hành."""
-    norm = [(f.replace("\\", "/")[2:] if f.replace("\\", "/").startswith("./") else f.replace("\\", "/")) for f in files]  # không lstrip("./"): sẽ ăn mất dấu chấm của .env.jev
-    return [f for f in norm if f.startswith(FORBIDDEN_PREFIXES)]
+    """Các tệp riêng/nhạy cảm không được phép đưa vào commit phát hành (kể cả .env* ở bất kỳ thư mục nào)."""
+    out = []
+    for f in files:
+        n = f.replace("\\", "/")
+        if n.startswith("./"):
+            n = n[2:]    # không lstrip("./"): sẽ ăn mất dấu chấm của .env
+        if n.startswith(FORBIDDEN_PREFIXES) or os.path.basename(n).startswith(".env"):
+            out.append(n)
+    return out
 
 
 def new_modules(local: list[str], published: list[str]) -> list[str]:

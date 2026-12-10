@@ -6,7 +6,7 @@ Trạm điều phối & gác cổng dùng **Jev** (TypeSafe AI `System One` — 
 ```powershell
 .\.venv\Scripts\pip.exe install typesafe-sdk
 ```
-Đặt biến môi trường (hoặc tạo tệp `.env.jev` ở thư mục gốc repo — không commit lên Git):
+Đặt biến môi trường (hoặc tạo tệp `tools/jev_router/.env.jev` (cạnh `router.py`) — không commit lên Git):
 ```env
 JEV_API_KEY=your_api_key_here
 # Nếu dùng qua OpenRouter:

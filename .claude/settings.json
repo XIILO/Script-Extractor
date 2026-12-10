@@ -5,7 +5,11 @@
       "Edit(./.env.jev)",
       "Write(./.env.jev)",
       "Read(./.env)",
-      "Read(./.env.*)"
+      "Read(./.env.*)",
+      "Read(./tools/jev_router/.env.jev)",
+      "Edit(./tools/jev_router/.env.jev)",
+      "Write(./tools/jev_router/.env.jev)",
+      "Read(./tools/jev_router/.env*)"
     ]
   }
 }
