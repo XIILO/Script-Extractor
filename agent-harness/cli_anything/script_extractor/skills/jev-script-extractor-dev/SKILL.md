@@ -40,6 +40,7 @@ Mục tiêu: **Khóa chặt phạm vi đọc/sửa của LLM** trong dự án **
   4. Tầng B `ctx.py --sig ... --only <hàm>` (~20 dòng).
   5. Tầng C thân hàm: **≤60 dòng** quanh điểm nghi vấn.
 - **Trần mỗi phiên**: bugfix ≤1.200 dòng mã nguồn; `git diff` in **1 lần** khi chốt; pytest bộ hẹp trước, bộ đầy đủ 1 lần cuối.
+- **Nhịp chạy test (đừng đốt thời gian)**: khi đang sửa, chỉ chạy **bộ hẹp theo module vừa chạm** (2–3 file test liên quan, ~10–20s). **Bộ đầy đủ chạy đúng 1 lần** ngay trước `gate`/commit — không chạy full sau mỗi lần sửa, và không chạy full để "xem có flaky không" (xem mục test flaky ở dưới).
 - **Chạm trần** → dừng, báo người dùng: còn giả thuyết nào, cần đọc thêm bao nhiêu dòng ở đâu, xin phép.
 
 ## Tái hiện lỗi tối thiểu (mọi loại bugfix)
@@ -64,6 +65,8 @@ Mục tiêu: **Khóa chặt phạm vi đọc/sửa của LLM** trong dự án **
 - Mọi thay đổi hành vi phải có test; không ghi đè tệp nguồn của người dùng; việc nặng chạy ngoài luồng giao diện.
 - **Có sửa đổi là commit**: mỗi việc xong và đã qua kiểm tra thì commit ngay (một nhóm việc một commit), chỉ add đúng tệp của việc đó. Không tự `git push` khi chưa được yêu cầu; trước khi đẩy quét khóa API trong diff.
 - Test `test_full_e2e.py` (6 ca `TestCLISubprocess`) lỗi sẵn từ trước, không dùng làm cổng.
+- **Test flaky do timing (không phải hồi quy)**: `test_rechunk_performance.py::test_single_source_rechunk_settings_page_and_compact_card` đo chiều cao trang sau `QTimer 230ms` + `QEventLoop`; chạy full bộ thỉnh thoảng fail, chạy lẻ thì pass. Gặp fail ở ca này: chạy lẻ để xác nhận, **không** sửa code theo nó.
+- Mở `SystemSettingsDialog` (kể cả trong test) sẽ **ghi lại** `config/system_settings.json` bằng giá trị mặc định đã chuẩn hoá ⇒ sau khi chụp ảnh/chạy test phải `git checkout -- config/system_settings.json` trước khi commit.
 
 ## 7 loại tác vụ
 
@@ -102,6 +105,9 @@ Chạy từ thư mục gốc `D:\Apps\Development\py_projects\Speech-To-Text-Ctr
 ```powershell
 .\.venv\Scripts\python.exe tools\jev_router\router.py route "<yêu cầu gốc của người dùng>"
 ```
+- **Windows: luôn đặt `$env:PYTHONIOENCODING="utf-8"`** (và `$env:PYTHONUTF8="1"`) trước mọi lệnh `router.py`/`ctx.py`. Thiếu biến này, lệnh chết ngay ở dòng in yêu cầu: `UnicodeEncodeError: 'charmap' codec can't encode ...`.
+- **Yêu cầu nhiều ý → `route` từng ý một** (mỗi ý là một phạm vi/commit riêng), không gộp 3–4 việc vào 1 lần route: gộp thì `target_files` chỉ đúng cho 1–2 ý, các ý còn lại không có phạm vi.
+- Nếu `target_files` **không khớp màn hình/tệp đang thấy trên UI** (routing trượt, vd "tab cài đặt" lại trả `scripteditor/panel.py`), route lại bằng câu mô tả đúng màn hình + tên hàm/nhãn hiển thị; vẫn trượt thì báo người dùng và khai báo rõ tệp ngoài phạm vi ở báo cáo cuối.
 - Nếu máy chưa đặt `JEV_API_KEY` (hoặc `TYPESAFE_API_KEY` / `OPENROUTER_API_KEY`) trong môi trường hoặc `.env.jev`, báo cho người dùng biết (hoặc dùng thêm `--dry-run` nếu người dùng đồng ý chạy thử ngoại tuyến).
 - Ghi nhận 3 đầu ra từ lệnh trên:
   1. `task_type`: `crud` | `bugfix` | `optimize` | `ui`
@@ -134,6 +140,12 @@ Chạy từ thư mục gốc `D:\Apps\Development\py_projects\Speech-To-Text-Ctr
 - **Nếu `tooling`**: giữ **cả hai cặp SKILL** giống hệt nhau (bảng ở mục "Đổi tên / đồng bộ skill"); chạy `test_jev_router.py` (kiểm tra mọi tệp `src/` và mọi test đã được gắn nhóm trong `rules.json`, hai cặp SKILL đồng bộ, `gate` nhận đủ 7 loại).
 - **Mọi loại**: `gate` còn hỏi 5 câu chung (có test, không chặn luồng UI, đường dẫn tiếng Việt/khoảng trắng & không ghi đè nguồn, tương thích .sesproj cũ, không lộ khóa/tệp riêng).
 - **Nếu `ui`**: dùng token `@{role}` từ `theme.py` / `design_tokens.py` (hỗ trợ Light & Dark), dọn dẹp signal Qt an toàn, không phá baseline menu.
+  - **Tự kiểm bằng ảnh, đừng đoán**: render offscreen rồi mở ảnh ra xem trước khi báo xong.
+    ```powershell
+    $env:QT_QPA_PLATFORM="offscreen"
+    .\.venv\Scripts\python.exe -c "import sys; sys.path.insert(0, r'<repo>'); from PySide6.QtWidgets import QApplication; app=QApplication([]); from src.ui.theme import APP_QSS; from src.ui.theme_manager import theme; theme.install(app, APP_QSS, 'light'); <dựng widget>; w.resize(1180,760); w.show(); app.processEvents(); w.grab().save(r'<temp>\shot.png')"
+    ```
+  - Đối chiếu với widget chuẩn đã có (`#mediaPoolTree` cho bảng/lưới, `#settingsCard` cho khối cài đặt) trước khi tự đặt style mới.
 
 ### Bước 4: Hậu kiểm bằng Jev Gate & Test xác định (`gate --run-checks`)
 Trước khi kết thúc và báo cáo cho người dùng, **bắt buộc** chạy:
@@ -141,5 +153,8 @@ Trước khi kết thúc và báo cáo cho người dùng, **bắt buộc** ch�
 .\.venv\Scripts\python.exe tools\jev_router\router.py gate "<yêu cầu gốc>" --task <task_type> --run-checks
 ```
 *(Khi chạy thử ngoại tuyến không có key, thêm `--dry-run`.)*
+- **`gate` chỉ đọc `git diff` CHƯA commit** (không có `--base`). Vì vậy thứ tự đúng là: **test xanh → `gate` → commit**. Nếu đã lỡ commit trước: `git reset --mixed HEAD~N` (giữ nguyên file trong working tree) → chạy `gate` → commit lại đúng nhóm việc. Commit rồi mới gate sẽ nhận `"Không có thay đổi git diff nào để kiểm duyệt."` và mất oan 1 lượt chấm.
+- `--run-checks` tự chạy `compileall` + `menu_snapshot.py` + **toàn bộ pytest**, nên **không** cần chạy full suite thêm lần nữa ngay trước đó.
 - Ngưỡng PASS là **0,70 cho mọi quy tắc**; điểm do LLM chấm nên **dao động ±0,1 mỗi lần** và mỗi lần chạy gửi **toàn bộ diff** cho Jev — vì vậy **chạy tối đa 2 lần**: lần 1 sau khi test xanh, nếu dưới ngưỡng thì **sửa code** (thêm test nhánh biên, tách hàm cho rõ) rồi chạy lần 2. Vẫn dưới ngưỡng thì báo người dùng kèm bảng điểm, **không reroll**.
+- **Đừng đuổi theo ±0,1**: quy tắc dao động mạnh trong phiên thực tế là `signal_lifecycle` (0,41 → 0,81 sau khi bỏ `lambda` trong `destroyed.connect` và thêm hàm dọn dẹp) và `common_paths`. Chỉ sửa khi có **khuyết điểm thật** trong diff (vd thêm test đường dẫn có dấu tiếng Việt + khoảng trắng); hết lỗi thật thì dừng, báo điểm.
 - Nếu `gate` trả mã lỗi `2` (`FAIL`): đọc rõ quy tắc nào dưới ngưỡng, sửa lại đúng điểm đó trong code (giới hạn 2 lần như trên) sao cho `PASS`, và cả bộ kiểm tra (`compileall`, `menu_snapshot.py`, `pytest`) thoát mã `0`.

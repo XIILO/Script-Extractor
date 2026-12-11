@@ -173,7 +173,13 @@ def test_jev_workflow_skill_has_context_budget_rules_and_stays_in_sync():
     repo_copy = REPO_ROOT / "agent-harness/cli_anything/script_extractor/skills/jev-script-extractor-dev/SKILL.md"
     assert repo_copy.is_file(), "Thiếu bản SKILL workflow trong repo (cần version control)"
     text = repo_copy.read_text(encoding="utf-8")
-    for marker in ("Ngân sách ngữ cảnh", "--stdout", "--only", "Tối đa **3 lần thử**", "media_io.py", "0,70"):
+    for marker in (
+        "Ngân sách ngữ cảnh", "--stdout", "--only", "Tối đa **3 lần thử**", "media_io.py", "0,70",
+        # Bài học thực chiến: mã hoá console, thứ tự gate/commit, nhịp chạy test, test flaky, tự kiểm bằng ảnh
+        "PYTHONIOENCODING", "CHƯA commit", "bộ hẹp theo module",
+        "test_single_source_rechunk_settings_page_and_compact_card", "QT_QPA_PLATFORM",
+        "git checkout -- config/system_settings.json",
+    ):
         assert marker in text, f"SKILL.md thiếu luật: {marker}"
     home_copy = Path(os.path.expanduser("~/.agents/skills/jev-script-extractor-dev/SKILL.md"))
     if home_copy.is_file():
