@@ -1488,7 +1488,7 @@ def test_apply_app_rechunk_uses_settings_profile(monkeypatch):
 
     monkeypatch.setattr(
         defaults, "rechunk_config",
-        lambda has_audio=True: {
+        lambda has_audio=True, auto_after_generate=False: {
             "mode": "text", "max_words": 1, "max_lines": 1, "auto_snap": False, "use_mms_align": False,
             "use_punctuation": True, "max_chars_per_line": 42,
         },
@@ -1546,7 +1546,7 @@ def test_transcribe_auto_rechunk_applies_and_rewrites_output(tmp_path, monkeypat
     monkeypatch.setattr(defaults, "auto_rechunk_enabled", lambda: True)
     monkeypatch.setattr(
         defaults, "rechunk_config",
-        lambda has_audio=True: {
+        lambda has_audio=True, auto_after_generate=False: {
             "mode": "text", "max_words": 1, "max_lines": 1, "auto_snap": False, "use_mms_align": False,
             "use_punctuation": True, "max_chars_per_line": 42,
         },

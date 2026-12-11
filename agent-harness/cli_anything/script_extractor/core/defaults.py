@@ -80,16 +80,37 @@ def auto_rechunk_enabled() -> bool:
     return bool(getattr(settings, "auto_rechunk_after_generate", True))
 
 
-def rechunk_config(has_audio: bool = True) -> dict[str, Any]:
-    """Profile Rechunk hiện hành (đã quy đổi theo có audio hay không)."""
+def rechunk_config(has_audio: bool = True, auto_after_generate: bool = False) -> dict[str, Any]:
+    """Profile Rechunk hiện hành, chuẩn hoá y như `build_rechunk_runtime_config` của GUI."""
     settings = _settings()
     if settings is None:
         return {}
     try:
         from src.core.system_settings import SystemSettingsManager
 
-        return SystemSettingsManager().get_rechunk_config(
-            has_audio=bool(has_audio), vad_available=True, mms_available=True
-        )
+        cfg = dict(SystemSettingsManager().get_rechunk_config(
+            has_audio=bool(has_audio), vad_available=_vad_available(), mms_available=True
+        ))
     except Exception:
-        return dict(getattr(settings, "rechunk_config", {}) or {})
+        cfg = dict(getattr(settings, "rechunk_config", {}) or {})
+    if auto_after_generate:
+        # Generate đã chạy MMS: chỉ căn thêm khối còn thiếu, không chạy lặp (như GUI)
+        cfg["mms_only_missing_words"] = True
+    mode = str(cfg.get("mode", "smart"))
+    if mode == "llm":
+        cfg["max_words"] = int(cfg.get("llm_max_words", 12))
+        cfg["max_chars_per_line"] = int(cfg.get("llm_max_chars_per_line", 42))
+        cfg["max_lines"] = int(cfg.get("llm_max_lines", 2))
+    elif mode == "text":
+        cpl = int(cfg.get("max_chars_per_line", 42) or 0)
+        cfg["max_chars_per_line"] = cpl if cpl > 0 else None
+    return cfg
+
+
+def _vad_available() -> bool:
+    try:
+        from src.engines.firered_vad import FireRedVadEngine
+
+        return bool(FireRedVadEngine.is_downloaded())
+    except Exception:
+        return False

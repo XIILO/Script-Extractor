@@ -382,7 +382,7 @@ def apply_app_rechunk(session: Session, audio_paths: list[str]) -> dict[str, Any
     """
     from cli_anything.script_extractor.core import defaults
 
-    cfg = defaults.rechunk_config(has_audio=bool(audio_paths))
+    cfg = defaults.rechunk_config(has_audio=bool(audio_paths), auto_after_generate=True)
     if not cfg:
         return {"method": None, "changed": False, "count": len(session.subtitle_blocks)}
 
@@ -408,24 +408,24 @@ def apply_app_rechunk(session: Session, audio_paths: list[str]) -> dict[str, Any
             protect_connectors=bool(cfg.get("protect_connectors", True)),
             merge_runs=bool(cfg.get("merge_runs", False)),
             use_vad_pacing=bool(cfg.get("use_vad_pacing", False)),
-            hybrid_max_words=int(cfg.get("hybrid_max_words", 16)),
+            hybrid_max_words=int(cfg.get("hybrid_max_words") or 0),
             hybrid_use_llm=bool(cfg.get("hybrid_use_llm", False)),
-            short_merge_gap_ms=cfg.get("short_merge_gap_ms"),
-            hard_gap_ms=cfg.get("hard_gap_ms"),
+            short_merge_gap_ms=(220 if cfg.get("short_merge_gap_ms") is None else int(cfg["short_merge_gap_ms"])),
+            hard_gap_ms=(350 if cfg.get("hard_gap_ms") is None else int(cfg["hard_gap_ms"])),
             mms_tail_follow=bool(cfg.get("mms_tail_follow", True)),
         )
     elif method == "llm":
         params = dict(
-            max_words=int(cfg.get("llm_max_words", 12)),
-            max_lines=int(cfg.get("llm_max_lines", 2)),
-            max_chars_per_line=int(cfg.get("llm_max_chars_per_line", 42)),
+            max_words=int(cfg.get("max_words", 12)),
+            max_lines=int(cfg.get("max_lines", 2)),
+            max_chars_per_line=int(cfg.get("max_chars_per_line", 42)),
         )
     else:
         params = dict(
             max_words=int(cfg.get("max_words", 14)),
             max_lines=int(cfg.get("max_lines", 2)),
             use_punctuation=bool(cfg.get("use_punctuation", True)),
-            max_chars_per_line=int(cfg.get("max_chars_per_line", 42)),
+            max_chars_per_line=cfg.get("max_chars_per_line"),
             max_cps=float(cfg.get("max_cps", 21.0)),
             min_duration_sec=float(cfg.get("min_duration_sec", 0.12)),
             max_duration_sec=cfg.get("max_duration_sec"),
