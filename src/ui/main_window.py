@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 import os
+import time
 from collections import deque
 from src.services.asset_service import AssetService
 from src.ui.icons import get_icon
@@ -273,6 +274,9 @@ class AppWindow(QMainWindow):
         # Điều phối lịch sử Undo/Redo toàn cục theo đúng thứ tự thời gian giữa các vùng
         self._undo_order: deque[str] = deque(maxlen=100)
         self._redo_order: deque[str] = deque(maxlen=100)
+        # Gộp bản ghi phụ của CÙNG một thao tác (script + timeline khi cắt caption) -> 1 bước undo
+        from src.ui.undo_coalesce import UndoGestureCoalescer
+        self._undo_gesture = UndoGestureCoalescer()
         self._replaying_history: bool = False
         self.queue_panel.tree_widget.history.on_snapshot_saved = lambda: self._record_history_domain("pool")
         self.script_editor_panel.vm.history.on_snapshot_saved = lambda: self._record_history_domain("script")
@@ -721,6 +725,7 @@ class AppWindow(QMainWindow):
             self.timeline_history.reset()
             self._undo_order.clear()
             self._redo_order.clear()
+            self._undo_gesture.reset()
         finally:
             self._loading_project = False
 
@@ -1204,6 +1209,8 @@ class AppWindow(QMainWindow):
     def _record_history_domain(self, domain: str):
         if getattr(self, "_replaying_history", False) or getattr(self, "_loading_project", False):
             return
+        if not self._undo_gesture.should_record(domain, time.monotonic() * 1000.0):
+            return      # bản ghi phụ của CÙNG một thao tác (vd script + timeline khi cắt caption)
         self._undo_order.append(domain)
         self._redo_order.clear()
 
@@ -1211,8 +1218,12 @@ class AppWindow(QMainWindow):
         if getattr(self, "_replaying_history", False) or getattr(self, "_loading_project", False):
             return
         # Thao tác trên timeline có thể đồng thời lưu snapshot bên kịch bản; gom thành 1 bước timeline
+        merged = False
         if blocks_changed and self._undo_order and self._undo_order[-1] == "script":
             self._undo_order.pop()
+            merged = True          # đã gộp: ghi luôn, không để coalescer nuốt mất bước này
+        if not merged and not self._undo_gesture.should_record("timeline", time.monotonic() * 1000.0):
+            return
         self._undo_order.append("timeline")
         self._redo_order.clear()
 
@@ -1321,6 +1332,7 @@ class AppWindow(QMainWindow):
             return
         if self._try_text_widget_undo(redo=False):
             return
+        self._undo_gesture.reset()      # mốc mới: thao tác kế tiếp luôn được ghi thành bước riêng
         self._replaying_history = True
         try:
             domain = self._pick_history_domain(redo=False)
@@ -1350,6 +1362,7 @@ class AppWindow(QMainWindow):
             return
         if self._try_text_widget_undo(redo=True):
             return
+        self._undo_gesture.reset()      # mốc mới: thao tác kế tiếp luôn được ghi thành bước riêng
         self._replaying_history = True
         try:
             domain = self._pick_history_domain(redo=True)

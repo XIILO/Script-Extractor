@@ -475,6 +475,44 @@ def test_settings_group_controls_share_one_width():
         dlg.close()
 
 
+def test_undo_coalescer_collapses_secondary_records():
+    """Một thao tác người dùng ghi vào nhiều miền lịch sử chỉ tốn MỘT bước undo."""
+    from src.ui.undo_coalesce import UndoGestureCoalescer
+
+    coalescer = UndoGestureCoalescer(window_ms=250)
+    assert coalescer.should_record("script", 1000.0) is True
+    assert coalescer.should_record("timeline", 1004.0) is False    # bản ghi phụ của cùng thao tác
+    assert coalescer.should_record("timeline", 1400.0) is True     # thao tác mới
+    assert coalescer.should_record("script", 1402.0) is False      # phụ của thao tác vừa rồi
+    assert coalescer.should_record("script", 2000.0) is True       # cùng miền -> vẫn là bước riêng
+    coalescer.reset()
+    assert coalescer.should_record("timeline", 2001.0) is True     # sau undo/redo: mốc mới
+
+
+def test_caption_cut_domain_records_collapse_to_one_step():
+    """Cắt caption: script + timeline ghi sát nhau -> `_undo_order` chỉ còn 1 bước."""
+    from collections import deque
+    from types import SimpleNamespace
+
+    from src.ui.main_window import AppWindow
+    from src.ui.undo_coalesce import UndoGestureCoalescer
+
+    fake = SimpleNamespace(
+        _replaying_history=False,
+        _loading_project=False,
+        _undo_order=deque(maxlen=100),
+        _redo_order=deque(maxlen=100),
+        _undo_gesture=UndoGestureCoalescer(),
+    )
+    AppWindow._record_history_domain(fake, "script")
+    AppWindow._on_timeline_history_committed(fake, True)
+    assert list(fake._undo_order) == ["timeline"], list(fake._undo_order)
+
+    # Thao tác thật tiếp theo vẫn có bước riêng
+    AppWindow._record_history_domain(fake, "script")
+    assert list(fake._undo_order) == ["timeline", "script"], list(fake._undo_order)
+
+
 def test_delete_active_project_stops_autosave_and_removes_folder(tmp_path, monkeypatch):
     """Xoá dự án đang mở: không treo, không tự lưu lại vào thư mục vừa xoá, thư mục bị xoá thật."""
     from src.services import project_service
