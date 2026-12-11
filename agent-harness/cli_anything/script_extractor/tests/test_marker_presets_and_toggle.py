@@ -125,12 +125,10 @@ def test_timeline_context_menu_no_default_highlight_and_disabled_track_entry():
     VisualTimelineCanvas._finalize_menu(menu)
     assert menu.activeAction() is None
 
+    # Không trỏ đúng track -> ẨN hẳn nhóm Track (không hiện mục xám)
     track_menu = QMenu()
     VisualTimelineCanvas._add_track_submenu(SimpleNamespace(), track_menu, None)
-    actions = track_menu.actions()
-    assert actions, "menu phải còn mục Track thay vì biến mất"
-    assert not actions[-1].isEnabled(), "không trỏ đúng track thì phải xám"
-    assert "Track" in actions[-1].text()
+    assert track_menu.actions() == [], "sai đối tượng thì ẩn, không thêm mục xám"
 
 
 def test_menu_highlight_only_for_switch_items():
@@ -173,17 +171,10 @@ def test_timeline_central_menu_lists_every_group_and_greys_missing_targets():
         disabled = [a.text() for a in menu.actions() if not a.isSeparator() and not a.isEnabled()]
 
         assert "Vùng In/Out" in texts                       # nhóm In/Out luôn có mặt
-        assert any(t.startswith("Clip (") for t in disabled)
-        assert any(t.startswith("Phụ đề (") for t in disabled)
-        # Nhóm Track ẨN khỏi menu nội dung (chỉ dùng ở đầu panel track)
+        # Tương tác SAI đối tượng -> ẩn hẳn, không hiện mục xám "cần trỏ..."
+        assert not any("cần trỏ" in t for t in texts), texts
         assert not any(t.startswith("Track") for t in texts), texts
-
-        # Nhưng cấu trúc vẫn đủ: bật cờ thì nhóm Track xuất hiện lại
-        menu2 = QMenu()
-        canvas._populate_central_menu(
-            menu2, x=10, y=10, click_ms=1000, track=None, hit=None,
-            block_idx=-1, hit_marker=None, in_active_io=False, show_track_section=True,
-        )
-        assert any(a.text().startswith("Track (") for a in menu2.actions() if not a.isSeparator())
+        assert not any(t.startswith("Clip") for t in texts), texts
+        assert not any(t.startswith("Phụ đề (") for t in texts), texts
     finally:
         canvas.close()

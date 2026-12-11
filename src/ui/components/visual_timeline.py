@@ -3715,9 +3715,7 @@ class VisualTimelineCanvas(QWidget):
         from src.ui.icons import get_icon
 
         if track is None:
-            # Mục Track LUÔN có mặt để menu nhất quán giữa mọi đối tượng; không trỏ đúng track thì xám
-            act = menu.addAction(get_icon("layers", "text_muted"), "Track (cần trỏ đúng track để dùng)")
-            act.setEnabled(False)
+            # Tương tác sai đối tượng (không có track dưới con trỏ) -> ẨN hẳn nhóm Track
             return
 
         kind_lbl = TRACK_LABEL.get(track.kind, track.kind)
@@ -4390,10 +4388,8 @@ class VisualTimelineCanvas(QWidget):
         if show_track_section:
             self._add_track_submenu(menu, track)
 
-        # 6. Mục xám cho đối tượng KHÔNG có dưới con trỏ -> menu luôn đầy đủ, không co giãn
-        self._add_missing_target_placeholders(
-            menu, has_clips=bool(self.selected_clips), has_blocks=bool(self.selected_blocks)
-        )
+        # 6. Nhóm của đối tượng KHÔNG có dưới con trỏ: ẨN hẳn (không hiện mục xám)
+        #    Menu vẫn là một bản đầy đủ cho đúng đối tượng; tương tác sai đối tượng thì mục đó không có mặt.
 
         # 7. Đang khoá chỉnh sửa (AI chạy): xám toàn bộ, chỉ còn dòng lý do đọc được
         if self._edit_locked:
@@ -4401,19 +4397,6 @@ class VisualTimelineCanvas(QWidget):
                 if not act.isSeparator():
                     act.setEnabled(False)
 
-    @staticmethod
-    def _add_missing_target_placeholders(menu, *, has_clips: bool, has_blocks: bool) -> None:
-        """Thêm mục xám cho nhóm KHÔNG có đối tượng (menu luôn đầy đủ giữa mọi chỗ bấm)."""
-        from src.ui.icons import get_icon
-
-        missing = []
-        if not has_clips:
-            missing.append(("video", "Clip (cần trỏ vào clip để dùng)"))
-        if not has_blocks:
-            missing.append(("file_text", "Phụ đề (cần trỏ vào câu phụ đề để dùng)"))
-        for icon_name, text in missing:
-            act = menu.addAction(get_icon(icon_name, "text_muted"), text)
-            act.setEnabled(False)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
