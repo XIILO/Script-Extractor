@@ -1044,3 +1044,37 @@ def _click_card(widget):
         Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
     )
     widget.mouseReleaseEvent(event)
+
+
+def test_cli_attach_captions_bridges_srt_into_project(tmp_path):
+    """CLI gắn SRT vào track phụ đề -> .sesproj có caption_source để GUI đọc lại."""
+    from cli_anything.script_extractor.core import project as proj_core
+    from cli_anything.script_extractor.core.session import Session
+
+    srt = tmp_path / "Phụ đề tiếng Việt.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,500\nXin chào các bạn\n", encoding="utf-8")
+    proj = tmp_path / "Dự án có dấu.sesproj"
+    sess = Session()
+    assert proj_core.save_project(sess, str(proj))["saved"]
+
+    res = proj_core.attach_captions(sess, str(srt))
+    assert res["attached"] and res["track"] == "C1" and res["blocks"] == 1
+    proj_core.save_project(sess, str(proj))
+
+    data = project_service.load_project(str(proj))
+    caps = [t for t in data["timeline"].tracks if t.kind == "caption"]
+    assert caps and caps[0].caption_source == str(srt)
+
+
+def test_cli_attach_captions_rejects_unknown_track(tmp_path):
+    from cli_anything.script_extractor.core import project as proj_core
+    from cli_anything.script_extractor.core.session import Session
+
+    srt = tmp_path / "a.srt"
+    srt.write_text("1\n00:00:00,500 --> 00:00:01,000\nHi\n", encoding="utf-8")
+    sess = Session()
+    try:
+        proj_core.attach_captions(sess, str(srt), track_name="C9")
+        assert False, "Expected ValueError"
+    except ValueError as ex:
+        assert "C9" in str(ex)

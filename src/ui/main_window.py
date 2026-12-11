@@ -824,6 +824,16 @@ class AppWindow(QMainWindow):
                     parsed = self._parse_caption_file(ct.caption_source)
                     if parsed:
                         ct.subtitle_blocks = parsed
+            # Track chính cũng có thể được gắn caption_source (CLI/AI): phải nạp lên editor + timeline,
+            # nếu không mở dự án sẽ trống dù file SRT tồn tại. caption_source là nguồn tường minh nên
+            # ưu tiên hơn SRT cạnh media (sidecar).
+            main_cap = timeline.caption_main
+            if main_cap.caption_source and main_cap.subtitle_blocks:
+                self.script_editor_panel.load_blocks_direct(
+                    list(main_cap.subtitle_blocks), timeline.name or "Phụ đề",
+                    save_path=main_cap.caption_source,
+                )
+                self.script_editor_panel._update_timeline_blocks()
             self._last_focused_caption_track = timeline.caption_main
             if timeline.active_caption_track is not timeline.caption_main:
                 self._on_caption_track_focused(timeline.active_caption_track)

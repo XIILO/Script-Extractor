@@ -79,6 +79,47 @@ def save_project(session: Session, output_path: str | None = None) -> dict[str, 
     return {"saved": True, "path": target, **project_info(session)}
 
 
+def attach_captions(session: Session, subtitle_path: str, track_name: str | None = None) -> dict[str, Any]:
+    """Gắn file phụ đề (.srt/.vtt) vào track phụ đề của dự án.
+
+    `.sesproj` KHÔNG lưu block phụ đề; GUI đọc lại theo `caption_source` của track.
+    Vì vậy CLI phải set đường dẫn này (và lưu dự án) thì caption mới hiện trên timeline.
+    """
+    abs_p = os.path.abspath(subtitle_path)
+    if not os.path.isfile(abs_p):
+        raise FileNotFoundError(f"Subtitle file not found: {subtitle_path}")
+    if not abs_p.lower().endswith((".srt", ".vtt")):
+        raise ValueError("Chỉ hỗ trợ phụ đề .srt/.vtt")
+    seq = session.sequence
+    caps = [t for t in seq.tracks if t.kind == "caption"]
+    if not caps:
+        raise ValueError("Dự án không có track phụ đề.")
+    if track_name:
+        wanted = track_name.strip().lower()
+        track = next((t for t in caps if str(t.name).strip().lower() == wanted), None)
+        if track is None:
+            raise ValueError(
+                f"Không thấy track phụ đề '{track_name}'. Có: {', '.join(str(t.name) for t in caps)}"
+            )
+    else:
+        track = getattr(seq, "active_caption_track", None) or seq.caption_main
+
+    from cli_anything.script_extractor.core import subtitle as sub_core
+
+    info = sub_core.load_subtitles(session, abs_p)
+    track.caption_source = abs_p
+    track.subtitle_blocks = list(session.subtitle_blocks)
+    seq.set_active_caption_track(track)
+    session.dirty = True
+    return {
+        "attached": True,
+        "subtitle_path": abs_p,
+        "track": track.name,
+        "blocks": int(info.get("count", 0)),
+        "project_path": session.project_path,
+    }
+
+
 def project_info(session: Session) -> dict[str, Any]:
     seq = session.sequence
     return {

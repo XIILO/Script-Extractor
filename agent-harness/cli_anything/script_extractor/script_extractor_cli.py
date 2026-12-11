@@ -798,6 +798,20 @@ def project_save_cmd(ctx: click.Context, output_path: str | None) -> None:
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Saved project -> {res['path']}"))
 
 
+@project_grp.command("attach-captions")
+@click.argument("subtitle_path")
+@click.option("--track", "track_name", default=None, help="Tên track phụ đề (mặc định: track đang chọn).")
+@click.pass_context
+@_guard
+def project_attach_captions_cmd(ctx: click.Context, subtitle_path: str, track_name: str | None) -> None:
+    """Gắn .srt/.vtt vào track phụ đề của dự án để GUI hiển thị (set caption_source + autosave)."""
+    res = proj_core.attach_captions(ctx.obj["session"], subtitle_path, track_name=track_name)
+    _autosave_if_needed(ctx)
+    _emit(ctx, res, lambda: ctx.obj["skin"].success(
+        f"Đã gắn {res['blocks']} câu vào track {res['track']} -> {res['subtitle_path']}"
+    ))
+
+
 # ---------------------------------------------------------------------------
 # pool
 # ---------------------------------------------------------------------------
