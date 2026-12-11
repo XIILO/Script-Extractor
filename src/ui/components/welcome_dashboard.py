@@ -902,6 +902,8 @@ class WelcomeDashboard(QWidget):
     project_status_toggled = Signal(str, str)
     resume_workspace_requested = Signal()
     settings_requested = Signal()
+    # DEPRECATED: giữ signal để main_window bản cũ (patch cập nhật lệch tệp) còn connect được.
+    theme_toggle_requested = Signal()
 
     RAIL_WIDTH = 280
 

@@ -419,6 +419,34 @@ def test_dashboard_list_alignment_and_no_forget_action(tmp_path):
     dash.close()
 
 
+def test_theme_api_backward_compatible_after_removing_dark_theme():
+    """Patch có thể chỉ cập nhật một phần tệp: API theme cũ phải còn chạy, không AttributeError/TypeError.
+
+    Đây chính là lỗi bản 2.1.80: `core/system_settings.py` mới bỏ `theme_mode` trong khi `main.py`
+    trên máy người dùng vẫn là bản cũ đọc `settings.theme_mode` -> crash khi khởi động.
+    """
+    from src.core.system_settings import SystemSettings
+    from src.ui.components.welcome_dashboard import WelcomeDashboard
+    from src.ui.theme import APP_QSS
+    from src.ui.theme_manager import theme
+
+    app = _get_app()
+
+    settings = SystemSettings()
+    assert settings.theme_mode == "light"      # khoá cũ vẫn đọc được
+
+    theme.install(app, APP_QSS, settings.theme_mode)   # chữ ký cũ: 3 tham số
+    theme.set_mode("dark")                             # no-op, không crash
+    theme.set_transition_hook(lambda apply: apply())   # no-op, không crash
+    assert theme.mode == "light"
+
+    dash = WelcomeDashboard()
+    try:
+        assert hasattr(dash, "theme_toggle_requested")  # main_window cũ vẫn connect được
+    finally:
+        dash.close()
+
+
 def test_single_theme_and_theme_signal_fires_once():
     """Chỉ còn một theme sáng: không còn palette tối, và `theme_changed` chỉ phát đúng 1 lần sau khi cài."""
     from src.ui import design_tokens as T

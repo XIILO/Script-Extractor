@@ -167,7 +167,9 @@ class SystemSettings:
     snap_mode: str = "out"
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'
     srt_drop_placement: str = "ask"
-    # (Đã bỏ theme_mode: app chỉ còn MỘT theme sáng. Khoá cũ trong file JSON được bỏ qua khi nạp.)
+    # DEPRECATED: app chỉ còn MỘT theme sáng. Giữ khoá để bản main.py/code cũ còn đọc
+    # `settings.theme_mode` không bị AttributeError khi patch chỉ cập nhật một phần tệp.
+    theme_mode: str = "light"
     # Tiền xử lý audio trước Whisper (trang Âm thanh): mặc định tắt để đưa âm thanh gốc sạch vào Whisper/VAD
     # (tránh loudnorm 1 lượt kéo ồn nền / pumping ở khoảng lặng); chỉ bật thủ công với clip thu quá nhỏ hoặc méo.
     preprocess_loudnorm: bool = False

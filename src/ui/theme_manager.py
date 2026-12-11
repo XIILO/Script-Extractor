@@ -78,12 +78,22 @@ class ThemeManager(QObject):
     def translate(self, qss: str) -> str:
         return _translate_cached(qss) if qss else qss
 
+    # --- Tương thích ngược: bản cũ (main.py / main_window.py / dashboard) còn gọi các API này ---
+    def set_mode(self, mode: Optional[str] = None, app: Optional[QApplication] = None) -> None:
+        """Không còn theme thứ hai; giữ hàm để code cũ gọi `theme.set_mode(...)` không crash."""
+        return None
+
+    def set_transition_hook(self, hook=None) -> None:
+        """Không còn chuyển theme nên không cần lớp phủ; giữ hàm cho code cũ."""
+        return None
+
     # ------------------------------------------------------------------
-    def install(self, app: QApplication, app_qss: str) -> None:
+    def install(self, app: QApplication, app_qss: str, mode: Optional[str] = None) -> None:
         """Gọi 1 lần lúc khởi động, TRƯỚC khi tạo widget (để mọi setStyleSheet sau đó đều được bọc).
 
         App chỉ có MỘT theme (sáng). ThemeManager giữ vai trò dịch placeholder `@{role}` trong QSS
         và bọc `QWidget.setStyleSheet` để mã hex cũ tự chuyển sang palette hiện hành.
+        `mode` giữ lại cho tương thích: bản main.py cũ còn truyền "light"/"dark" — luôn bỏ qua.
         """
         if self._original_set_style_sheet is None:
             self._original_set_style_sheet = QWidget.setStyleSheet
