@@ -71,7 +71,10 @@ def test_cut_invalid_range_raises(tmp_path):
         backend.cut_media(wav, 800, 400, str(tmp_path / "bad.wav"))
 
 
-def test_project_new_save_open_and_pool(tmp_path):
+def test_project_new_save_open_and_pool(tmp_path, monkeypatch):
+    from src.services import project_service
+
+    monkeypatch.setattr(project_service, "remember_recent", lambda path: None)
     sess = Session()
     proj_file = str(tmp_path / "demo.sesproj")
     wav = _make_wav(str(tmp_path / "clip.wav"), duration_sec=1.5)
@@ -94,6 +97,73 @@ def test_project_new_save_open_and_pool(tmp_path):
     rem = proj_core.pool_remove(sess2, "clip.srt")
     assert rem["removed_count"] == 1
     assert len(proj_core.pool_list(sess2)["items"]) == 1
+
+
+def test_cli_project_save_registers_project_for_gui(tmp_path, monkeypatch):
+    """Dự án do CLI (AI điều khiển) tạo/lưu/mở phải được ghi vào danh sách gần đây để GUI mở tiếp."""
+    from src.services import project_service
+
+    seen: list[str] = []
+    monkeypatch.setattr(project_service, "remember_recent", lambda path: seen.append(path))
+
+    sess = Session()
+    proj_file = str(tmp_path / "ai_demo.sesproj")
+
+    proj_core.new_project(sess, name="AI Demo", output_path=proj_file)
+    assert seen and seen[-1] == os.path.abspath(proj_file), seen
+
+    seen.clear()
+    proj_core.save_project(sess)          # lưu lại (autosave/one-shot) cũng phải ghi
+    assert seen and seen[-1] == os.path.abspath(proj_file), seen
+
+    seen.clear()
+    proj_core.open_project(Session(), proj_file)
+    assert seen and seen[-1] == os.path.abspath(proj_file), seen
+
+
+def test_cli_project_unicode_and_spaces_path_registers_recent(tmp_path, monkeypatch):
+    """Đường dẫn có dấu tiếng Việt + khoảng trắng: CLI vẫn lưu được và ghi đúng đường dẫn vào recent."""
+    from src.services import project_service
+
+    seen: list[str] = []
+    monkeypatch.setattr(project_service, "remember_recent", lambda path: seen.append(path))
+
+    folder = tmp_path / "Dự án thử nghiệm (bản 2)"
+    proj_file = folder / "dự án của tôi.sesproj"
+    sess = Session()
+    proj_core.new_project(sess, name="Dự án", output_path=str(proj_file))
+
+    assert os.path.isfile(proj_file)
+    assert seen and seen[-1] == os.path.abspath(str(proj_file)), seen
+    assert "Dự án thử nghiệm (bản 2)" in seen[-1]
+
+
+def test_cli_index_exposes_every_command_for_ai(tmp_path):
+    """`index --json` phải liệt kê đủ lệnh + tham số để AI dùng CLI mà không cần skill."""
+    import json as _json
+
+    from click.testing import CliRunner
+
+    from cli_anything.script_extractor.script_extractor_cli import cli
+
+    result = CliRunner().invoke(cli, ["index", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = _json.loads(result.output)
+    assert payload["tool"] == "cli-anything-script-extractor"
+
+    def flatten(nodes):
+        for node in nodes:
+            yield node
+            yield from flatten(node.get("subcommands") or [])
+
+    by_path = {n["path"]: n for n in flatten(payload["commands"])}
+    for required in ("project new", "project open", "project save", "pool add",
+                     "marker list", "subtitle export", "timeline export", "index"):
+        assert required in by_path, required
+
+    save_flags = [f for p in by_path["project save"]["params"] for f in p.get("flags", [])]
+    assert "--output" in save_flags and "-o" in save_flags, save_flags
+    assert by_path["project save"]["help"], "thiếu mô tả lệnh"
 
 
 def test_timeline_tracks_clips_and_markers(tmp_path):

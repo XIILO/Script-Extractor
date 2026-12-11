@@ -150,7 +150,9 @@ def _autosave_if_needed(ctx: click.Context) -> None:
         proj_core.save_project(sess, sess.project_path)
 
 
-@click.group(invoke_without_command=True)
+@click.group(invoke_without_command=True, epilog=(
+    "Máy/AI đọc: 'index --json' (toàn bộ lệnh + tham số). Danh mục người đọc: 'index'."
+))
 @click.option("--json", "use_json", is_flag=True, help="Emit machine-readable JSON output.")
 @click.option("--project", "project_path", default=None, help="Open an existing .sesproj project before running.")
 @click.option("--subtitle", "subtitle_path", default=None, help="Load an existing .srt/.vtt/.json subtitle file before running.")
@@ -191,6 +193,7 @@ def models_grp() -> None:
 @click.pass_context
 @_guard
 def models_list_cmd(ctx: click.Context) -> None:
+    """List Whisper CTranslate2 models found on this machine."""
     res = backend.list_models()
 
     def _human():
@@ -232,6 +235,7 @@ def settings_grp() -> None:
 @click.pass_context
 @_guard
 def settings_show_cmd(ctx: click.Context) -> None:
+    """Show shared settings used by both GUI and CLI."""
     res = backend.get_settings()
 
     def _human():
@@ -399,6 +403,7 @@ def media_grp() -> None:
 @click.pass_context
 @_guard
 def media_probe_cmd(ctx: click.Context, path: str) -> None:
+    """Show container/codec/duration info of a media file."""
     res = backend.probe_media(path)
     _emit(ctx, res, lambda: ctx.obj["skin"].status(res["name"], f"{res['duration_ms']}ms | video={res['has_video']} | audio={res['has_audio']}"))
 
@@ -514,6 +519,7 @@ def media_words_cmd(
 @click.pass_context
 @_guard
 def media_cut_cmd(ctx: click.Context, media_path: str, start_ms: int, end_ms: int, output_path: str) -> None:
+    """Cut a range out of a media file into a new file."""
     res = backend.cut_media(media_path, start_ms, end_ms, output_path)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Cut {res['duration_ms']}ms -> {res['output']} ({res['method']})"))
 
@@ -603,6 +609,7 @@ def transcribe_run_cmd(
     offset_start_ms: int | None,
     offset_end_ms: int | None,
 ) -> None:
+    """Transcribe audio/video with Whisper and emit the result JSON."""
     regions = []
     for spec in lang_regions:
         # "IN-OUT:LANG": tách LANG ở dấu ':' cuối, IN/OUT ở dấu '-' (timecode có thể chứa ':')
@@ -638,6 +645,81 @@ def transcribe_run_cmd(
 
 
 # ---------------------------------------------------------------------------
+# index — danh mục máy đọc được (AI dùng CLI mà không cần tài liệu ngoài)
+# ---------------------------------------------------------------------------
+def _command_params(cmd: click.Command) -> list[dict[str, Any]]:
+    """Tham số của một lệnh Click -> dict thuần (JSON hoá được)."""
+    out: list[dict[str, Any]] = []
+    for param in cmd.params:
+        info: dict[str, Any] = {
+            "name": param.name,
+            "kind": "argument" if isinstance(param, click.Argument) else "option",
+            "required": bool(getattr(param, "required", False)),
+            "type": getattr(getattr(param, "type", None), "name", "text"),
+            "help": (getattr(param, "help", "") or "").strip(),
+        }
+        if isinstance(param, click.Option):
+            info["flags"] = list(param.opts) + list(param.secondary_opts)
+            info["multiple"] = bool(param.multiple)
+            default = param.default
+            info["default"] = (
+                default if default is None or isinstance(default, (str, int, float, bool)) else str(default)
+            )
+        out.append(info)
+    return out
+
+
+def _command_tree(group: click.Group, prefix: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Cây lệnh: đường dẫn, mô tả ngắn/dài, tham số và lệnh con của từng lệnh."""
+    nodes: list[dict[str, Any]] = []
+    for name in sorted(group.commands):
+        cmd = group.commands[name]
+        path = prefix + (name,)
+        raw_help = (cmd.help or "").strip()
+        summary = (cmd.get_short_help_str() or "").strip()
+        if not summary and raw_help:
+            summary = raw_help.splitlines()[0].strip()
+        node: dict[str, Any] = {
+            "path": " ".join(path),
+            "summary": summary,
+            "help": raw_help,
+            "params": _command_params(cmd),
+        }
+        if isinstance(cmd, click.Group):
+            node["subcommands"] = _command_tree(cmd, path)
+        nodes.append(node)
+    return nodes
+
+
+def _flatten_tree(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    flat: list[dict[str, Any]] = []
+    for node in nodes:
+        flat.append(node)
+        flat.extend(_flatten_tree(node.get("subcommands") or []))
+    return flat
+
+
+@cli.command("index")
+@click.option("--json", "as_json", is_flag=True,
+              help="Xuất JSON đầy đủ (máy/AI đọc): tham số, mặc định, lệnh con.")
+@click.pass_context
+def index_cmd(ctx: click.Context, as_json: bool) -> None:
+    """Liệt kê TOÀN BỘ lệnh, tham số và mô tả — đủ để AI dùng CLI mà không cần skill/tài liệu ngoài."""
+    nodes = _command_tree(cli)
+    if as_json:
+        click.echo(json.dumps(
+            {"tool": "cli-anything-script-extractor", "version": __version__, "commands": nodes},
+            ensure_ascii=False, indent=2, default=_json_default,
+        ))
+        return
+    obj = ctx.obj if isinstance(ctx.obj, dict) else {}
+    skin: ReplSkin = obj.get("skin") or ReplSkin("script_extractor", version=__version__)
+    skin.table(["Command", "What it does"], [[n["path"], n["summary"]] for n in _flatten_tree(nodes)])
+    click.echo("\nChi tiết tham số một lệnh: <command> --help")
+    click.echo("Bản máy đọc (đầy đủ tham số & mặc định): index --json")
+
+
+# ---------------------------------------------------------------------------
 # project
 # ---------------------------------------------------------------------------
 @cli.group("project")
@@ -651,6 +733,7 @@ def project_grp() -> None:
 @click.pass_context
 @_guard
 def project_new_cmd(ctx: click.Context, name: str, output_path: str | None) -> None:
+    """Create a new empty project (optionally save it to a path)."""
     res = proj_core.new_project(ctx.obj["session"], name=name, output_path=output_path)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Created project '{res['name']}'"))
 
@@ -660,6 +743,7 @@ def project_new_cmd(ctx: click.Context, name: str, output_path: str | None) -> N
 @click.pass_context
 @_guard
 def project_open_cmd(ctx: click.Context, path: str) -> None:
+    """Open an existing .sesproj project."""
     res = proj_core.open_project(ctx.obj["session"], path)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Opened project '{res['name']}' ({res['pool_items']} assets)"))
 
@@ -668,6 +752,7 @@ def project_open_cmd(ctx: click.Context, path: str) -> None:
 @click.pass_context
 @_guard
 def project_info_cmd(ctx: click.Context) -> None:
+    """Show the current project name, tracks and pool size."""
     res = proj_core.project_info(ctx.obj["session"])
     _emit(ctx, res, lambda: ctx.obj["skin"].status(res["name"], f"tracks={len(res['tracks'])}, duration={res['duration_ms']}ms, pool={res['pool_items']}"))
 
@@ -677,6 +762,7 @@ def project_info_cmd(ctx: click.Context) -> None:
 @click.pass_context
 @_guard
 def project_save_cmd(ctx: click.Context, output_path: str | None) -> None:
+    """Save the current project to disk; also registers it in the GUI recent list."""
     res = proj_core.save_project(ctx.obj["session"], output_path=output_path)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Saved project -> {res['path']}"))
 
@@ -693,6 +779,7 @@ def pool_grp() -> None:
 @click.pass_context
 @_guard
 def pool_list_cmd(ctx: click.Context) -> None:
+    """List Media Pool items."""
     res = proj_core.pool_list(ctx.obj["session"])
 
     def _human():
@@ -710,6 +797,7 @@ def pool_list_cmd(ctx: click.Context) -> None:
 @click.pass_context
 @_guard
 def pool_add_cmd(ctx: click.Context, paths: tuple[str, ...]) -> None:
+    """Add media or subtitle files to the Media Pool."""
     res = proj_core.pool_add(ctx.obj["session"], list(paths))
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Added {res['added_count']} item(s) to Media Pool"))
@@ -720,6 +808,7 @@ def pool_add_cmd(ctx: click.Context, paths: tuple[str, ...]) -> None:
 @click.pass_context
 @_guard
 def pool_remove_cmd(ctx: click.Context, path_or_name: str) -> None:
+    """Remove an item from the Media Pool by path or name."""
     res = proj_core.pool_remove(ctx.obj["session"], path_or_name)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Removed {res['removed_count']} item(s) from Media Pool"))
@@ -737,6 +826,7 @@ def timeline_grp() -> None:
 @click.pass_context
 @_guard
 def tl_info_cmd(ctx: click.Context) -> None:
+    """Show tracks, clips and duration of the sequence."""
     res = tl_core.track_list(ctx.obj["session"])
     _emit(ctx, res, lambda: ctx.obj["skin"].table(
         ["Name", "Kind", "Clips", "Targeted", "Locked", "Hidden/Muted"],
@@ -749,6 +839,7 @@ def tl_info_cmd(ctx: click.Context) -> None:
 @click.pass_context
 @_guard
 def tl_track_add_cmd(ctx: click.Context, kind: str) -> None:
+    """Add a track to the sequence."""
     res = tl_core.track_add(ctx.obj["session"], kind)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Added {res['kind']} track {res['name']}"))
@@ -759,6 +850,7 @@ def tl_track_add_cmd(ctx: click.Context, kind: str) -> None:
 @click.pass_context
 @_guard
 def tl_track_remove_cmd(ctx: click.Context, track_name: str) -> None:
+    """Remove a track from the sequence."""
     res = tl_core.track_remove(ctx.obj["session"], track_name)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Removed track {res['removed']}"))
@@ -773,6 +865,7 @@ def tl_track_remove_cmd(ctx: click.Context, track_name: str) -> None:
 @click.pass_context
 @_guard
 def tl_track_state_cmd(ctx: click.Context, track_name: str, muted: bool | None, hidden: bool | None, locked: bool | None, targeted: bool | None) -> None:
+    """Show or change track state (mute/lock/enabled)."""
     res = tl_core.track_set_state(ctx.obj["session"], track_name, muted=muted, hidden=hidden, locked=locked, targeted=targeted)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Updated track {res['name']}"))
@@ -783,6 +876,7 @@ def tl_track_state_cmd(ctx: click.Context, track_name: str, muted: bool | None, 
 @click.pass_context
 @_guard
 def tl_track_focus_cmd(ctx: click.Context, track_name: str) -> None:
+    """Set the focused track."""
     res = tl_core.track_focus_caption(ctx.obj["session"], track_name)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Focused caption track {res['active_caption_track']}"))
@@ -792,6 +886,7 @@ def tl_track_focus_cmd(ctx: click.Context, track_name: str) -> None:
 @click.pass_context
 @_guard
 def tl_clip_list_cmd(ctx: click.Context) -> None:
+    """List clips on the timeline."""
     res = tl_core.clip_list(ctx.obj["session"])
     _emit(ctx, res, lambda: ctx.obj["skin"].table(
         ["#", "Name", "Start(ms)", "End(ms)", "Speed", "Disabled", "Tracks"],
@@ -806,6 +901,7 @@ def tl_clip_list_cmd(ctx: click.Context) -> None:
 @click.pass_context
 @_guard
 def tl_clip_add_cmd(ctx: click.Context, media_path: str, at_ms: int | None, track_name: str | None) -> None:
+    """Add a media clip to a timeline track."""
     res = tl_core.clip_add(ctx.obj["session"], media_path, at_ms=at_ms, track_name=track_name)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Added clip '{res['added']}' [{res['start_ms']}..{res['end_ms']}ms]"))
@@ -818,6 +914,7 @@ def tl_clip_add_cmd(ctx: click.Context, media_path: str, at_ms: int | None, trac
 @click.pass_context
 @_guard
 def tl_clip_move_cmd(ctx: click.Context, clip_ref: str, start_ms: int, track_name: str | None) -> None:
+    """Move clips to another track or time."""
     res = tl_core.clip_move(ctx.obj["session"], clip_ref, start_ms, track_name=track_name)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Moved '{res['name']}' -> [{res['start_ms']}..{res['end_ms']}ms]"))
@@ -830,6 +927,7 @@ def tl_clip_move_cmd(ctx: click.Context, clip_ref: str, start_ms: int, track_nam
 @click.pass_context
 @_guard
 def tl_clip_trim_cmd(ctx: click.Context, clip_ref: str, edge: str, to_ms: int) -> None:
+    """Trim clip in/out points."""
     res = tl_core.clip_trim(ctx.obj["session"], clip_ref, edge, to_ms)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Trimmed '{res['name']}' -> [{res['start_ms']}..{res['end_ms']}ms]"))
@@ -841,6 +939,7 @@ def tl_clip_trim_cmd(ctx: click.Context, clip_ref: str, edge: str, to_ms: int) -
 @click.pass_context
 @_guard
 def tl_clip_speed_cmd(ctx: click.Context, clip_ref: str, speed: float) -> None:
+    """Set playback speed of a clip."""
     res = tl_core.clip_set_speed(ctx.obj["session"], clip_ref, speed)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Set '{res['name']}' speed to {res['speed']}x"))
@@ -852,6 +951,7 @@ def tl_clip_speed_cmd(ctx: click.Context, clip_ref: str, speed: float) -> None:
 @click.pass_context
 @_guard
 def tl_clip_enable_cmd(ctx: click.Context, clip_ref: str, enable: bool) -> None:
+    """Enable/disable clips; disabled clips are skipped on export."""
     res = tl_core.clip_set_disabled(ctx.obj["session"], clip_ref, not enable)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"{'Disabled' if res['disabled'] else 'Enabled'} '{res['name']}'"))
@@ -862,6 +962,7 @@ def tl_clip_enable_cmd(ctx: click.Context, clip_ref: str, enable: bool) -> None:
 @click.pass_context
 @_guard
 def tl_clip_remove_cmd(ctx: click.Context, clip_ref: str) -> None:
+    """Remove clips from the timeline."""
     res = tl_core.clip_remove(ctx.obj["session"], clip_ref)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Removed '{res['removed']}'"))
@@ -879,6 +980,7 @@ def marker_grp() -> None:
 @click.pass_context
 @_guard
 def marker_list_cmd(ctx: click.Context) -> None:
+    """List markers of the current sequence."""
     res = tl_core.marker_list(ctx.obj["session"])
     _emit(ctx, res, lambda: ctx.obj["skin"].table(
         ["#", "Start(ms)", "End(ms)", "Name", "Color"],
@@ -895,6 +997,7 @@ def marker_list_cmd(ctx: click.Context) -> None:
 @click.pass_context
 @_guard
 def marker_add_cmd(ctx: click.Context, start_ms: int, end_ms: int | None, name: str, color: str, note: str) -> None:
+    """Add a marker at a timecode (or at the current In point)."""
     res = tl_core.marker_add(ctx.obj["session"], start_ms, end_ms=end_ms, name=name, color=color, note=note)
     _autosave_if_needed(ctx)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Added marker '{name}' at {start_ms}ms"))
@@ -1024,6 +1127,7 @@ def subtitle_grp() -> None:
 @click.pass_context
 @_guard
 def sub_load_cmd(ctx: click.Context, path: str) -> None:
+    """Load a subtitle file into the session."""
     res = sub_core.load_subtitles(ctx.obj["session"], path)
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Loaded {res['count']} subtitle blocks from {res['subtitle_path']}"))
 
@@ -1032,6 +1136,7 @@ def sub_load_cmd(ctx: click.Context, path: str) -> None:
 @click.pass_context
 @_guard
 def sub_info_cmd(ctx: click.Context) -> None:
+    """Show subtitle file info (block count, duration)."""
     res = sub_core.inspect_subtitles(ctx.obj["session"])
     _emit(ctx, res, lambda: ctx.obj["skin"].status(
         "Subtitles",
@@ -1046,6 +1151,7 @@ def sub_info_cmd(ctx: click.Context) -> None:
 @click.pass_context
 @_guard
 def sub_list_cmd(ctx: click.Context, limit: int, offset: int) -> None:
+    """List subtitle blocks."""
     res = sub_core.list_blocks(ctx.obj["session"], limit=limit, offset=offset)
     _emit(ctx, res, lambda: ctx.obj["skin"].table(
         ["#", "Start", "End", "Src", "Dis", "Text"],
@@ -1071,6 +1177,7 @@ def sub_list_cmd(ctx: click.Context, limit: int, offset: int) -> None:
 def sub_edit_cmd(ctx: click.Context, index: int, text: str | None, start_ms: int | None, end_ms: int | None,
                  lock: bool | None, disable: bool | None, auto_trim: bool | None,
                  save_path: str | None, in_place: bool) -> None:
+    """Edit text or timing of one subtitle block."""
     res = sub_core.edit_block(ctx.obj["session"], index, text=text, start_ms=start_ms, end_ms=end_ms,
                               locked=lock, disabled=disable, auto_trim=auto_trim)
     _persist_subtitles(ctx, res, save_path, in_place)
@@ -1094,6 +1201,7 @@ def sub_split_cmd(ctx: click.Context, index: int, at_ms: int | None, at_char: in
                   align_target: str | None, offset_start_ms: int | None, offset_end_ms: int | None,
                   keep_gap_snap: bool | None, capitalize_second: bool | None,
                   save_path: str | None, in_place: bool) -> None:
+    """Split one block into two at a timecode."""
     edit_cfg = {
         "split_align_target": align_target,
         "split_offset_start_ms": offset_start_ms,
@@ -1119,6 +1227,7 @@ def sub_split_cmd(ctx: click.Context, index: int, at_ms: int | None, at_char: in
 def sub_merge_cmd(ctx: click.Context, indices: tuple[int, ...], timing_mode: str | None,
                   offset_start_ms: int | None, offset_end_ms: int | None, lowercase_joined: bool | None,
                   save_path: str | None, in_place: bool) -> None:
+    """Merge adjacent subtitle blocks."""
     edit_cfg = {
         "merge_timing_mode": timing_mode,
         "merge_offset_start_ms": offset_start_ms,
@@ -1206,6 +1315,7 @@ def sub_inspect_acoustics_cmd(
 @_guard
 def sub_snap_cmd(ctx: click.Context, gap_ms: int, mode: str, start_ms, end_ms, marker_idx,
                  save_path: str | None, in_place: bool) -> None:
+    """Snap block boundaries so blocks do not overlap."""
     targets, scope = _scope(ctx, start_ms, end_ms, marker_idx)
     res = sub_core.snap_blocks(ctx.obj["session"], gap_ms=gap_ms, mode=mode, target_indices=targets) | scope
     _persist_subtitles(ctx, res, save_path, in_place)
@@ -1274,6 +1384,7 @@ def sub_rechunk_cmd(ctx: click.Context, method: str | None, use_settings: bool, 
                     offset_start_ms: int | None, offset_end_ms: int | None,
                     auto_snap: bool | None, snap_gap_ms: int | None, snap_mode: str | None,
                     start_ms, end_ms, marker_idx, save_path: str | None, in_place: bool) -> None:
+    """Re-split blocks into sentences using the shared rechunk config."""
     from src.services.subtitle_document_service import SubtitleDocumentService
     from src.core.system_settings import SystemSettingsManager
 
@@ -1353,6 +1464,7 @@ def sub_rechunk_cmd(ctx: click.Context, method: str | None, use_settings: bool, 
 @click.pass_context
 @_guard
 def sub_replace_cmd(ctx: click.Context, find: str, replace_with: str, match_case: bool, is_regex: bool, save_path: str | None, in_place: bool) -> None:
+    """Find and replace text across subtitle blocks."""
     res = sub_core.replace_text(ctx.obj["session"], find, replace_with, match_case=match_case, is_regex=is_regex)
     _persist_subtitles(ctx, res, save_path, in_place)
     _sub_report(ctx, res, f"Replaced {res['replacements']} occurrence(s)")
@@ -1364,6 +1476,7 @@ def sub_replace_cmd(ctx: click.Context, find: str, replace_with: str, match_case
 @click.pass_context
 @_guard
 def sub_delete_cmd(ctx: click.Context, indices: tuple[int, ...], save_path: str | None, in_place: bool) -> None:
+    """Delete subtitle blocks by index."""
     res = sub_core.delete_blocks(ctx.obj["session"], list(indices))
     _persist_subtitles(ctx, res, save_path, in_place)
     _sub_report(ctx, res, f"Deleted {res['removed']} block(s)")
@@ -1412,6 +1525,7 @@ def sub_ai_fix_markers_cmd(ctx: click.Context, marker_idx: int | None, save_path
 @_guard
 def sub_export_cmd(ctx: click.Context, output_path: str, fmt: str | None, start_ms, end_ms, marker_idx,
                    keep_time: bool, metadata: bool) -> None:
+    """Export subtitles to .srt/.vtt/.txt/.json."""
     s, e = _resolve_range(ctx, start_ms, end_ms, marker_idx)
     res = sub_core.export_subtitles(ctx.obj["session"], output_path, fmt=fmt, start_ms=s, end_ms=e,
                                     rebase=not keep_time, include_metadata=metadata)
@@ -1430,6 +1544,7 @@ def session_grp() -> None:
 @click.pass_context
 @_guard
 def session_status_cmd(ctx: click.Context) -> None:
+    """Show session state (project, subtitle, dirty flags)."""
     res = ctx.obj["session"].status()
     _emit(ctx, res, lambda: ctx.obj["skin"].status(res["project_name"], f"pool={res['pool_count']}, clips={res['clips_count']}, subs={res['subtitle_blocks_count']}, undo={res['undo_depth']}"))
 
@@ -1438,6 +1553,7 @@ def session_status_cmd(ctx: click.Context) -> None:
 @click.pass_context
 @_guard
 def session_undo_cmd(ctx: click.Context) -> None:
+    """Undo the last change."""
     ok = ctx.obj["session"].undo()
     _emit(ctx, {"undone": ok, **ctx.obj["session"].status()})
 
@@ -1446,6 +1562,7 @@ def session_undo_cmd(ctx: click.Context) -> None:
 @click.pass_context
 @_guard
 def session_redo_cmd(ctx: click.Context) -> None:
+    """Redo the last undone change."""
     ok = ctx.obj["session"].redo()
     _emit(ctx, {"redone": ok, **ctx.obj["session"].status()})
 
@@ -1462,20 +1579,6 @@ def repl(ctx: click.Context) -> None:
     ctx.obj["in_repl"] = True
     skin.print_banner()
     pt_session = skin.create_prompt_session()
-    help_map = {
-        "models list|download-aligner": "Inspect models, hardware, or download forced aligner",
-        "settings show|block-edit|rechunk": "Inspect or update shared GUI/CLI settings",
-        "doctor": "Check GPU/CPU, ONNX providers, models, VAD, and forced aligner",
-        "media probe|acoustics|words|cut|export": "Inspect waveform/MMS words, probe, cut, or export ranges",
-        "transcribe run <audio> [-o out.json]": "Transcribe audio/video (forced-align ON by default)",
-        "project new|open|info|save": "Manage .sesproj project files",
-        "pool list|add|remove": "Manage Media Pool assets",
-        "timeline info|track-*|clip-*|export": "Edit multi-track sequence & export media",
-        "marker list|add|edit|remove|merge|move|lane": "Manage sequence markers & batch operations",
-        "subtitle load|info|list|edit|split|merge|align|inspect-acoustics|snap|clean|rechunk|replace|case|ai-fix-markers|export": "Edit, inspect acoustics, align & export subtitles (-o FILE / --in-place)",
-        "session status|undo|redo": "Inspect or undo/redo session state",
-        "exit / quit": "Exit REPL",
-    }
 
     while True:
         sess: Session = ctx.obj["session"]
@@ -1492,7 +1595,8 @@ def repl(ctx: click.Context) -> None:
             skin.print_goodbye()
             break
         if line.lower() in ("help", "?"):
-            skin.help(help_map)
+            # Sinh từ chính cây lệnh Click: luôn đủ và không lệch với code
+            skin.help({n["path"]: n["summary"] for n in _flatten_tree(_command_tree(cli))})
             continue
 
         try:

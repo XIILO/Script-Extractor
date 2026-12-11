@@ -15,6 +15,21 @@ from src.services import project_service
 CAPTION_EXTS = {".srt", ".vtt"}
 
 
+def _remember_for_gui(project_path: str | None) -> None:
+    """Đăng ký dự án vào danh sách gần đây của GUI để mở tiếp trên giao diện.
+
+    CLI chạy ngầm (LLM điều khiển) không có GUI, nên nếu không ghi `settings.recent_projects`
+    thì dự án vừa tạo/lưu sẽ "mất dấu" trong bảng dự án ở trang chủ.
+    Lỗi ghi cấu hình không được phép làm hỏng lệnh CLI.
+    """
+    if not project_path:
+        return
+    try:
+        project_service.remember_recent(os.path.abspath(project_path))
+    except Exception:
+        pass
+
+
 def new_project(session: Session, name: str = "Sequence 1", output_path: str | None = None) -> dict[str, Any]:
     session.push_undo()
     session.pool_state = []
@@ -23,9 +38,12 @@ def new_project(session: Session, name: str = "Sequence 1", output_path: str | N
     session.project_path = os.path.abspath(output_path) if output_path else None
     session.dirty = False
     if session.project_path:
+        # Tạo thư mục đích trước khi ghi: AI hay tạo dự án trong thư mục mới (tên có dấu/khoảng trắng)
+        os.makedirs(os.path.dirname(session.project_path) or ".", exist_ok=True)
         ok = project_service.save_project(session.project_path, session.pool_state, session.overrides, session.sequence)
         if not ok:
             raise RuntimeError(f"Failed to save new project to {session.project_path}")
+        _remember_for_gui(session.project_path)
     return project_info(session)
 
 
@@ -43,6 +61,7 @@ def open_project(session: Session, path: str) -> dict[str, Any]:
     session.dirty = False
     session._undo_stack.clear()
     session._redo_stack.clear()
+    _remember_for_gui(abs_path)
     return project_info(session)
 
 
@@ -56,6 +75,7 @@ def save_project(session: Session, output_path: str | None = None) -> dict[str, 
         raise RuntimeError(f"Failed to write project file: {target}")
     session.project_path = target
     session.dirty = False
+    _remember_for_gui(target)
     return {"saved": True, "path": target, **project_info(session)}
 
 
