@@ -676,18 +676,29 @@ QMenu::icon {
 QMenu::item {
     padding: 6px 36px 6px 32px; /* Định dạng 3 cột: Dành khoảng trống cho Icon trái và Shortcut phải */
     border-radius: 6px;
-    color: #292524;
+    color: @{text};
     font-weight: 450;
+    background: transparent;
 }
 
-QMenu::item:hover {
-    background-color: #F7F5F0;
-    color: #292524;
-}
-
+/* Mục thường: KHÔNG tô nền khi rê chuột/chọn — nền nhấn chỉ dành cho mục dạng công tắc */
+QMenu::item:hover,
 QMenu::item:selected {
-    background-color: #EAE6DF;
-    color: #292524;
+    background-color: transparent;
+    color: @{text};
+}
+
+/* Mục dạng công tắc (checkable: Khoá / Liên kết / Snap / Enable / tốc độ...): nổi bật khi đang bật */
+QMenu::item:checked,
+QMenu::item:hover:checked,
+QMenu::item:selected:checked {
+    background-color: @{primary_container};
+    color: @{on_primary_container};
+}
+
+QMenu::item:disabled {
+    color: @{text_muted};
+    background-color: transparent;
 }
 
 QMenu::separator {

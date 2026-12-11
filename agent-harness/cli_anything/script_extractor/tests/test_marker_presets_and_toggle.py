@@ -133,6 +133,22 @@ def test_timeline_context_menu_no_default_highlight_and_disabled_track_entry():
     assert "Track" in actions[-1].text()
 
 
+def test_menu_highlight_only_for_switch_items():
+    """Menu: mục thường KHÔNG tô nền khi hover/chọn; chỉ mục dạng công tắc (:checked) mới nổi bật."""
+    from src.ui.theme import APP_QSS
+
+    def block(head: str) -> str:
+        parts = APP_QSS.split(head, 1)
+        assert len(parts) == 2, f"Thiếu rule {head}"
+        return parts[1].split("\n}", 1)[0]
+
+    assert "background: transparent;" in block("QMenu::item {")
+    hover = block("QMenu::item:hover,\nQMenu::item:selected {")
+    assert "background-color: transparent;" in hover
+    checked = block("QMenu::item:checked,")
+    assert "primary_container" in checked and "on_primary_container" in checked
+
+
 def test_timeline_central_menu_lists_every_group_and_greys_missing_targets():
     """Timeline chỉ có MỘT menu: đủ nhóm lệnh, mục thiếu đối tượng vẫn hiện nhưng xám."""
     from PySide6.QtWidgets import QMenu
