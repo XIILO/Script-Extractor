@@ -419,6 +419,34 @@ def test_dashboard_list_alignment_and_no_forget_action(tmp_path):
     dash.close()
 
 
+def test_system_page_drops_offline_patch_and_splits_update_group():
+    """Cập nhật ngoại tuyến đã bị xoá hẳn; các mục cập nhật nằm ở nhóm riêng có nhãn 'Cập nhật'."""
+    from PySide6.QtWidgets import QLabel
+
+    from src.ui.components.system_settings_dialog import SYSTEM_PAGE_INDEX, SystemSettingsDialog
+
+    _app = _get_app()
+    dlg = SystemSettingsDialog(None, ai_panel=None, start_page=SYSTEM_PAGE_INDEX)
+    try:
+        dlg.show()
+        _app.processEvents()
+        assert not hasattr(dlg, "btn_offline_patch")
+        assert dlg.btn_check_update is not None
+        assert dlg.btn_rollback_update is not None
+
+        page = dlg.pages.widget(SYSTEM_PAGE_INDEX)
+        group_titles = [lab.text() for lab in page.findChildren(QLabel, "settingsGroupTitle")]
+        assert "Ứng dụng" in group_titles, group_titles
+        assert "Cập nhật" in group_titles, group_titles
+
+        row_titles = [lab.text() for lab in page.findChildren(QLabel, "settingsRowTitle")]
+        assert "Cập nhật trực tuyến" in row_titles, row_titles
+        assert "Khôi phục bản trước" in row_titles, row_titles
+        assert not any("ngoại tuyến" in t for t in row_titles), row_titles
+    finally:
+        dlg.close()
+
+
 def test_theme_api_backward_compatible_after_removing_dark_theme():
     """Patch có thể chỉ cập nhật một phần tệp: API theme cũ phải còn chạy, không AttributeError/TypeError.
 

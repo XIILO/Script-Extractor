@@ -981,9 +981,6 @@ class SystemSettingsDialog(QDialog):
         self.btn_check_update = QPushButton("Cập nhật")
         self.btn_check_update.setFixedSize(CONTROL_W, CONTROL_H)
         self.btn_check_update.clicked.connect(self._action_check_update)
-        self.btn_offline_patch = QPushButton("Chọn tệp .zip...")
-        self.btn_offline_patch.setFixedSize(CONTROL_W, CONTROL_H)
-        self.btn_offline_patch.clicked.connect(self._action_install_offline_patch)
         self.btn_rollback_update = QPushButton("Chưa có bản sao lưu")
         self.btn_rollback_update.setFixedSize(CONTROL_W, CONTROL_H)
         self.btn_rollback_update.setEnabled(False)
@@ -991,6 +988,10 @@ class SystemSettingsDialog(QDialog):
         self._add_group(lay, "Ứng dụng", [
             self._row("Tự dọn tệp tạm", "Xóa tệp WAV tạm khi đóng ứng dụng.", self.chk_auto_cleanup),
             self._row("Lịch sử hoàn tác", "Số bước Ctrl+Z tối đa.", self.spin_max_history),
+        ])
+
+        # Cập nhật tách thành nhãn riêng: không trộn chung với các thiết lập của ứng dụng
+        self._add_group(lay, "Cập nhật", [
             self._row(
                 "Tự động cập nhật",
                 "Tự kiểm tra và thông báo bản mới khi mở ứng dụng.",
@@ -1000,11 +1001,6 @@ class SystemSettingsDialog(QDialog):
                 "Cập nhật trực tuyến",
                 f"Phiên bản hiện tại: v{APP_VERSION} (hỗ trợ tải tiếp tục & kiểm chứng SHA-256).",
                 self.btn_check_update,
-            ),
-            self._row(
-                "Cập nhật ngoại tuyến",
-                "Cài gói bản vá (.zip) đã tải sẵn về máy sau khi kiểm chứng CRC & cú pháp.",
-                self.btn_offline_patch,
             ),
             self._row(
                 "Khôi phục bản trước",
@@ -1314,9 +1310,6 @@ class SystemSettingsDialog(QDialog):
             silent=False,
             trigger_button=self.btn_check_update,
         )
-
-    def _action_install_offline_patch(self):
-        UpdateController().install_offline_patch(self)
 
     def _action_rollback_update(self):
         UpdateController().trigger_rollback(self)
