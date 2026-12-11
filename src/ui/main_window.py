@@ -39,7 +39,7 @@ from src.ui.components.panel_footer import PanelFooter, ExecutionPlan, PROGRESS_
 from src.ui.components.panel_header import PanelHeader
 from src.ui.menu_manager import StudioMenuManager
 
-APP_TITLE = "Alpha Minus One"
+APP_TITLE = "Script Extractor Studio"
 
 
 class AppWindow(QMainWindow):
@@ -2405,7 +2405,7 @@ class AppWindow(QMainWindow):
             "🎨 Giao diện: Apple Human Interface Guidelines & Springs Physics<br>"
             "⚡ Tối ưu: Zero VRAM Leakage & Sub-second Response"
         )
-        QMessageBox.about(self, "Về Alpha Minus One", about_text)
+        QMessageBox.about(self, "Về Script Extractor Studio", about_text)
 
     def _action_add_and_sync_files(self):
         self.queue_panel._action_add_files()
