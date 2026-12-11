@@ -17,7 +17,7 @@ from src.ui.theme_manager import theme
 def _get_app() -> QApplication:
     app = QApplication.instance() or QApplication([])
     if not getattr(theme, "_installed", False):
-        theme.install(app, APP_QSS, "light")
+        theme.install(app, APP_QSS)
     return app
 
 

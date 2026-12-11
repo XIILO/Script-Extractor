@@ -109,10 +109,7 @@ class ToastItem(QWidget):
     def _apply_theme_visuals(self):
         self.lbl_icon.setPixmap(get_icon(self._icon_name, self._role, 15).pixmap(15, 15))
         self.btn_close.setIcon(get_icon("close", "text_muted", 12))
-        if theme.mode == "dark":
-            self._shadow.setColor(QColor(0, 0, 0, 115))
-        else:
-            self._shadow.setColor(QColor(20, 20, 19, 34))
+        self._shadow.setColor(theme.qcolor("text", 30))
 
     def _on_theme_changed(self, _mode: str):
         if not self._dismissed:

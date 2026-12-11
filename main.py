@@ -310,7 +310,7 @@ def main():
     # Theme phải cài TRƯỚC khi tạo widget: ThemeManager bọc setStyleSheet để mọi stylesheet đổi được Sáng/Tối
     from src.core.system_settings import SystemSettingsManager
     from src.ui.theme_manager import theme
-    theme.install(app, APP_QSS, SystemSettingsManager().settings.theme_mode)
+    theme.install(app, APP_QSS)
 
     base_dir = AppEnvironment.get_base_dir()
     for ext in ["app_icon.ico", "app_icon.svg"]:

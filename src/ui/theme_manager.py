@@ -15,8 +15,8 @@ import weakref
 from functools import lru_cache
 from typing import Optional
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Signal
-from PySide6.QtGui import QColor, QPalette, QGuiApplication
+from PySide6.QtCore import QEvent, QObject, Signal
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
 
 from src.core.logger import logger
@@ -43,7 +43,7 @@ class ThemeManager(QObject):
         self._app_source_qss = ""
         self._original_set_style_sheet = None
         self._installed = False
-        self._transition_hook = None   # hook(apply_fn): chạy việc đổi theme bên dưới một lớp chuyển cảnh
+        self._announced = False      # đã phát theme_changed 1 lần sau khi cài
         self._styled_widgets: weakref.WeakSet[QWidget] = weakref.WeakSet()
 
     @classmethod
@@ -76,11 +76,15 @@ class ThemeManager(QObject):
         return c
 
     def translate(self, qss: str) -> str:
-        return _translate_cached(self._mode, qss) if qss else qss
+        return _translate_cached(qss) if qss else qss
 
     # ------------------------------------------------------------------
-    def install(self, app: QApplication, app_qss: str, mode: str = "light") -> None:
-        """Gọi 1 lần lúc khởi động, TRƯỚC khi tạo widget (để mọi setStyleSheet sau đó đều được bọc)."""
+    def install(self, app: QApplication, app_qss: str) -> None:
+        """Gọi 1 lần lúc khởi động, TRƯỚC khi tạo widget (để mọi setStyleSheet sau đó đều được bọc).
+
+        App chỉ có MỘT theme (sáng). ThemeManager giữ vai trò dịch placeholder `@{role}` trong QSS
+        và bọc `QWidget.setStyleSheet` để mã hex cũ tự chuyển sang palette hiện hành.
+        """
         if self._original_set_style_sheet is None:
             self._original_set_style_sheet = QWidget.setStyleSheet
             original = self._original_set_style_sheet
@@ -97,10 +101,7 @@ class ThemeManager(QObject):
             QWidget.setStyleSheet = themed_set_style_sheet
         self._app_source_qss = app_qss
         app.installEventFilter(self)
-        self.set_mode(mode, app)
-        # Dịch sẵn bộ QSS cho theme đối diện ngay sau khởi động để lần bấm đổi Sáng/Tối đầu tiên không khựng
-        other = "dark" if self._mode == "light" else "light"
-        QTimer.singleShot(200, lambda m=other: self._prewarm_theme(m))
+        self.apply_styles(app)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() in (QEvent.Type.Polish, QEvent.Type.Show) and isinstance(watched, QWidget):
@@ -136,50 +137,21 @@ class ThemeManager(QObject):
 
     def _prewarm_theme(self, target_mode: str) -> None:
         if self._app_source_qss:
-            _translate_cached(target_mode, self._app_source_qss)
+            _translate_cached(self._app_source_qss)
         for widget in list(self._styled_widgets):
             try:
                 source = widget.property(_SOURCE_PROP)
                 if source:
-                    _translate_cached(target_mode, source)
+                    _translate_cached(source)
             except RuntimeError:
                 pass
 
-    def set_mode(self, mode: str, app: Optional[QApplication] = None) -> None:
-        """mode: "light" | "dark" | "system"."""
-        resolved = self._resolve_system_mode() if mode == "system" else mode
-        if resolved not in T.PALETTES:
-            resolved = "light"
-        changed = resolved != self._mode
-        if self._installed and not changed:
-            return
-        hook = self._transition_hook
-        if hook is not None and changed:
-            # Lớp chuyển cảnh gọi lại _apply_mode đúng một lần; tắt hook trong lúc đó để không lồng vô hạn
-            self._transition_hook = None
-            try:
-                hook(lambda: self._apply_mode(resolved, changed, app))
-            finally:
-                self._transition_hook = hook
-            return
-        self._apply_mode(resolved, changed, app)
-
-    def set_transition_hook(self, hook) -> None:
-        """hook(apply_fn) bọc mỗi lần đổi theme thật (vd crossfade ảnh chụp). None để bỏ."""
-        self._transition_hook = hook
-
-    def _apply_mode(self, resolved: str, changed: bool, app: Optional[QApplication]) -> None:
-        self._mode = resolved
-        self._palette = T.PALETTES[resolved]
-
+    def apply_styles(self, app: Optional[QApplication] = None) -> None:
+        """Áp palette Qt + QSS + icon cho theme duy nhất (sáng) của app."""
         app = app or QApplication.instance()
         if app is None:
             return
-        # Đóng băng vẽ trên các cửa sổ đang hiện trong suốt quá trình đổi palette + QSS + icon -> chỉ vẽ lại 1 lần mượt mà
         all_top = list(app.topLevelWidgets())
-        visible_top = [w for w in all_top if w.isVisible()] if changed else []
-        for win in visible_top:
-            win.setUpdatesEnabled(False)
         try:
             app.setPalette(self._qt_palette())
             if app.styleSheet():
@@ -187,40 +159,15 @@ class ThemeManager(QObject):
             for win in all_top:
                 self._apply_top_level_qss(win)
             self._installed = True
-            if changed:
-                self._restyle_all_widgets()
-                self.theme_changed.emit(resolved)
+            if not self._announced:
+                # Chỉ phát 1 lần sau khi cài để các widget tự làm mới icon/màu vẽ tay
+                self._announced = True
+                self.theme_changed.emit(self._mode)
         finally:
-            for win in visible_top:
-                win.setUpdatesEnabled(True)
-                win.update()
-        logger.info(f"[Theme] Đang dùng theme '{resolved}'")
-
-    # ------------------------------------------------------------------
-    def _restyle_all_widgets(self) -> None:
-        original = self._original_set_style_sheet
-        if original is None:
-            return
-        for widget in list(self._styled_widgets):
-            try:
-                if widget.isWindow() and widget.parentWidget() is None:
-                    self._apply_top_level_qss(widget)
-                    continue
-                if not widget.isVisible():
-                    continue
-                self._restyle_single_widget(widget)
-            except RuntimeError:
-                pass
-
-    @staticmethod
-    def _resolve_system_mode() -> str:
-        hints = QGuiApplication.styleHints()
-        scheme = getattr(hints, "colorScheme", lambda: None)()
-        try:
-            from PySide6.QtCore import Qt
-            return "dark" if scheme == Qt.ColorScheme.Dark else "light"
-        except AttributeError:
-            return "light"
+            for win in all_top:
+                if win.isVisible():
+                    win.update()
+        logger.info(f"[Theme] Đang dùng theme '{self._mode}'")
 
     def _qt_palette(self) -> QPalette:
         """QPalette cho các phần Qt tự vẽ không qua QSS (menu ngữ cảnh mặc định, viền focus, chữ disable...)."""
@@ -253,7 +200,7 @@ _CHECK_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" vi
 
 
 @lru_cache(maxsize=4)
-def _check_icon_path(mode: str) -> str:
+def _check_icon_path() -> str:
     """
     File SVG dấu tích theo màu theme. QSS của Qt KHÔNG đọc được data: URI nên phải là file thật;
     url() trong QSS cần dấu '/' kể cả trên Windows.
@@ -262,9 +209,9 @@ def _check_icon_path(mode: str) -> str:
     import tempfile
     folder = os.path.join(tempfile.gettempdir(), "script_extractor_theme")
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, f"check_{mode}.svg")
+    path = os.path.join(folder, "check.svg")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(_CHECK_SVG.format(color=T.PALETTES[mode].on_primary))
+        f.write(_CHECK_SVG.format(color=T.LIGHT.on_primary))
     return path.replace("\\", "/")
 
 
@@ -273,9 +220,9 @@ _PLACEHOLDER_ALIASES = {
 }
 
 
-def _resolve_placeholder(palette: T.Palette, mode: str, name: str) -> str:
+def _resolve_placeholder(palette: T.Palette, name: str) -> str:
     if name == "check_icon":
-        return _check_icon_path(mode)
+        return _check_icon_path()
     target = _PLACEHOLDER_ALIASES.get(name, name)
     val = getattr(palette, target, None)
     if val is not None:
@@ -285,9 +232,9 @@ def _resolve_placeholder(palette: T.Palette, mode: str, name: str) -> str:
 
 
 @lru_cache(maxsize=4096)
-def _translate_cached(mode: str, qss: str) -> str:
-    palette = T.PALETTES[mode]
-    qss = _PLACEHOLDER_RE.sub(lambda m: _resolve_placeholder(palette, mode, m.group(1)), qss)
+def _translate_cached(qss: str) -> str:
+    palette = T.LIGHT
+    qss = _PLACEHOLDER_RE.sub(lambda m: _resolve_placeholder(palette, m.group(1)), qss)
 
     def map_hex(hex_code: str, prop: str) -> str:
         key = hex_code.upper()

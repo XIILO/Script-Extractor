@@ -90,41 +90,6 @@ LIGHT = Palette(
     inverse_on_surface="#F3F1EB",
 )
 
-DARK = Palette(
-    background="#171513",
-    surface="#1F1C1A",
-    surface_low="#262320",
-    surface_high="#2F2B28",
-    surface_highest="#3A3531",
-    outline_variant="#36312D",
-    outline="#4F4842",
-    text="#EDE9E4",
-    text_secondary="#C9C2BA",
-    text_muted="#9C948B",          # 5.6:1 trên #1F1C1A
-    primary="#E08A6C",             # Sáng hơn trên nền tối; chữ đặt trên nó là màu tối
-    primary_hover="#E89B80",
-    primary_pressed="#C9714F",
-    on_primary="#1F1C1A",
-    primary_container="#3D2A22",
-    on_primary_container="#F2C1AE",
-    success="#5BC48A",
-    success_container="#1E3A2A",
-    warning="#E3A34A",
-    warning_container="#3D2E14",
-    danger="#F2726B",
-    danger_container="#4A1E1C",
-    info="#6CA6F0",
-    info_container="#1C2E45",
-    video_bg="#0E0D0C",
-    on_video="#FFFFFF",
-    waveform="#7D766E",
-    waveform_played="#E08A6C",
-    inverse_surface="#EDE9E4",
-    inverse_on_surface="#1F1C1A",
-)
-
-PALETTES = {"light": LIGHT, "dark": DARK}
-
 
 # ======================================================================
 # Bảng dịch mã hex cũ -> vai trò (code cũ trộn palette "Desert" với màu hệ thống Apple)

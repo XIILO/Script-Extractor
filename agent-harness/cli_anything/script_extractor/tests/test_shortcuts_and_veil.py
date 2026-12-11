@@ -29,6 +29,39 @@ def test_has_command_modifier():
     assert has_command_modifier("") is False
 
 
+def test_settings_overlay_uses_same_duration_as_pages():
+    """Mở Cài đặt phải dùng cùng thời lượng chuyển cảnh như các tab (trước đây hardcode 280ms → hiện nhanh hơn)."""
+    from src.ui.components import transition_veil as veil
+
+    assert veil.SETTINGS_MS == veil.PAGE_MS == veil.PANEL_MS == veil.TRANSITION_MS
+
+    app = _get_app()
+    win = AppWindow()
+    try:
+        win.resize(1280, 800)
+        win.show()
+        win.show_workspace()
+        win._fx.flush()
+        durations = []
+
+        # Ghi lại thời lượng mà mỗi đường mở/đóng Cài đặt truyền cho lớp phủ (không chạy callback để khỏi đệ quy)
+        win._fx.run = lambda apply, duration_ms, **_kw: durations.append(duration_ms)
+
+        win._toggle_system_settings()
+        assert durations == [veil.SETTINGS_MS], durations
+
+        durations.clear()
+        win._open_system_settings_dialog(0)
+        assert durations == [veil.SETTINGS_MS], durations
+
+        durations.clear()
+        win._settings_open = True  # giả lập đang mở để đi vào nhánh đóng
+        win._finish_settings(True)
+        assert durations == [veil.SETTINGS_MS], durations
+    finally:
+        win.close()
+
+
 def test_split_and_merge_shortcuts_while_cursor_in_text_area():
     app = _get_app()
     win = AppWindow()

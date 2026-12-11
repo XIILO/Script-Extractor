@@ -313,7 +313,8 @@ def test_minimal_welcome_dashboard_and_themed_dialogs(tmp_path):
     assert dash.findChild(QFrame, "dashboardRail") is None
     assert dash.btn_open is not None
     assert dash.btn_root_dir is not None
-    assert dash.btn_theme is not None
+    # App chỉ còn MỘT theme: không còn nút chuyển Sáng/Tối trên dashboard
+    assert not hasattr(dash, "btn_theme")
     assert dash.btn_settings is not None
     dash.show()
     _app.processEvents()
@@ -416,6 +417,32 @@ def test_dashboard_list_alignment_and_no_forget_action(tmp_path):
     row_right = row.mapTo(dash, row.rect().topRight()).x()
     assert abs(vt_right - row_right) <= 1
     dash.close()
+
+
+def test_single_theme_and_theme_signal_fires_once():
+    """Chỉ còn một theme sáng: không còn palette tối, và `theme_changed` chỉ phát đúng 1 lần sau khi cài."""
+    from src.ui import design_tokens as T
+    from src.ui.theme import APP_QSS
+    from src.ui.theme_manager import theme
+
+    app = _get_app()
+    assert theme.mode == "light"
+    assert not hasattr(T, "DARK") and not hasattr(T, "PALETTES")
+
+    if not getattr(theme, "_installed", False):
+        theme.install(app, APP_QSS)
+
+    seen: list[str] = []
+
+    def _slot(mode: str) -> None:
+        seen.append(mode)
+
+    theme.theme_changed.connect(_slot)
+    try:
+        theme.apply_styles(app)
+        assert seen == [], "Không được phát lại theme_changed sau lần cài đầu"
+    finally:
+        theme.theme_changed.disconnect(_slot)
 
 
 def test_settings_lazy_pages_and_full_width():

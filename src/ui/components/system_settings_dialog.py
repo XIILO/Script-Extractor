@@ -19,10 +19,6 @@ from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
 from src.core.version import APP_VERSION
 
-# Thứ tự khớp với THEME_OPTIONS (id nút trong theme_group)
-THEME_MODES = ("light", "dark", "system")
-THEME_OPTIONS = (("Sáng", "sun"), ("Tối", "moon"), ("Theo hệ thống", "monitor"))
-
 # Kích thước chuẩn chung cho các ô nhập / combobox / nút ở cột phải để thẳng trục dọc
 CONTROL_W = 200
 CONTROL_H = 32
@@ -608,15 +604,9 @@ class SystemSettingsDialog(QDialog):
     # ------------------------------------------------------------------ Trang
     def _page_appearance(self) -> QWidget:
         page, lay = self._make_page("Giao diện")
-        # Nút phân đoạn thay combobox: thấy ngay cả 3 lựa chọn, bấm là đổi giao diện tức thì để xem trước
-        theme_row = SegmentedControl([label for label, _icon in THEME_OPTIONS])
-        self.theme_group = theme_row.group
-        self._refresh_theme_icons()
-        self.theme_group.idClicked.connect(self._preview_theme)
         self.chk_show_clip_names = AppleSwitch()
         self.chk_show_info_toasts = AppleSwitch()
         self._add_group(lay, "", [
-            self._row("Chủ đề màu", "Xem trước tức thì; Hủy để giữ chủ đề cũ.", theme_row),
             self._row("Tên clip trên sóng âm", "Hiển thị nhãn tên clip trực tiếp trên timeline.", self.chk_show_clip_names),
             self._row(
                 "Thông báo góc màn hình",
@@ -1122,7 +1112,6 @@ class SystemSettingsDialog(QDialog):
             return
         cfg = self.manager.settings
         if idx == 0:
-            self.theme_group.button(THEME_MODES.index(cfg.theme_mode) if cfg.theme_mode in THEME_MODES else 0).setChecked(True)
             self.chk_show_clip_names.setChecked(getattr(cfg, "show_clip_names_on_waveform", True))
             self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
         elif idx == 1:
@@ -1228,15 +1217,7 @@ class SystemSettingsDialog(QDialog):
             if item is not None:
                 item.setIcon(get_icon(icon_name, "text_secondary", 16))
 
-    def _refresh_theme_icons(self):
-        # Icon SVG được tô màu lúc tạo: đổi theme phải tô lại theo palette mới
-        if not self._page_built[0]:
-            return
-        for idx, (_label, icon_name) in enumerate(THEME_OPTIONS):
-            self.theme_group.button(idx).setIcon(get_icon(icon_name, "text_secondary", 14))
-
     def _on_theme_changed(self, _mode: str):
-        self._refresh_theme_icons()
         self._refresh_nav_icons()
 
     def _disconnect_theme_signal(self):
@@ -1245,14 +1226,8 @@ class SystemSettingsDialog(QDialog):
         except (RuntimeError, TypeError):
             pass
 
-    def _preview_theme(self, idx: int):
-        theme.set_mode(THEME_MODES[idx])
-        self._refresh_theme_icons()
-        self._refresh_nav_icons()
-
     def reject(self):
-        # Hủy (kể cả nút X) thì trả lại theme đã lưu và cấu hình AI lúc mở hộp thoại, bỏ bản xem trước
-        theme.set_mode(self.manager.settings.theme_mode)
+        # Hủy (kể cả nút X) thì trả lại cấu hình AI lúc mở hộp thoại, bỏ bản xem trước
         if self._ai_panel is not None and self._ai_snapshot is not None:
             if self._ai_panel.get_config() != self._ai_snapshot:
                 self._ai_panel._apply_config_to_ui(self._ai_snapshot)
@@ -1382,7 +1357,6 @@ class SystemSettingsDialog(QDialog):
             cfg.shortcuts = updated_sc
 
         if self._page_built[0]:
-            cfg.theme_mode = THEME_MODES[self.theme_group.checkedId()]
             cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
             cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
         if self._page_built[AI_PAGE_INDEX]:

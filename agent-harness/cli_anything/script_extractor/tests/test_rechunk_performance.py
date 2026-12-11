@@ -96,7 +96,7 @@ def test_caption_menu_removes_quick_presets_and_keeps_scopes():
 def test_single_source_rechunk_settings_page_and_compact_card():
     app = QApplication.instance() or QApplication([])
     if not getattr(theme, "_installed", False):
-        theme.install(app, APP_QSS, "light")
+        theme.install(app, APP_QSS)
 
     assert SETTINGS_PAGES[RECHUNK_PAGE_INDEX][1] == "Rechunk"
 

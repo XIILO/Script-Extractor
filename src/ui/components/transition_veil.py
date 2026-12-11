@@ -35,6 +35,9 @@ TRANSITION_MS = 1000   # Tổng thời lượng mặc định, cố định cho 
 THEME_MS = TRANSITION_MS
 PAGE_MS = TRANSITION_MS
 PANEL_MS = TRANSITION_MS
+# Mở/đóng Cài đặt cũng là một lần chuyển cảnh toàn màn hình: dùng đúng thời lượng chung,
+# không ngắn hơn kẻo lớp phủ hiện nhanh hơn các tab khác.
+SETTINGS_MS = TRANSITION_MS
 APPLY_DELAY_MS = 16    # ~2 khung hình >=120Hz: lớp phủ chắc chắn đã lên màn hình trước khi giao diện thật đổi
 MIN_REGION_PX = 24     # Vùng phủ hẹp hơn mức này (theo bất kỳ chiều nào) thì đổi thẳng
 REVEAL_DELAY_MS = 8    # Hiện cửa sổ ở độ mờ 0, chờ 1 khung >=120Hz cho nội dung mới lên rồi mới bật độ đục

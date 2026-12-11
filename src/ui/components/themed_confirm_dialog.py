@@ -91,7 +91,7 @@ class ThemedConfirmDialog(QDialog):
         shadow = QGraphicsDropShadowEffect(self.card)
         shadow.setBlurRadius(28)
         shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 75 if theme.mode == "dark" else 42))
+        shadow.setColor(theme.qcolor("text", 40))
         self.card.setGraphicsEffect(shadow)
         outer.addWidget(self.card)
 
@@ -523,7 +523,7 @@ class ThemedProgressDialog(QDialog):
         shadow = QGraphicsDropShadowEffect(self.card)
         shadow.setBlurRadius(28)
         shadow.setOffset(0, 8)
-        shadow.setColor(QColor(0, 0, 0, 75 if theme.mode == "dark" else 42))
+        shadow.setColor(theme.qcolor("text", 40))
         self.card.setGraphicsEffect(shadow)
         outer.addWidget(self.card)
 

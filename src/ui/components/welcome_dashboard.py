@@ -135,10 +135,9 @@ class _ProjectThumbView(QWidget):
                 else:
                     p.drawPixmap(0, 0, scaled, sx, sy, w, h)
             else:
-                dark = theme.mode == "dark"
-                bg = QColor("#1C1D22") if dark else (QColor("#23252C") if (self._has_video or self._clip_count > 0) else theme.qcolor("primary_container"))
+                bg = theme.qcolor("inverse_surface") if (self._has_video or self._clip_count > 0) else theme.qcolor("primary_container")
                 p.fillRect(r, bg)
-                icon_color = "#B4B6C2" if (dark or self._has_video or self._clip_count > 0) else theme.color("primary")
+                icon_color = theme.color("on_video") if (self._has_video or self._clip_count > 0) else theme.color("primary")
                 ico_sz = 18 if self._compact else 26
                 ico_pm = get_icon(icon_name, icon_color, ico_sz).pixmap(ico_sz, ico_sz)
                 iy = (h - ico_sz) // 2 if self._compact else max(16, (h - ico_sz) // 2 - 8)
@@ -156,7 +155,7 @@ class _ProjectThumbView(QWidget):
                 p.restore()
 
             if self._is_done:
-                veil = QColor(22, 23, 28, 120) if theme.mode == "dark" else QColor(240, 241, 245, 115)
+                veil = theme.qcolor("background", 115)
                 p.fillRect(r, veil)
 
             # Lớp badge nội dung ở dạng Block
@@ -903,7 +902,6 @@ class WelcomeDashboard(QWidget):
     project_status_toggled = Signal(str, str)
     resume_workspace_requested = Signal()
     settings_requested = Signal()
-    theme_toggle_requested = Signal()
 
     RAIL_WIDTH = 280
 
@@ -1014,14 +1012,6 @@ class WelcomeDashboard(QWidget):
         self.btn_root_dir.setCursor(Qt.PointingHandCursor)
         self.btn_root_dir.clicked.connect(lambda: os.makedirs(root_dir, exist_ok=True) or open_directory(root_dir))
         self._top_bar_layout.addWidget(self.btn_root_dir)
-
-        self.btn_theme = QToolButton(top_bar_frame)
-        self.btn_theme.setObjectName("dashboardUtilityBtn")
-        self.btn_theme.setFixedSize(32, 32)
-        self.btn_theme.setIconSize(QSize(15, 15))
-        self.btn_theme.setCursor(Qt.PointingHandCursor)
-        self.btn_theme.clicked.connect(self.theme_toggle_requested.emit)
-        self._top_bar_layout.addWidget(self.btn_theme)
 
         self.btn_settings = QToolButton(top_bar_frame)
         self.btn_settings.setObjectName("dashboardUtilityBtn")
@@ -1316,14 +1306,10 @@ class WelcomeDashboard(QWidget):
             self.lbl_empty_desc.setText("Thử từ khoá khác hoặc xoá bộ lọc tìm kiếm.")
 
     def _refresh_icons(self):
-        dark = theme.mode == "dark"
         self.brand_icon.setPixmap(get_icon("waveform", "primary", 16).pixmap(16, 16))
         self.btn_open.setIcon(get_icon("folder_open", "text_secondary", 14))
         self.btn_resume.setIcon(get_icon("arrow_right_circle", "primary", 14))
         self.btn_root_dir.setIcon(get_icon("folder", "text_secondary", 15))
-        self.btn_theme.icon_name = "sun" if dark else "moon"
-        self.btn_theme.setToolTip("Chuyển sang giao diện sáng" if dark else "Chuyển sang giao diện tối")
-        self.btn_theme.setIcon(get_icon(self.btn_theme.icon_name, "text_secondary", 15))
         self.btn_settings.setIcon(get_icon("settings", "text_secondary", 15))
         self.btn_view_list.setIcon(get_icon("list", "primary" if self._view_mode == "list" else "text_muted", 14))
         self.btn_view_block.setIcon(get_icon("grid", "primary" if self._view_mode == "block" else "text_muted", 14))

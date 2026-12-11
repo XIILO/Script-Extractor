@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QLineEdit, QTextEdit, QPlainTextEdit, QSizePolicy
 )
 from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QPoint, QRect, QSize, QEasingCurve
-from src.ui.components.transition_veil import SnapshotTransition, THEME_MS, PAGE_MS, PANEL_MS
+from src.ui.components.transition_veil import SnapshotTransition, THEME_MS, PAGE_MS, PANEL_MS, SETTINGS_MS
 from src.ui.theme_manager import theme
 from PySide6.QtGui import QAction, QKeySequence
 
@@ -123,7 +123,6 @@ class AppWindow(QMainWindow):
         self.welcome_dashboard.project_status_toggled.connect(self._set_project_status)
         self.welcome_dashboard.resume_workspace_requested.connect(self.show_workspace)
         self.welcome_dashboard.settings_requested.connect(lambda: self._open_system_settings_dialog(0))
-        self.welcome_dashboard.theme_toggle_requested.connect(self._toggle_theme_mode)
         self.stack.addWidget(self.welcome_dashboard)
 
         self.workspace_widget = QWidget(self.stack)
@@ -136,7 +135,6 @@ class AppWindow(QMainWindow):
 
         self._fx = SnapshotTransition(self)
         self._fx.add_snapshot_painter(self._paint_video_into_snapshot)
-        theme.set_transition_hook(lambda apply: self._fx.run(apply, THEME_MS))
         self.sidebar_nav = SidebarNav(self.workspace_widget)
         self.sidebar_nav.page_toggle_requested.connect(self._handle_nav_toggle)
         self.sidebar_nav.home_requested.connect(self.show_dashboard)
@@ -2257,7 +2255,7 @@ class AppWindow(QMainWindow):
 
     def _toggle_system_settings(self):
         if self._fx_wrap():
-            return self._fx.run(self._toggle_system_settings, 280, scope=self._settings_scope())
+            return self._fx.run(self._toggle_system_settings, SETTINGS_MS, scope=self._settings_scope())
         if self._settings_open:
             self._cancel_settings()
         else:
@@ -2273,7 +2271,6 @@ class AppWindow(QMainWindow):
         from src.ui.theme_manager import theme
         cfg = SystemSettingsManager().settings
         media_io.set_temp_cleanup_enabled(cfg.auto_cleanup_temp_files)
-        theme.set_mode(cfg.theme_mode)
         if hasattr(self, "media_studio") and hasattr(self.media_studio, "audio_station"):
             canvas = getattr(self.media_studio.audio_station, "timeline_canvas", None)
             if canvas:
@@ -2293,7 +2290,7 @@ class AppWindow(QMainWindow):
         if not self._settings_open:
             return
         if self._fx_wrap():
-            return self._fx.run(lambda: self._finish_settings(accepted), 280, scope=self._settings_scope())
+            return self._fx.run(lambda: self._finish_settings(accepted), SETTINGS_MS, scope=self._settings_scope())
         self._settings_open = False
         self.content_stack.setUpdatesEnabled(False)
         try:
@@ -2318,7 +2315,7 @@ class AppWindow(QMainWindow):
                 self._settings_dialog.nav.setCurrentRow(page)
             return
         if self._fx_wrap():
-            return self._fx.run(lambda: self._open_system_settings_dialog(page), 280, scope=self._settings_scope())
+            return self._fx.run(lambda: self._open_system_settings_dialog(page), SETTINGS_MS, scope=self._settings_scope())
 
         before = SystemSettingsManager().settings
         restart_keys = ("custom_models_dir",)
@@ -2351,19 +2348,6 @@ class AppWindow(QMainWindow):
                 self.sidebar_nav.set_button_checked(idx, False)
         finally:
             self.content_stack.setUpdatesEnabled(True)
-
-    def _toggle_theme_mode(self):
-        """Đổi sáng/tối một chạm từ sidebar và lưu nền bất đồng bộ để giao diện phản hồi 0ms."""
-        from src.ui.theme_manager import theme
-        from src.core.system_settings import SystemSettingsManager
-        manager = SystemSettingsManager()
-        if not self._fx.active:
-            self._fx.flush()   # Lần đổi theme trước còn chờ: áp trước để đọc đúng theme hiện tại
-        manager.settings.theme_mode = "light" if theme.mode == "dark" else "dark"
-        theme.set_mode(manager.settings.theme_mode)
-        QTimer.singleShot(30, lambda: manager.save() or event_bus.notify.emit(
-            "warning", "Đã đổi giao diện nhưng không lưu được vào cài đặt.", 3500
-        ))
 
     def _toggle_config_overlay(self):
         from src.ui.components.system_settings_dialog import AI_PAGE_INDEX
