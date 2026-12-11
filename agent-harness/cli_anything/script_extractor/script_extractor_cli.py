@@ -616,6 +616,8 @@ def transcribe_grp() -> None:
               help="Dời điểm bắt đầu mỗi khối (ms; mặc định theo Cài đặt → Rechunk). Âm = hiện sớm hơn.")
 @click.option("--offset-end-ms", type=int, default=None,
               help="Dời điểm kết thúc mỗi khối (ms; mặc định theo Cài đặt → Rechunk). Dương = giữ lâu hơn.")
+@click.option("--auto-rechunk/--no-auto-rechunk", "auto_rechunk", default=None,
+              help="Tự chia lại câu + snap theo Cài đặt → Rechunk sau khi nhận dạng (như GUI). Mặc định theo Cài đặt.")
 @click.pass_context
 @_guard
 def transcribe_run_cmd(
@@ -641,6 +643,7 @@ def transcribe_run_cmd(
     initial_prompt: str,
     offset_start_ms: int | None,
     offset_end_ms: int | None,
+    auto_rechunk: bool | None,
 ) -> None:
     """Transcribe audio/video with Whisper and emit the result JSON."""
     # Tham số không truyền tay -> lấy theo Cài đặt của app (user đổi settings là CLI đổi theo).
@@ -688,6 +691,24 @@ def transcribe_run_cmd(
         offset_end_ms=offset_end_ms,
         initial_prompt=initial_prompt,
     )
+    # Giống GUI: Xong Generate là tự chia lại câu + snap theo Cài đặt → Rechunk.
+    if auto_rechunk is None:
+        auto_rechunk = cli_defaults.auto_rechunk_enabled()
+    if auto_rechunk and res.get("chunks"):
+        from src.core.types import SubtitleBlock
+
+        staged = Session()
+        staged.subtitle_blocks = [SubtitleBlock.from_dict(dict(c)) for c in res["chunks"]]
+        rechunk_res = sub_core.apply_app_rechunk(staged, [audio_path])
+        if rechunk_res.get("changed"):
+            res["chunks"] = sub_core._blocks_to_chunks(staged.subtitle_blocks)  # giữ đúng shape JSON của transcribe
+            res["chunk_count"] = len(staged.subtitle_blocks)
+            if res.get("output_path"):
+                sub_core.export_subtitles(staged, res["output_path"], output_format)
+        res["auto_rechunk"] = {
+            "applied": bool(rechunk_res.get("changed")),
+            "method": rechunk_res.get("method"),
+        }
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Transcribed {res['chunk_count']} chunks in {res['elapsed_sec']}s -> {res['output_path'] or '(stdout)'}"))
 
 

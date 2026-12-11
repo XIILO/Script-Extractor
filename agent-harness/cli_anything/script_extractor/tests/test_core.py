@@ -1479,3 +1479,82 @@ def test_cli_defaults_reject_invalid_snap_mode(monkeypatch):
 
     monkeypatch.setattr(defaults, "_settings", lambda: _S())
     assert defaults.snap_defaults() == {"gap_ms": 800, "mode": "out"}
+
+
+def test_apply_app_rechunk_uses_settings_profile(monkeypatch):
+    """Auto-rechunk sau transcribe dùng đúng profile Rechunk trong Cài đặt."""
+    from cli_anything.script_extractor.core import defaults
+    from cli_anything.script_extractor.core import subtitle as core_sub
+
+    monkeypatch.setattr(
+        defaults, "rechunk_config",
+        lambda has_audio=True: {
+            "mode": "text", "max_words": 1, "max_lines": 1, "auto_snap": False, "use_mms_align": False,
+            "use_punctuation": True, "max_chars_per_line": 42,
+        },
+    )
+    sess = Session()
+    sess.subtitle_blocks = [sub_core__block()]
+
+    res = core_sub.apply_app_rechunk(sess, [])
+    assert res["method"] == "text" and res["changed"] is True
+    assert [b.text for b in sess.subtitle_blocks] == ["Đây", "là", "ví", "dụ."] or len(sess.subtitle_blocks) >= 3
+
+
+def sub_core__block():
+    from src.core.types import SubtitleBlock
+
+    return SubtitleBlock.from_dict({
+        "start": 0.10, "end": 1.15, "text": "Đây là ví dụ.", "words_source": "mms",
+        "words": [
+            {"start": 0.10, "end": 0.35, "word": "Đây"},
+            {"start": 0.42, "end": 0.47, "word": "là"},
+            {"start": 0.55, "end": 0.80, "word": "ví"},
+            {"start": 0.85, "end": 1.15, "word": "dụ."},
+        ],
+    })
+
+
+def test_transcribe_auto_rechunk_applies_and_rewrites_output(tmp_path, monkeypatch):
+    """transcribe tự rechunk theo Cài đặt rồi ghi lại file (không còn phải gọi tay)."""
+    import json as _json
+
+    from cli_anything.script_extractor.core import defaults
+    from cli_anything.script_extractor.utils import backend as backend_mod
+
+    out = tmp_path / "out.srt"
+
+    def fake_transcribe(audio_path, **kw):
+        return {
+            "audio_path": audio_path, "range_ms": None, "model": "fake", "device": "cpu",
+            "language": "vi", "format": kw.get("output_format"), "output_path": str(out),
+            "elapsed_sec": 0.01, "audio_duration_sec": 2.0, "forced_alignment": True,
+            "chunk_count": 1,
+            "chunks": [{
+                "start": 0.10, "end": 1.15, "text": "Đây là ví dụ.", "words_source": "mms",
+                "words": [
+                    {"start": 0.10, "end": 0.35, "word": "Đây"},
+                    {"start": 0.42, "end": 0.47, "word": "là"},
+                    {"start": 0.55, "end": 0.80, "word": "ví"},
+                    {"start": 0.85, "end": 1.15, "word": "dụ."},
+                ],
+            }],
+        }
+
+    (tmp_path / "a.wav").write_bytes(b"RIFF")
+    monkeypatch.setattr(backend_mod, "transcribe_media", fake_transcribe)
+    monkeypatch.setattr(defaults, "auto_rechunk_enabled", lambda: True)
+    monkeypatch.setattr(
+        defaults, "rechunk_config",
+        lambda has_audio=True: {
+            "mode": "text", "max_words": 1, "max_lines": 1, "auto_snap": False, "use_mms_align": False,
+            "use_punctuation": True, "max_chars_per_line": 42,
+        },
+    )
+    r = _invoke(["--json", "transcribe", "run", str(tmp_path / "a.wav")])
+    assert r.exit_code == 0, r.output
+    res = _json.loads(r.output)
+    assert res["auto_rechunk"]["applied"] is True
+    assert res["auto_rechunk"]["method"] == "text"
+    assert res["chunk_count"] >= 3
+    assert out.exists() and "-->" in out.read_text(encoding="utf-8")

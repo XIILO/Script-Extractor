@@ -374,6 +374,67 @@ def rechunk(session: Session, audio_paths: list[str], method: str, target_indice
     }
 
 
+def apply_app_rechunk(session: Session, audio_paths: list[str]) -> dict[str, Any]:
+    """Chia lại câu + snap theo đúng profile Rechunk trong Cài đặt (như GUI sau khi Generate).
+
+    Dùng cho `transcribe run` khi bật `auto_rechunk_after_generate`: CLI không tự đặt tham số
+    nào ngoài profile, nên kết quả khớp GUI và tự đổi khi người dùng chỉnh Cài đặt.
+    """
+    from cli_anything.script_extractor.core import defaults
+
+    cfg = defaults.rechunk_config(has_audio=bool(audio_paths))
+    if not cfg:
+        return {"method": None, "changed": False, "count": len(session.subtitle_blocks)}
+
+    method = str(cfg.get("mode") or ("smart" if audio_paths else "text"))
+    if method not in ("smart", "text", "llm"):
+        method = "smart" if audio_paths else "text"
+
+    common: dict[str, Any] = dict(
+        use_mms_align=bool(cfg.get("use_mms_align", True)) and bool(audio_paths),
+        mms_only_missing_words=bool(cfg.get("mms_only_missing_words", False)),
+        scene_cut_aware=bool(cfg.get("scene_cut_aware", False)) and bool(audio_paths),
+        offset_start_ms=int(cfg.get("offset_start_ms", 0)),
+        offset_end_ms=int(cfg.get("offset_end_ms", 0)),
+        auto_snap=bool(cfg.get("auto_snap", True)),
+        snap_gap_ms=int(cfg.get("snap_gap_ms", 800)),
+        snap_mode=str(cfg.get("snap_mode", "out") or "out"),
+    )
+
+    if method == "smart":
+        params: dict[str, Any] = dict(
+            pause_ms=int(cfg.get("dwell_ms", 120)),
+            energy_drop_ratio=float(cfg.get("drop_ratio", 0.45)),
+            protect_connectors=bool(cfg.get("protect_connectors", True)),
+            merge_runs=bool(cfg.get("merge_runs", False)),
+            use_vad_pacing=bool(cfg.get("use_vad_pacing", False)),
+            hybrid_max_words=int(cfg.get("hybrid_max_words", 16)),
+            hybrid_use_llm=bool(cfg.get("hybrid_use_llm", False)),
+            short_merge_gap_ms=cfg.get("short_merge_gap_ms"),
+            hard_gap_ms=cfg.get("hard_gap_ms"),
+            mms_tail_follow=bool(cfg.get("mms_tail_follow", True)),
+        )
+    elif method == "llm":
+        params = dict(
+            max_words=int(cfg.get("llm_max_words", 12)),
+            max_lines=int(cfg.get("llm_max_lines", 2)),
+            max_chars_per_line=int(cfg.get("llm_max_chars_per_line", 42)),
+        )
+    else:
+        params = dict(
+            max_words=int(cfg.get("max_words", 14)),
+            max_lines=int(cfg.get("max_lines", 2)),
+            use_punctuation=bool(cfg.get("use_punctuation", True)),
+            max_chars_per_line=int(cfg.get("max_chars_per_line", 42)),
+            max_cps=float(cfg.get("max_cps", 21.0)),
+            min_duration_sec=float(cfg.get("min_duration_sec", 0.12)),
+            max_duration_sec=cfg.get("max_duration_sec"),
+            min_gap_sec=float(cfg.get("min_gap_sec", 0.005)),
+        )
+    params.update(common)
+    return rechunk(session, list(audio_paths), method, **params)
+
+
 def replace_text(session: Session, find: str, replace: str, *, match_case: bool = False, is_regex: bool = False) -> dict[str, Any]:
     session.push_undo()
     new_blocks, total, affected = SubtitleDocumentService.replace_all(

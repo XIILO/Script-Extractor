@@ -70,3 +70,26 @@ def snap_defaults() -> dict[str, Any]:
         "gap_ms": _int(getattr(settings, "snap_gap_ms", _FALLBACK["snap_gap_ms"]), _FALLBACK["snap_gap_ms"]),
         "mode": mode,
     }
+
+
+def auto_rechunk_enabled() -> bool:
+    """Cài đặt → Rechunk → tự chia lại câu sau khi Generate (GUI bật mặc định)."""
+    settings = _settings()
+    if settings is None:
+        return True
+    return bool(getattr(settings, "auto_rechunk_after_generate", True))
+
+
+def rechunk_config(has_audio: bool = True) -> dict[str, Any]:
+    """Profile Rechunk hiện hành (đã quy đổi theo có audio hay không)."""
+    settings = _settings()
+    if settings is None:
+        return {}
+    try:
+        from src.core.system_settings import SystemSettingsManager
+
+        return SystemSettingsManager().get_rechunk_config(
+            has_audio=bool(has_audio), vad_available=True, mms_available=True
+        )
+    except Exception:
+        return dict(getattr(settings, "rechunk_config", {}) or {})
