@@ -27,6 +27,9 @@ class StudioMenuManager:
         self.win = main_window
         self.menu_bar: QMenuBar = main_window.menuBar()
         self._current_tab_index: int = 0
+        # Quy ước menu chuột phải: hành động xoá luôn ở cuối, áp cho mọi menu của app.
+        from src.ui.components.menu_text import install_delete_last_guard
+        install_delete_last_guard()
         self._init_all_actions()
 
     def _init_all_actions(self):

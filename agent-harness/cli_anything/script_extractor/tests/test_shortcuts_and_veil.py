@@ -29,6 +29,67 @@ def test_has_command_modifier():
     assert has_command_modifier("") is False
 
 
+def test_context_menu_keeps_delete_action_last():
+    """Quy ước: menu chuột phải luôn để hành động xoá ở cuối, kể cả khi nó là menu con (mũi tên)."""
+    from PySide6.QtWidgets import QMenu, QMenuBar
+
+    from src.ui.components.menu_text import (
+        ensure_destructive_last,
+        install_delete_last_guard,
+        uninstall_delete_last_guard,
+    )
+
+    app = _get_app()
+    assert install_delete_last_guard(app) is not None
+    assert install_delete_last_guard(app) is install_delete_last_guard(app)  # idempotent
+
+    # Đúng cấu trúc menu timeline trong báo lỗi: Xoá nằm giữa, sau nó còn Xuất và Dải Marker
+    menu = QMenu()
+    try:
+        menu.addAction("Đặt điểm In tại đây (0:26.519)\tI")
+        menu.addAction("Đồng bộ In/Out theo clip (Sync)")
+        menu.addSeparator()
+        menu.addAction("Tạo marker vùng")
+        clear = QMenu("Xoá điểm In/Out", menu)
+        clear.addAction("Xoá điểm In")
+        clear.addAction("Xoá cả vùng In/Out\tCtrl+Shift+X")
+        menu.addMenu(clear)
+        menu.addAction("Xuất (In/Out 20.4s – 30.6s)")
+        menu.addAction("Dải Marker")
+
+        menu.show()
+        app.processEvents()
+        texts = [a.text() for a in menu.actions()]
+        assert texts[-1] == "Xoá điểm In/Out", texts
+        assert texts[-2] == "", texts                     # vạch ngăn cách trước nhóm xoá
+        assert menu.actions()[-1].menu() is clear         # submenu còn nguyên
+    finally:
+        menu.close()
+
+    # Menu không có hành động xoá thì giữ nguyên thứ tự
+    plain = QMenu()
+    plain.addAction("B")
+    plain.addAction("A")
+    assert ensure_destructive_last(plain) is False
+    assert [a.text() for a in plain.actions()] == ["B", "A"]
+    plain.close()
+
+    # Menu của thanh MenuBar không bị đảo thứ tự
+    bar = QMenuBar()
+    try:
+        file_menu = bar.addMenu("Tệp")
+        file_menu.addAction("Xoá dự án")
+        file_menu.addAction("Mở")
+        file_menu.show()
+        app.processEvents()
+        assert [a.text() for a in file_menu.actions()] == ["Xoá dự án", "Mở"]
+    finally:
+        bar.close()
+
+    assert uninstall_delete_last_guard(app) is True
+    assert uninstall_delete_last_guard(app) is False
+
+
 def test_settings_overlay_uses_same_duration_as_pages():
     """Mở Cài đặt phải dùng cùng thời lượng chuyển cảnh như các tab (trước đây hardcode 280ms → hiện nhanh hơn)."""
     from src.ui.components import transition_veil as veil
