@@ -155,7 +155,7 @@ def test_welcome_dashboard_rename_and_delete_signals(tmp_path):
     card.btn_rename.click()
     assert renamed_req == [str(p)]
     assert card._editing is True
-    assert not dash.inline_card.isVisible()
+    assert dash.inline_card._editing is False
 
     # Sửa thẻ khác tự huỷ thẻ đang sửa trước đó
     card2.btn_rename.click()
@@ -311,7 +311,6 @@ def test_minimal_welcome_dashboard_and_themed_dialogs(tmp_path):
     dash = WelcomeDashboard()
     dash.resize(1100, 700)
     assert dash.findChild(QFrame, "dashboardRail") is None
-    assert dash.btn_new.isVisibleTo(dash) or True
     assert dash.btn_open is not None
     assert dash.btn_root_dir is not None
     assert dash.btn_theme is not None
@@ -633,3 +632,77 @@ def test_transition_skeleton_matches_media_pool_and_settings_subelements(tmp_pat
         fx2.close()
     finally:
         host.close()
+
+def test_new_project_card_inline_creation(tmp_path):
+    """Tạo dự án ngay trên thẻ trong lưới: bấm thẻ -> nhập tên tại chỗ -> Enter (không còn textbox rời)."""
+    _app = _get_app()
+    from src.ui.components.inline_card import NameForm
+    from src.ui.components.welcome_dashboard import WelcomeDashboard, _NewProjectCard
+
+    dash = WelcomeDashboard()
+    dash.resize(1100, 720)
+    dash.set_view_mode("block", persist=False)
+    dash.set_recent_projects([])
+    dash.show()
+    _app.processEvents()
+
+    card = dash.inline_card
+    assert isinstance(card, _NewProjectCard)
+    # 1. Thẻ tạo dự án nằm ngay trong lưới (ô đầu tiên), không phải thanh nhập tên phía trên danh sách
+    assert card.parent() is dash.cards_host
+    assert dash.cards_layout.indexOf(card) == 0
+    # 2. Không còn nút "Dự án mới" trùng lặp trên thanh tiêu đề / trạng thái rỗng
+    assert not hasattr(dash, "btn_new")
+    assert not hasattr(dash, "btn_empty_new")
+
+    activated = []
+    dash.new_project_requested.connect(lambda: activated.append(True))
+    _click_card(card)
+    assert activated == [True]
+
+    accepted = []
+    form = NameForm("Dự án mới", "Tên dự án:", "Demo")
+    card.present(form, on_accept=lambda f: accepted.append(f.value()))
+    _app.processEvents()
+    assert card._editing is True
+    assert card.edit.isVisible()
+    assert card.edit.text() == "Demo"
+
+    card.edit.setText("Phim thử")
+    card.edit.returnPressed.emit()
+    _app.processEvents()
+    assert accepted == ["Phim thử"]
+    assert card._editing is False
+    assert card.height() == card.BLOCK_HEIGHT
+
+    # 3. Huỷ: thẻ trở về trạng thái rảnh, không tạo dự án
+    form2 = NameForm("Dự án mới", "Tên dự án:", "Khác")
+    card.present(form2, on_accept=lambda f: accepted.append("KHONG"))
+    assert card._editing is True
+    card.close_card()
+    assert card._editing is False
+    assert accepted == ["Phim thử"]
+
+    # 4. Đang tìm kiếm thì ẩn thẻ tạo để lưới chỉ còn kết quả
+    dash.txt_search.setText("khong-co-gi")
+    _app.processEvents()
+    assert card.isHidden()
+    dash.txt_search.clear()
+    _app.processEvents()
+    assert not card.isHidden()
+
+    try:
+        dash.close()
+    finally:
+        dash._thumb_loader._pool.waitForDone(2000)
+
+
+def _click_card(widget):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    pos = QPointF(widget.rect().center())
+    event = QMouseEvent(
+        QEvent.MouseButtonRelease, pos, widget.mapToGlobal(pos.toPoint()),
+        Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+    )
+    widget.mouseReleaseEvent(event)

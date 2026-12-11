@@ -560,154 +560,276 @@ class _ProjectBlockCard(_ProjectCardBase):
         self.refresh_icons()
 
 
-class _CreateProjectTile(QFrame):
-    """Ô thao tác nhanh dạng nét đứt trong lưới Block (Tạo mới / Mở dự án) để bố cục cân đối khi ít dự án."""
-    clicked = Signal()
+class _NewProjectCard(QFrame):
+    """Thẻ "Tạo dự án mới" đặt ngay trong lưới dự án.
 
-    def __init__(
-        self,
-        title: str = "Tạo dự án mới",
-        hint: str = "Khởi tạo timeline & phụ đề mới",
-        icon_name: str = "plus",
-        parent=None,
-    ):
-        super().__init__(parent)
-        self._icon_name = icon_name
-        self.setObjectName("dashboardCreateTile")
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumWidth(_ProjectBlockCard.MIN_WIDTH)
-        self.setFixedHeight(254)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 20, 20, 20)
-        lay.setSpacing(8)
-        lay.setAlignment(Qt.AlignCenter)
-
-        self.icon_box = QLabel(self)
-        self.icon_box.setObjectName("dashboardBrandIcon")
-        self.icon_box.setFixedSize(44, 44)
-        self.icon_box.setAlignment(Qt.AlignCenter)
-        lay.addWidget(self.icon_box, alignment=Qt.AlignCenter)
-
-        lbl_title = QLabel(title, self)
-        lbl_title.setObjectName("dashboardCreateTitle")
-        lbl_title.setAlignment(Qt.AlignCenter)
-        lay.addWidget(lbl_title)
-
-        lbl_hint = QLabel(hint, self)
-        lbl_hint.setObjectName("dashboardCreateHint")
-        lbl_hint.setAlignment(Qt.AlignCenter)
-        lay.addWidget(lbl_hint)
-
-        self.refresh_icons()
-
-    def refresh_icons(self):
-        self.icon_box.setPixmap(get_icon(self._icon_name, "primary", 20).pixmap(20, 20))
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
-            self.clicked.emit()
-            return
-        super().mouseReleaseEvent(event)
-
-
-class _NewProjectInlineCard(QFrame):
+    Bấm thẻ để nhập tên trực tiếp tại chỗ (không mở thanh nhập tên riêng phía trên danh sách):
+    Enter xác nhận, Esc huỷ; xong việc thẻ trở về trạng thái rảnh.
+    Toàn bộ màu/viền/bo góc lấy từ QSS của theme theo objectName (dashboardNewProjectCard,
+    dashboardNewProjectInput, dashboardCreateTitle/Hint, dashboardIconTile) nên Light/Dark đều đúng;
+    icon dùng role theme ("primary") chứ không dùng mã màu cứng.
     """
-    Thanh tạo dự án mới tinh giản (58px) căn thẳng với vùng nội dung, không chừa khoảng trống thừa.
-    Tương thích giao diện .present(form, on_accept=...) / .close_card() của InlineCard.
-    """
+
     opened = Signal()
     closed = Signal()
+    activate_requested = Signal()
+
+    BLOCK_HEIGHT = 254
+    ROW_HEIGHT = 74
+    DEFAULT_TITLE = "Tạo dự án mới"
+    DEFAULT_HINT = "Khởi tạo timeline & phụ đề mới"
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("inlineCard")
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._mode = "block"
+        self._editing = False
+        self._built = False
         self._current_dialog = None
         self._on_accept = None
-        self._icon_name = "folder_plus"
+        self._pending_text = ""
+        self._title = self.DEFAULT_TITLE
+        self._hint = self.DEFAULT_HINT
+        self._tip = ""
+        self._ok_text = "Tạo dự án"
+        self._icon_name = "plus"
+        self._hint_lbl = None
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(_ProjectBlockCard.MIN_WIDTH)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(0)
+        self._rebuild()
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 2)
-        outer.setSpacing(0)
+    # ---------------- dựng giao diện ----------------
+    @staticmethod
+    def _clear_layout(lay):
+        while lay.count():
+            item = lay.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+                continue
+            child = item.layout()
+            if child is not None:
+                _NewProjectCard._clear_layout(child)
+                child.deleteLater()
 
-        self.surface = QFrame(self)
-        self.surface.setObjectName("dashboardNewProjectCard")
-        self.surface.setFixedHeight(58)
-        outer.addWidget(self.surface)
+    def set_mode(self, mode: str):
+        nxt = mode if mode in ("list", "block") else "block"
+        if nxt == self._mode and self._built:
+            return
+        self._mode = nxt
+        self._rebuild()
 
-        row = QHBoxLayout(self.surface)
-        row.setContentsMargins(14, 10, 14, 10)
+    def set_hint(self, hint: str):
+        self._hint = hint or self.DEFAULT_HINT
+        if self._hint_lbl is not None:
+            self._hint_lbl.setText(self._hint)
+
+    def _rebuild(self):
+        self._clear_layout(self._lay)
+        self._hint_lbl = None
+        self._built = True
+        is_block = self._mode == "block"
+        self.setFixedHeight(self.BLOCK_HEIGHT if is_block else self.ROW_HEIGHT)
+        self.setCursor(Qt.ArrowCursor if self._editing else Qt.PointingHandCursor)
+        self._apply_surface()
+        if self._editing:
+            self._build_editor(is_block)
+        else:
+            self._build_idle(is_block)
+        self.refresh_icons()
+
+    def _apply_surface(self):
+        # Thẻ dùng chung bề mặt với ô nhập tên (nền + viền mảnh) để trông như một thẻ thật trong lưới.
+        if self.objectName() == "dashboardNewProjectCard":
+            return
+        self.setObjectName("dashboardNewProjectCard")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def _build_idle(self, is_block: bool):
+        self.setToolTip("Tạo dự án mới (Ctrl+Alt+N)")
+        lay = self._lay
+        if is_block:
+            lay.setContentsMargins(20, 20, 20, 20)
+            lay.setSpacing(8)
+            lay.setAlignment(Qt.AlignCenter)
+            self.icon_box = QLabel(self)
+            self.icon_box.setObjectName("dashboardBrandIcon")
+            self.icon_box.setFixedSize(44, 44)
+            self.icon_box.setAlignment(Qt.AlignCenter)
+            lay.addWidget(self.icon_box, alignment=Qt.AlignCenter)
+
+            lbl_title = QLabel(self._title, self)
+            lbl_title.setObjectName("dashboardCreateTitle")
+            lbl_title.setAlignment(Qt.AlignCenter)
+            lay.addWidget(lbl_title)
+
+            self._hint_lbl = QLabel(self._hint, self)
+            self._hint_lbl.setObjectName("dashboardCreateHint")
+            self._hint_lbl.setAlignment(Qt.AlignCenter)
+            self._hint_lbl.setWordWrap(True)
+            lay.addWidget(self._hint_lbl)
+
+            lbl_kbd = QLabel("Ctrl+Alt+N", self)
+            lbl_kbd.setObjectName("dashboardCreateHint")
+            lbl_kbd.setAlignment(Qt.AlignCenter)
+            lay.addWidget(lbl_kbd)
+            return
+
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(0)
+        lay.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
 
-        self.icon_tile = QLabel(self.surface)
-        self.icon_tile.setObjectName("dashboardIconTile")
-        self.icon_tile.setFixedSize(34, 34)
-        self.icon_tile.setAlignment(Qt.AlignCenter)
-        row.addWidget(self.icon_tile)
+        self.icon_box = QLabel(self)
+        self.icon_box.setObjectName("dashboardIconTile")
+        self.icon_box.setFixedSize(34, 34)
+        self.icon_box.setAlignment(Qt.AlignCenter)
+        row.addWidget(self.icon_box)
 
-        self.lbl_title = QLabel("Dự án mới", self.surface)
-        self.lbl_title.setObjectName("dashboardRowTitle")
-        row.addWidget(self.lbl_title)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        lbl_title = QLabel(self._title, self)
+        lbl_title.setObjectName("dashboardRowTitle")
+        col.addWidget(lbl_title)
+        self._hint_lbl = QLabel(self._hint, self)
+        self._hint_lbl.setObjectName("dashboardCreateHint")
+        col.addWidget(self._hint_lbl)
+        row.addLayout(col, 1)
 
-        self.edit = QLineEdit(self.surface)
+        lbl_kbd = QLabel("Ctrl+Alt+N", self)
+        lbl_kbd.setObjectName("dashboardCreateHint")
+        row.addWidget(lbl_kbd, 0, Qt.AlignVCenter)
+        lay.addLayout(row)
+
+    def _build_editor(self, is_block: bool):
+        tip = self._tip or f"Tự tạo thư mục trong {projects_root()}"
+        self.setToolTip(tip)
+        btn_h = T.CONTROL_HEIGHT + 6 if is_block else T.CONTROL_HEIGHT + 2
+        edit_h = btn_h
+        lay = self._lay
+        row = None
+        col = None
+        if is_block:
+            lay.setContentsMargins(18, T.SPACING_MD, 18, T.SPACING_MD)
+            lay.setSpacing(T.SPACING_SM + 2)
+            lay.setAlignment(Qt.AlignTop)
+        else:
+            lay.setContentsMargins(12, 10, 12, 10)
+            lay.setSpacing(0)
+            lay.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(12)
+
+        self.icon_box = QLabel(self)
+        self.icon_box.setObjectName("dashboardIconTile")
+        icon_size = 30 if is_block else 34
+        self.icon_box.setFixedSize(icon_size, icon_size)
+        self.icon_box.setAlignment(Qt.AlignCenter)
+
+        lbl_title = QLabel(self._title, self)
+        lbl_title.setObjectName("dashboardRowTitle")
+        lbl_title.setToolTip(tip)
+
+        self.edit = QLineEdit(self)
         self.edit.setObjectName("dashboardNewProjectInput")
-        self.edit.setFixedHeight(34)
-        self.edit.setMinimumWidth(200)
-        self.edit.setPlaceholderText("Nhập tên dự án mới…")
+        self.edit.setFixedHeight(edit_h)
+        self.edit.setPlaceholderText("Nhập tên dự án mới rồi nhấn Enter…")
+        self.edit.setToolTip(tip)
         self.edit.returnPressed.connect(self._handle_confirm)
         self.edit.installEventFilter(self)
-        row.addWidget(self.edit, 1)
+        self.edit.setText(self._pending_text)
 
-        self.btn_cancel = QPushButton("Huỷ", self.surface)
+        self.btn_cancel = QPushButton("Huỷ", self)
         self.btn_cancel.setObjectName("dashboardSecondaryBtn")
         self.btn_cancel.setCursor(Qt.PointingHandCursor)
-        self.btn_cancel.setFixedHeight(34)
-        self.btn_cancel.setMinimumWidth(68)
+        self.btn_cancel.setFixedHeight(btn_h)
+        self.btn_cancel.setMinimumWidth(64)
+        self.btn_cancel.setToolTip("Huỷ (Esc)")
         self.btn_cancel.clicked.connect(self.close_card)
-        row.addWidget(self.btn_cancel)
 
-        self.btn_confirm = QPushButton("Tạo dự án", self.surface)
+        self.btn_confirm = QPushButton(self._ok_text, self)
         self.btn_confirm.setObjectName("primaryButton")
         self.btn_confirm.setCursor(Qt.PointingHandCursor)
-        self.btn_confirm.setFixedHeight(34)
-        self.btn_confirm.setMinimumWidth(104)
+        self.btn_confirm.setFixedHeight(btn_h)
+        self.btn_confirm.setMinimumWidth(96)
+        self.btn_confirm.setToolTip("Tạo dự án (Enter)")
         self.btn_confirm.clicked.connect(self._handle_confirm)
-        row.addWidget(self.btn_confirm)
 
-        self._refresh_icons()
-        theme.theme_changed.connect(lambda _m: self._refresh_icons())
-        self.hide()
+        if is_block:
+            lay.addStretch(1)
+            head = QHBoxLayout()
+            head.setContentsMargins(0, 0, 0, 0)
+            head.setSpacing(10)
+            head.addWidget(self.icon_box)
+            head.addWidget(lbl_title, 1)
+            lay.addLayout(head)
+            lay.addWidget(self.edit)
 
-    def _refresh_icons(self):
-        self.icon_tile.setPixmap(get_icon(getattr(self, "_icon_name", "folder_plus"), "primary", 17).pixmap(17, 17))
+            lbl_kbd = QLabel("Enter để tạo · Esc để huỷ", self)
+            lbl_kbd.setObjectName("dashboardCreateHint")
+            lay.addWidget(lbl_kbd)
+            lay.addStretch(1)
 
-    def eventFilter(self, obj, event):
-        if obj is self.edit and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
-            self.close_card()
-            return True
-        return super().eventFilter(obj, event)
+            btns = QHBoxLayout()
+            btns.setContentsMargins(0, 0, 0, 0)
+            btns.setSpacing(8)
+            btns.addStretch(1)
+            btns.addWidget(self.btn_cancel)
+            btns.addWidget(self.btn_confirm)
+            lay.addLayout(btns)
+            return
 
+        row.addWidget(self.icon_box)
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(3)
+        col.addWidget(lbl_title)
+        col.addWidget(self.edit)
+        row.addLayout(col, 1)
+        row.addWidget(self.btn_cancel, 0, Qt.AlignVCenter)
+        row.addWidget(self.btn_confirm, 0, Qt.AlignVCenter)
+        lay.addLayout(row)
+
+    def refresh_icons(self):
+        box = getattr(self, "icon_box", None)
+        if box is None:
+            return
+        if self._mode == "block":
+            size = 16 if self._editing else 20
+        else:
+            size = 17
+        box.setPixmap(get_icon(self._icon_name, "primary", size).pixmap(size, size))
+
+    # ---------------- tương tác ----------------
     def present(self, dialog: QWidget, on_accept=None, title: str | None = None,
                 icon_name: str | None = None, hint: str | None = None, ok_text: str | None = None):
+        """Chuyển chính thẻ này sang chế độ nhập tên (không mở textbox rời)."""
         self._current_dialog = dialog
         self._on_accept = on_accept
-        win_title = (title or getattr(dialog, "windowTitle", lambda: "")() or "Dự án mới").strip()
-        self.lbl_title.setText(win_title)
+        win_title = (title or getattr(dialog, "windowTitle", lambda: "")() or self.DEFAULT_TITLE).strip()
+        self._title = win_title
         self._icon_name = icon_name or "folder_plus"
-        tip = hint or f"Tự tạo thư mục trong {projects_root()}"
-        self.lbl_title.setToolTip(tip)
-        self.edit.setToolTip(tip)
-        btn_ok = getattr(dialog, "btn_ok", None)
-        btn_label = ok_text or (btn_ok.text() if isinstance(btn_ok, QPushButton) and btn_ok.text() else "Tạo dự án")
-        self.btn_confirm.setText(btn_label)
-        self._refresh_icons()
-        default_text = ""
+        self._tip = hint or f"Tự tạo thư mục trong {projects_root()}"
+        self._pending_text = ""
         if hasattr(dialog, "edit") and isinstance(dialog.edit, QLineEdit):
-            default_text = dialog.edit.text()
-        self.edit.setText(default_text)
+            self._pending_text = dialog.edit.text()
+        btn_ok = getattr(dialog, "btn_ok", None)
+        self._ok_text = ok_text or (
+            btn_ok.text() if isinstance(btn_ok, QPushButton) and btn_ok.text() else "Tạo dự án"
+        )
+        self._editing = True
+        self._rebuild()
         self.opened.emit()
         self.show()
         self.edit.setFocus()
@@ -737,14 +859,32 @@ class _NewProjectInlineCard(QFrame):
             self.close_card()
 
     def close_card(self):
+        """Huỷ nhập tên: xoá form tạm và trả thẻ về trạng thái rảnh."""
         if self._current_dialog is not None:
             dlg = self._current_dialog
             self._current_dialog = None
             self._on_accept = None
             dlg.deleteLater()
-        if self.isVisible():
-            self.hide()
-            self.closed.emit()
+        if not self._editing:
+            return
+        self._editing = False
+        self._title = self.DEFAULT_TITLE
+        self._icon_name = "plus"
+        self._pending_text = ""
+        self._rebuild()
+        self.closed.emit()
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "edit", None) and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+            self.close_card()
+            return True
+        return super().eventFilter(obj, event)
+
+    def mouseReleaseEvent(self, event):
+        if not self._editing and event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.activate_requested.emit()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class WelcomeDashboard(QWidget):
@@ -783,8 +923,17 @@ class WelcomeDashboard(QWidget):
         self._thumb_loader.thumbnail_ready.connect(self._on_thumbnail_ready)
         self._build_ui()
         self.new_project_requested.connect(self._cancel_all_card_edits)
+        self.inline_card.activate_requested.connect(self.new_project_requested.emit)
         self.inline_card.opened.connect(self._cancel_all_card_edits)
         theme.theme_changed.connect(self._on_theme_changed)
+        self.destroyed.connect(lambda *_: self._disconnect_theme_slot(self._on_theme_changed))
+
+    @staticmethod
+    def _disconnect_theme_slot(slot):
+        try:
+            theme.theme_changed.disconnect(slot)
+        except (RuntimeError, TypeError, SystemError):
+            pass
 
     @staticmethod
     def _load_saved_view_mode() -> str:
@@ -849,14 +998,8 @@ class WelcomeDashboard(QWidget):
         self.btn_open.clicked.connect(self.open_project_requested.emit)
         self._top_bar_layout.addWidget(self.btn_open)
 
-        self.btn_new = QPushButton("  Dự án mới", top_bar_frame)
-        self.btn_new.setObjectName("primaryButton")
-        self.btn_new.setCursor(Qt.PointingHandCursor)
-        self.btn_new.setFixedHeight(32)
-        self.btn_new.setIconSize(QSize(14, 14))
-        self.btn_new.clicked.connect(self.new_project_requested.emit)
-        self._top_bar_layout.addWidget(self.btn_new)
-
+        # Không còn nút "Dự án mới" trên thanh tiêu đề: tạo dự án chỉ có một lối vào là thẻ trong lưới.
+        # Phím tắt Ctrl+Alt+N vẫn phát new_project_requested như cũ (không đổi menu/phím tắt).
         sep = QFrame(top_bar_frame)
         sep.setObjectName("dashboardTopDivider")
         sep.setFixedSize(1, 18)
@@ -948,8 +1091,8 @@ class WelcomeDashboard(QWidget):
         header_row.addWidget(view_toggle)
         self._body_layout.addLayout(header_row)
 
-        self.inline_card = _NewProjectInlineCard(main)
-        self._body_layout.addWidget(self.inline_card)
+        # Thẻ tạo dự án nằm ngay trong lưới (ô đầu tiên), không còn thanh nhập tên riêng phía trên.
+        self.inline_card = _NewProjectCard(main)
 
         self.scroll = QScrollArea(main)
         self.scroll.setObjectName("dashboardScroll")
@@ -966,8 +1109,7 @@ class WelcomeDashboard(QWidget):
         self.scroll.setWidget(self.cards_host)
         self._body_layout.addWidget(self.scroll, 1)
 
-        self._extra_tiles: list[_CreateProjectTile] = []
-
+        # empty_box chỉ còn dùng cho trạng thái "tìm không thấy" (không lặp lại nút tạo dự án).
         self.empty_box = QFrame(main)
         self.empty_box.setObjectName("dashboardEmpty")
         self.empty_box.setAttribute(Qt.WA_StyledBackground, True)
@@ -987,19 +1129,12 @@ class WelcomeDashboard(QWidget):
         self.lbl_empty_title.setAlignment(Qt.AlignCenter)
         e_lay.addWidget(self.lbl_empty_title)
 
-        self.lbl_empty_desc = QLabel("Tạo một dự án mới để bắt đầu trích xuất phụ đề và dựng phim.", self.empty_box)
+        self.lbl_empty_desc = QLabel("Thử từ khoá khác hoặc xoá bộ lọc tìm kiếm.", self.empty_box)
         self.lbl_empty_desc.setObjectName("dashboardCardDesc")
         self.lbl_empty_desc.setWordWrap(True)
         self.lbl_empty_desc.setAlignment(Qt.AlignCenter)
         e_lay.addWidget(self.lbl_empty_desc)
 
-        self.btn_empty_new = QPushButton("Tạo dự án mới", self.empty_box)
-        self.btn_empty_new.setObjectName("primaryButton")
-        self.btn_empty_new.setCursor(Qt.PointingHandCursor)
-        self.btn_empty_new.setFixedHeight(34)
-        self.btn_empty_new.clicked.connect(self.new_project_requested.emit)
-        e_lay.addSpacing(4)
-        e_lay.addWidget(self.btn_empty_new, alignment=Qt.AlignCenter)
         self._body_layout.addWidget(self.empty_box, 1)
 
         footer_hint = QLabel("Ctrl+Alt+N  Dự án mới   ·   Ctrl+Alt+O  Mở dự án   ·   Ctrl+,  Cài đặt hệ thống", main)
@@ -1083,7 +1218,9 @@ class WelcomeDashboard(QWidget):
         # Xóa vị trí cũ trong grid mà không hủy card
         while self.cards_layout.count():
             self.cards_layout.takeAt(0)
-        items: list[QWidget] = list(self._row_cards) + list(self._extra_tiles)
+        items: list[QWidget] = list(self._row_cards)
+        if not self.inline_card.isHidden():
+            items.insert(0, self.inline_card)
         for c in range(max(4, self._grid_cols) + 2):
             self.cards_layout.setColumnStretch(c, 0)
         for r in range(len(items) + 2):
@@ -1131,12 +1268,6 @@ class WelcomeDashboard(QWidget):
             card.setParent(None)
             card.deleteLater()
         self._row_cards.clear()
-        for tile in self._extra_tiles:
-            tile.hide()
-            self.cards_layout.removeWidget(tile)
-            tile.setParent(None)
-            tile.deleteLater()
-        self._extra_tiles.clear()
 
         query = self.txt_search.text().strip().lower()
         filtered = [
@@ -1147,6 +1278,14 @@ class WelcomeDashboard(QWidget):
             or query in str(it.get("clip_name") or "").lower()
         ]
         self.lbl_count.setText(str(len(filtered)))
+
+        # Thẻ tạo dự án luôn nằm trong lưới ở ô đầu tiên; ẩn khi đang tìm kiếm để lưới chỉ hiện kết quả.
+        self.inline_card.set_mode(self._view_mode)
+        self.inline_card.set_hint(
+            "Chưa có dự án nào — đặt tên rồi nhấn Enter để bắt đầu"
+            if not filtered else _NewProjectCard.DEFAULT_HINT
+        )
+        self.inline_card.setVisible(not query)
 
         active_key = os.path.normcase(os.path.abspath(self._active_project_path)) if self._active_project_path else None
         card_cls = _ProjectBlockCard if self._view_mode == "block" else _ProjectRowCard
@@ -1166,34 +1305,19 @@ class WelcomeDashboard(QWidget):
                     card.set_thumbnail(pix)
             self._row_cards.append(card)
 
-        if self._view_mode == "block" and filtered and not query:
-            t_new = _CreateProjectTile("Tạo dự án mới", "Khởi tạo timeline & phụ đề mới", "plus", self.cards_host)
-            t_new.clicked.connect(self.new_project_requested.emit)
-            self._extra_tiles.append(t_new)
-            if len(filtered) == 1:
-                t_open = _CreateProjectTile("Mở dự án có sẵn…", "Chọn tệp .sesproj từ máy tính", "folder_open", self.cards_host)
-                t_open.clicked.connect(self.open_project_requested.emit)
-                self._extra_tiles.append(t_open)
-
         self._relayout_grid()
 
-        has_cards = bool(filtered)
-        self.scroll.setVisible(has_cards)
-        self.empty_box.setVisible(not has_cards)
-        if not has_cards:
-            if query and self._recent_items:
-                self.lbl_empty_title.setText("Không tìm thấy dự án phù hợp")
-                self.lbl_empty_desc.setText("Thử từ khoá khác hoặc xoá bộ lọc tìm kiếm.")
-                self.btn_empty_new.setVisible(False)
-            else:
-                self.lbl_empty_title.setText("Chưa có dự án nào")
-                self.lbl_empty_desc.setText("Tạo một dự án mới để bắt đầu trích xuất phụ đề và dựng phim.")
-                self.btn_empty_new.setVisible(True)
+        # Lưới luôn hiện (ít nhất là thẻ tạo dự án); hộp thông báo chỉ dành cho "tìm không thấy".
+        no_result = bool(query) and not filtered
+        self.scroll.setVisible(not no_result)
+        self.empty_box.setVisible(no_result)
+        if no_result:
+            self.lbl_empty_title.setText("Không tìm thấy dự án phù hợp")
+            self.lbl_empty_desc.setText("Thử từ khoá khác hoặc xoá bộ lọc tìm kiếm.")
 
     def _refresh_icons(self):
         dark = theme.mode == "dark"
         self.brand_icon.setPixmap(get_icon("waveform", "primary", 16).pixmap(16, 16))
-        self.btn_new.setIcon(get_icon("file_plus", "on_primary", 14))
         self.btn_open.setIcon(get_icon("folder_open", "text_secondary", 14))
         self.btn_resume.setIcon(get_icon("arrow_right_circle", "primary", 14))
         self.btn_root_dir.setIcon(get_icon("folder", "text_secondary", 15))
@@ -1203,11 +1327,10 @@ class WelcomeDashboard(QWidget):
         self.btn_settings.setIcon(get_icon("settings", "text_secondary", 15))
         self.btn_view_list.setIcon(get_icon("list", "primary" if self._view_mode == "list" else "text_muted", 14))
         self.btn_view_block.setIcon(get_icon("grid", "primary" if self._view_mode == "block" else "text_muted", 14))
-        self.empty_icon.setPixmap(get_icon("folder_open", "text_muted", 22).pixmap(22, 22))
+        self.empty_icon.setPixmap(get_icon("search", "text_muted", 22).pixmap(22, 22))
+        self.inline_card.refresh_icons()
         for card in self._row_cards:
             card.refresh_icons()
-        for tile in getattr(self, "_extra_tiles", []):
-            tile.refresh_icons()
 
     def _on_theme_changed(self, _mode: str):
         self._sync_view_toggle_state()
