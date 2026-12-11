@@ -10,7 +10,7 @@ from src.ui.geometry import StudioTokens
 from src.ui.components.media_studio_panel import MediaStudioPanel
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QSplitter,
-    QMessageBox, QStackedWidget, QToolButton,
+    QMessageBox, QStackedWidget,
     QApplication, QLineEdit, QTextEdit, QPlainTextEdit, QSizePolicy
 )
 from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QPoint, QRect, QSize, QEasingCurve
@@ -61,7 +61,6 @@ class AppWindow(QMainWindow):
         self._current_selected_paths = []
         self._last_side_width = self.SIDE_PANEL_MIN_W   # Mở lên ở nấc nhỏ nhất, đủ nhìn; người dùng kéo rộng thì nhớ trong phiên
         self._active_page: int | None = None
-        self._export_history_buttons: list[QToolButton] = []
 
         event_bus.notify.connect(self._on_notify)
         # Nối vào phương thức của QObject (không dùng lambda): tín hiệu phát từ luồng nền sẽ được Qt chuyển về luồng giao diện
@@ -142,7 +141,6 @@ class AppWindow(QMainWindow):
         self.sidebar_nav.page_toggle_requested.connect(self._handle_nav_toggle)
         self.sidebar_nav.home_requested.connect(self.show_dashboard)
         self.sidebar_nav.settings_clicked.connect(self._toggle_system_settings)
-        self.sidebar_nav.theme_toggle_requested.connect(self._toggle_theme_mode)
         shell_layout.addWidget(self.sidebar_nav)
 
         self.content_stack = QStackedWidget(self.workspace_widget)
@@ -304,6 +302,12 @@ class AppWindow(QMainWindow):
         self.audio_page = self._wrap_page(self.audio_panel, self.audio_footer, toolbar=self.audio_panel.top_bar)
         self.auto_edit_panel = AutoEditStudioPanel(base_dir=self.paths.base_dir, ai_chat_panel=self.ai_chat_panel, parent=self.side_stack)
         self._wrap_page(self.auto_edit_panel)
+
+        # Trang 4 - Lịch sử xuất (mở từ nút ở chân thanh bên, cùng vị trí cũ của nút đổi theme)
+        from src.ui.panels.export_history_panel import ExportHistoryPanel
+        self.export_history_panel = ExportHistoryPanel(self.side_stack)
+        self._wrap_page(self.export_history_panel)
+
         self._footers = (self.media_footer, self.script_editor_panel.footer, self.audio_footer, self.auto_edit_panel.footer)
         self._active_plan: ExecutionPlan | None = None
 
@@ -1091,6 +1095,9 @@ class AppWindow(QMainWindow):
             if selected and not self.script_editor_panel.vm.blocks and self._load_sidecar_script_if_any(selected):
                 self._set_editor_sources(selected)
             self.script_editor_panel.virtual_list.setFocus()
+        elif page_index == SidebarNav.HISTORY_PAGE:
+            # Nạp lại lịch sử của dự án đang mở mỗi lần vào trang (đối chiếu tệp thật trên đĩa)
+            self.export_history_panel.set_project(self.project_path)
         elif page_index == 3:
             # Tự động đồng bộ kịch bản thời gian thực từ Script Editor sang AutoEdit Studio
             self._sync_script_to_autoedit()
@@ -1111,7 +1118,6 @@ class AppWindow(QMainWindow):
         header = PanelHeader(SidebarNav.PAGES[self.side_stack.count()][1], page)
         if trailing is not None:
             header.add_trailing(trailing)
-        header.add_trailing(self._make_export_history_button())
         if toolbar is not None:
             header.set_toolbar(toolbar)
         lay.addWidget(header)
@@ -2786,7 +2792,9 @@ class AppWindow(QMainWindow):
     # ------------------------------------------------------------------ thư mục xuất & lịch sử xuất
     def _on_theme_changed_shell(self, _mode: str = ""):
         self._sync_primary_action_state()
-        self._refresh_export_history_buttons()
+        panel = getattr(self, "export_history_panel", None)
+        if panel is not None:
+            panel._refresh_icons()
 
     @staticmethod
     def _disconnect_theme_slot(slot):
@@ -2795,29 +2803,10 @@ class AppWindow(QMainWindow):
         except (RuntimeError, TypeError, SystemError):
             pass
 
-    def _make_export_history_button(self) -> QToolButton:
-        """Nút 'Lịch sử xuất' trên header workspace: một nút, mở bảng lịch sử của dự án đang mở."""
-        btn = QToolButton(self)
-        btn.setObjectName("panelHeaderBtn")
-        btn.setText("Lịch sử xuất")
-        btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        btn.setIcon(get_icon("history", "text_secondary", 14))
-        btn.setIconSize(QSize(14, 14))
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setFixedHeight(30)
-        btn.setToolTip("Xem mọi bản đã xuất của dự án (thư mục exports)")
-        btn.clicked.connect(self._open_export_history)
-        self._export_history_buttons.append(btn)
-        return btn
-
-    def _refresh_export_history_buttons(self):
-        for btn in list(self._export_history_buttons):
-            btn.setIcon(get_icon("history", "text_secondary", 14))
-
     def _open_export_history(self):
-        """Mở bảng lịch sử xuất: đầy đủ các bản đã xuất của dự án, kèm trạng thái tệp trên đĩa."""
-        from src.ui.components.export_history_dialog import ExportHistoryDialog
-        ExportHistoryDialog(self, self.project_path).exec()
+        """Mở trang Lịch sử xuất trong panel bên (cùng chỗ với Media/Kịch bản, không phải hộp thoại rời)."""
+        self.show_workspace()
+        self._show_page(SidebarNav.HISTORY_PAGE)
 
     def _project_export_dir(self, kind: str) -> str | None:
         """Thư mục xuất <thư mục dự án>/exports/<loại>; None khi dự án chưa lưu (giữ hành vi cũ)."""

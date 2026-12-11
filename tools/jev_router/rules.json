@@ -164,7 +164,7 @@
         "src/ui/components/welcome_dashboard.py",
         "src/ui/components/system_settings_dialog.py",
         "src/ui/components/script_export_dialog.py",
-        "src/ui/components/export_history_dialog.py",
+        "src/ui/panels/export_history_panel.py",
         "src/ui/theme.py",
         "src/ui/menu_manager.py"
       ],

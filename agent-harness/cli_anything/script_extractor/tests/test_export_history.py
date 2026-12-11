@@ -109,9 +109,10 @@ def test_summary_and_size_format():
     assert X.format_size(1024) == "1.0 KB"
 
 
-def test_export_history_dialog_lists_exports(tmp_path):
+def test_export_history_panel_lists_exports(tmp_path):
+    """Panel hiển thị trong side panel (không phải hộp thoại rời) và liệt kê đủ bản xuất."""
     app = _get_app()
-    from src.ui.components.export_history_dialog import ExportHistoryDialog
+    from src.ui.panels.export_history_panel import ExportHistoryPanel
 
     project, _folder = _fake_project(tmp_path)
     video_dir = X.export_dir(project, X.KIND_VIDEO)
@@ -120,24 +121,25 @@ def test_export_history_dialog_lists_exports(tmp_path):
         f.write(b"x" * 512)
     X.record_export(project, path, kind=X.KIND_VIDEO, mode="Video + Audio (Stream Copy)")
 
-    dialog = ExportHistoryDialog(None, project)
+    panel = ExportHistoryPanel()
     try:
-        assert dialog.tree.topLevelItemCount() == 1
-        row = dialog.tree.topLevelItem(0)
+        panel.set_project(project)
+        assert panel.tree.topLevelItemCount() == 1
+        row = panel.tree.topLevelItem(0)
         assert row.text(0) == "ban_xuat.mp4"
-        assert row.text(1) == "Video"
-        assert "1 bản xuất" in dialog.lbl_summary.text()
-        assert dialog.btn_open_file.isEnabled()
-        dialog.show()
+        assert "Video" in row.toolTip(0)
+        assert "1 bản xuất" in panel.lbl_summary.text()
+        assert panel.btn_open_file.isEnabled()
+        panel.show()
         app.processEvents()
-        assert not dialog.grab().isNull()
+        assert not panel.grab().isNull()
     finally:
-        dialog.close()
+        panel.close()
 
 
-def test_export_history_dialog_marks_missing_file(tmp_path):
+def test_export_history_panel_marks_missing_file(tmp_path):
     app = _get_app()
-    from src.ui.components.export_history_dialog import ExportHistoryDialog
+    from src.ui.panels.export_history_panel import ExportHistoryPanel
 
     project, _folder = _fake_project(tmp_path)
     audio_dir = X.export_dir(project, X.KIND_AUDIO)
@@ -147,15 +149,47 @@ def test_export_history_dialog_marks_missing_file(tmp_path):
     X.record_export(project, path, kind=X.KIND_AUDIO, mode="Audio WAV 48kHz")
     os.remove(path)
 
-    dialog = ExportHistoryDialog(None, project)
+    panel = ExportHistoryPanel()
     try:
-        row = dialog.tree.topLevelItem(0)
+        panel.set_project(project)
+        row = panel.tree.topLevelItem(0)
         assert "(thiếu tệp)" in row.text(0)
-        assert not dialog.btn_open_file.isEnabled()
-        assert "1 tệp đã mất" in dialog.lbl_summary.text()
+        assert not panel.btn_open_file.isEnabled()
+        assert "1 tệp đã mất" in panel.lbl_summary.text()
         app.processEvents()
     finally:
-        dialog.close()
+        panel.close()
+
+
+def test_export_history_is_a_workspace_page_not_a_dialog(tmp_path):
+    """Lịch sử xuất là 1 trang trong panel bên; nút ở chân thanh bên thay chỗ nút đổi theme."""
+    app = _get_app()
+    from src.ui.components.app_shell import SidebarNav
+    from src.ui.main_window import AppWindow
+
+    win = AppWindow()
+    win.resize(1280, 800)
+    win.show()
+    try:
+        assert len(SidebarNav.PAGES) == 5
+        assert win.side_stack.count() == 5
+        # Nút đổi giao diện sáng/tối đã rời thanh bên (chỉ còn trong Cài đặt > Giao diện)
+        assert not hasattr(win.sidebar_nav, "btn_theme")
+        assert not hasattr(win.sidebar_nav, "theme_toggle_requested")
+        # Nút lịch sử xuất nằm đúng chỗ đó và mở đúng trang
+        assert hasattr(win.sidebar_nav, "btn_history")
+        win.show_workspace()
+        win._fx.flush()
+        win.sidebar_nav.btn_history.click()
+        win._fx.flush()
+        app.processEvents()
+        assert win.side_stack.currentIndex() == SidebarNav.HISTORY_PAGE
+        assert win.export_history_panel.isVisible()
+        assert win.export_history_panel._project_path == win.project_path
+        assert win.sidebar_nav.btn_history.property("active") is True
+    finally:
+        win.close()
+
 
 def test_script_save_as_defaults_into_project_exports(tmp_path, monkeypatch):
     """'Lưu kịch bản thành tệp mới' mặc định vào <dự án>/exports/subtitles, không đè tệp cũ."""

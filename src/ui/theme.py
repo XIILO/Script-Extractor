@@ -1611,26 +1611,6 @@ QLabel#panelHeaderTitle {
     background: transparent;
 }
 
-/* Nút hành động nhỏ trên header trang (vd: Lịch sử xuất) */
-QToolButton#panelHeaderBtn {
-    background-color: transparent;
-    border: 1px solid @{outline_variant};
-    border-radius: 8px;
-    padding: 0px 10px;
-    font-size: 12px;
-    font-weight: 500;
-    color: @{text_secondary};
-}
-QToolButton#panelHeaderBtn:hover {
-    background-color: @{surface_high};
-    border-color: @{primary};
-    color: @{primary};
-}
-QToolButton#panelHeaderBtn:pressed {
-    background-color: @{primary_container};
-    color: @{on_primary_container};
-}
-
 /* --- Chân panel: hành động chính của riêng trang, luôn hiện dưới nội dung cuộn --- */
 QFrame#panelFooter {
     background-color: @{surface};

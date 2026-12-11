@@ -58,21 +58,25 @@ class _NavButton(QToolButton):
 
 
 class SidebarNav(QFrame):
-    page_toggle_requested = Signal(int)   # 0 Media, 1 Kịch bản, 2 Âm thanh, 3 Dựng phim
+    page_toggle_requested = Signal(int)   # 0 Media, 1 Kịch bản, 2 Âm thanh, 3 Dựng phim, 4 Lịch sử xuất
     home_requested = Signal()
-    theme_toggle_requested = Signal()
     settings_clicked = Signal()
+
+    HISTORY_PAGE = 4
 
     PAGES = (
         ("folder_open", "Media", "Media Pool & Cấu hình AI (Shift+P / Ctrl+Alt+1)"),
         ("type", "Kịch bản", "Biên tập kịch bản (Shift+T / Ctrl+Alt+2)"),
         ("volume_2", "Âm thanh", "Trạm âm thanh (tạm khóa)"),
         ("scissors", "Dựng phim", "Dựng phim tự động (tạm khóa)"),
+        ("history", "Lịch sử xuất", "Lịch sử xuất của dự án (nút ở chân thanh bên)"),
     )
     DISABLED_PAGES = {
         2: "Trạm âm thanh (tạm khóa — đang tập trung vào Media Pool & Kịch bản)",
         3: "Dựng phim tự động (tạm khóa — đang tập trung vào Media Pool & Kịch bản)",
     }
+    # Trang chỉ mở từ nút riêng ở chân thanh bên (không có mục trong nhóm "Không gian làm việc")
+    UTILITY_PAGES = {HISTORY_PAGE}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -106,6 +110,10 @@ class SidebarNav(QFrame):
                 btn.setEnabled(False)
                 btn.setVisible(False)
                 btn.setToolTip(self.DISABLED_PAGES[idx])
+            elif idx in self.UTILITY_PAGES:
+                # Lịch sử xuất: chỉ có nút riêng ở chân thanh bên, không lặp lại trong nhóm trang
+                btn.setVisible(False)
+                btn.setToolTip(tooltip)
             else:
                 btn.clicked.connect(lambda _=False, i=idx: self.page_toggle_requested.emit(i))
             layout.addWidget(btn)
@@ -113,9 +121,11 @@ class SidebarNav(QFrame):
 
         layout.addStretch(1)
 
-        self.btn_theme = _NavButton("moon", "Giao diện tối", "", checkable=False, parent=self)
-        self.btn_theme.clicked.connect(self.theme_toggle_requested.emit)
-        layout.addWidget(self.btn_theme)
+        # Nút Lịch sử xuất chiếm đúng vị trí cũ của nút đổi giao diện sáng/tối (đổi theme nay nằm trong Cài đặt)
+        self.btn_history = _NavButton("history", "Lịch sử xuất", "Lịch sử xuất của dự án",
+                                      checkable=False, parent=self)
+        self.btn_history.clicked.connect(lambda: self.page_toggle_requested.emit(self.HISTORY_PAGE))
+        layout.addWidget(self.btn_history)
 
         self.btn_settings = _NavButton("settings", "Cài đặt", "Cài đặt hệ thống & phím tắt", checkable=False, parent=self)
         self.btn_settings.clicked.connect(self.settings_clicked.emit)
@@ -135,9 +145,8 @@ class SidebarNav(QFrame):
             lbl.setSizePolicy(sp)
 
         self.set_collapsed(True)
-        self._sync_theme_button()
         self.apply_shortcuts()
-        theme.theme_changed.connect(lambda _m: (self._sync_theme_button(), self._refresh_icons()))
+        theme.theme_changed.connect(self._refresh_icons)
 
     def apply_shortcuts(self, shortcuts: dict[str, str] | None = None):
         from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
@@ -148,6 +157,7 @@ class SidebarNav(QFrame):
 
         self.btn_home.setToolTip(f"Màn hình bắt đầu ({key_of('go_home')})")
         self.btn_settings.setToolTip(f"Cài đặt hệ thống & phím tắt ({key_of('open_settings')})")
+        self.btn_history.setToolTip("Lịch sử xuất của dự án (thư mục exports)")
         tips = (
             f"Media Pool & Cấu hình AI ({key_of('page_media')} / Ctrl+Alt+1)",
             f"Biên tập kịch bản ({key_of('page_script')} / Ctrl+Alt+2)",
@@ -164,6 +174,8 @@ class SidebarNav(QFrame):
     def set_button_checked(self, page_index: int, is_active: bool):
         if 0 <= page_index < len(self._buttons):
             self._buttons[page_index].set_active(is_active)
+        if page_index == self.HISTORY_PAGE:
+            self.btn_history.set_active(is_active)
 
     def set_settings_active(self, active: bool):
         self.btn_settings.set_active(active)
@@ -180,16 +192,11 @@ class SidebarNav(QFrame):
         self.btn_collapse.refresh_icon()
 
     def _sync_theme_button(self):
-        # Nút ghi hành động sẽ xảy ra khi bấm (đang sáng -> "Giao diện tối"), giống công tắc theme của macOS/Claude
-        dark = theme.mode == "dark"
-        self.btn_theme.icon_name = "sun" if dark else "moon"
-        self.btn_theme.label = "Giao diện sáng" if dark else "Giao diện tối"
-        self.btn_theme.setText(f"  {self.btn_theme.label}")
-        self.btn_theme.setToolTip(f"Chuyển sang {self.btn_theme.label.lower()} (lưu vào cài đặt)")
-        self.btn_theme.refresh_icon()
+        """Giữ cho tương thích cũ: nút đổi theme đã chuyển vào Cài đặt > Giao diện."""
+        return
 
     def _all_buttons(self):
-        return [self.btn_home, *self._buttons, self.btn_theme, self.btn_settings, self.btn_collapse]
+        return [self.btn_home, *self._buttons, self.btn_history, self.btn_settings, self.btn_collapse]
 
     def _refresh_icons(self):
         for btn in self._all_buttons():
