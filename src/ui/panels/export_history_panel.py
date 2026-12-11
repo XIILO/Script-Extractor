@@ -102,6 +102,9 @@ class ExportHistoryPanel(QWidget):
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         header.setStretchLastSection(False)
+        # Cột số: header canh phải cùng trục với giá trị bên dưới
+        self.tree.headerItem().setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+        self.tree.headerItem().setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
         self.tree.itemDoubleClicked.connect(self._on_item_activated)
         self.tree.itemSelectionChanged.connect(self._sync_buttons)
         root.addWidget(self.tree, 1)

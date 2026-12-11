@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import time
 from unittest.mock import patch
 
 import numpy as np
+from PySide6.QtCore import QAbstractAnimation
 from PySide6.QtWidgets import QApplication, QMenu
 
 from src.core.system_settings import SystemSettings, SystemSettingsManager
@@ -134,21 +136,30 @@ def test_single_source_rechunk_settings_page_and_compact_card():
         assert len(ws) == 1
 
         # Đổi qua lại giữa Nhịp thở / Hiển thị / Ngữ nghĩa: stack đứng đúng trục Y, không nhảy bề rộng, chiều cao co gọn
-        from PySide6.QtCore import QEventLoop, QTimer
         scroll = sys_dlg.pages.widget(RECHUNK_PAGE_INDEX)
         body = scroll.widget()
+        stack = sys_dlg._rc_mode_stack
+
+        def wait_stack_animation(timeout_s: float = 3.0) -> None:
+            """Chờ animation chuyển trang (165ms) chạy xong — thay cho sleep cứng, hết flaky khi máy tải."""
+            deadline = time.monotonic() + timeout_s
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if stack._anim.state() != QAbstractAnimation.Running:
+                    return
+                time.sleep(0.005)
+            raise AssertionError("Animation chuyển trang Rechunk không kết thúc trong 3s")
+
         snapshots = {}
         for mode_idx in (0, 1, 2):
             sys_dlg.rc_mode_group.button(mode_idx).setChecked(True)
-            loop = QEventLoop()
-            QTimer.singleShot(230, loop.quit)
-            loop.exec()
+            wait_stack_animation()
             app.processEvents()
             snapshots[mode_idx] = (
                 body.height(),
-                sys_dlg._rc_mode_stack.geometry().y(),
-                sys_dlg._rc_mode_stack.geometry().height(),
-                sys_dlg._rc_mode_stack.width(),
+                stack.geometry().y(),
+                stack.geometry().height(),
+                stack.width(),
             )
         assert snapshots[0][1] == snapshots[1][1] == snapshots[2][1]
         assert snapshots[0][3] == snapshots[1][3] == snapshots[2][3]
