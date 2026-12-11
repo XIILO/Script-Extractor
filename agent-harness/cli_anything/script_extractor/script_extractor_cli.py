@@ -16,6 +16,7 @@ from typing import Any, Callable
 import click
 
 from cli_anything.script_extractor import __version__
+from cli_anything.script_extractor.core import defaults as cli_defaults
 from cli_anything.script_extractor.core import project as proj_core
 from cli_anything.script_extractor.core import subtitle as sub_core
 from cli_anything.script_extractor.core import timeline as tl_core
@@ -591,12 +592,13 @@ def transcribe_grp() -> None:
 @click.option("--compute-type", default="int8", show_default=True, help="Compute precision (int8, float16, float32).")
 @click.option("-f", "--format", "output_format", default="srt", type=click.Choice(["srt", "vtt", "txt", "json"]), show_default=True)
 @click.option("-o", "--output", "output_path", default=None, help="Output subtitle file path.")
-@click.option("--no-vad", is_flag=True, help="Disable FireRedVAD filtering.")
+@click.option("--vad/--no-vad", "vad", default=None,
+              help="Lọc FireRedVAD (mặc định theo Cài đặt; --no-vad tắt cho riêng phiên này).")
 @click.option("--vad-threshold", type=float, default=0.50, show_default=True)
 @click.option("--min-silence-ms", type=int, default=120, show_default=True)
 @click.option("--speech-pad-ms", type=int, default=300, show_default=True)
-@click.option("--max-words", type=int, default=None, help="Số từ tối đa mỗi khối (mặc định 15, như GUI).")
-@click.option("--max-lines", type=int, default=None, help="Số dòng tối đa mỗi khối (mặc định 2, như GUI).")
+@click.option("--max-words", type=int, default=None, help="Số từ tối đa mỗi khối (mặc định theo Cài đặt → Rechunk).")
+@click.option("--max-lines", type=int, default=None, help="Số dòng tối đa mỗi khối (mặc định theo Cài đặt → Rechunk).")
 @click.option("--cpu-threads", type=int, default=None,
               help="Số luồng CPU (mặc định: số nhân thật). Luồng ảo không giúp: máy 4 nhân/8 luồng, 4 luồng nhanh hơn ~15%.")
 @click.option("--in", "--start-ms", "start_ms", type=TIME, default=None,
@@ -606,14 +608,14 @@ def transcribe_grp() -> None:
 @click.option("--lang-region", "lang_regions", multiple=True, metavar="IN-OUT:LANG",
               help="Vùng ngôn ngữ đánh dấu, lặp được (vd --lang-region 0:00-1:00:en --lang-region 1:00-1:42:vi). "
                    "Mỗi vùng chạy riêng đúng ngôn ngữ; phần xen giữa theo --language.")
-@click.option("--forced-align/--no-forced-align", "forced_align", default=True, show_default=True,
-              help="Căn chỉnh mốc từng từ chính xác (~15-25ms) mặc định bật như GUI (DTW làm dự phòng cho ngôn ngữ phi-Latin).")
+@click.option("--forced-align/--no-forced-align", "forced_align", default=None,
+              help="Căn chỉnh mốc từng từ chính xác (~15-25ms); mặc định theo Cài đặt → Rechunk (DTW dự phòng cho ngôn ngữ phi-Latin).")
 @click.option("--prompt", "initial_prompt", default="",
               help="Từ khoá / tên riêng / thuật ngữ gợi ý nhận dạng chính xác hơn.")
 @click.option("--offset-start-ms", type=int, default=None,
-              help="Dời điểm bắt đầu mỗi khối (ms). Mặc định 0; âm = hiện sớm hơn.")
+              help="Dời điểm bắt đầu mỗi khối (ms; mặc định theo Cài đặt → Rechunk). Âm = hiện sớm hơn.")
 @click.option("--offset-end-ms", type=int, default=None,
-              help="Dời điểm kết thúc mỗi khối (ms). Mặc định +2000 như GUI; dương = giữ lâu hơn.")
+              help="Dời điểm kết thúc mỗi khối (ms; mặc định theo Cài đặt → Rechunk). Dương = giữ lâu hơn.")
 @click.pass_context
 @_guard
 def transcribe_run_cmd(
@@ -625,22 +627,36 @@ def transcribe_run_cmd(
     compute_type: str,
     output_format: str,
     output_path: str | None,
-    no_vad: bool,
+    vad: bool | None,
     vad_threshold: float,
     min_silence_ms: int,
     speech_pad_ms: int,
-    max_words: int,
-    max_lines: int,
+    max_words: int | None,
+    max_lines: int | None,
     cpu_threads: int,
     start_ms: int | None,
     end_ms: int | None,
     lang_regions: tuple[str, ...],
-    forced_align: bool,
+    forced_align: bool | None,
     initial_prompt: str,
     offset_start_ms: int | None,
     offset_end_ms: int | None,
 ) -> None:
     """Transcribe audio/video with Whisper and emit the result JSON."""
+    # Tham số không truyền tay -> lấy theo Cài đặt của app (user đổi settings là CLI đổi theo).
+    defaults = cli_defaults.transcribe_defaults()
+    if max_words is None:
+        max_words = defaults["max_words"]
+    if max_lines is None:
+        max_lines = defaults["max_lines"]
+    if offset_start_ms is None:
+        offset_start_ms = defaults["offset_start_ms"]
+    if offset_end_ms is None:
+        offset_end_ms = defaults["offset_end_ms"]
+    if forced_align is None:
+        forced_align = bool(defaults["forced_align"])
+    vad_filter = bool(defaults["vad"]) if vad is None else bool(vad)
+
     regions = []
     for spec in lang_regions:
         # "IN-OUT:LANG": tách LANG ở dấu ':' cuối, IN/OUT ở dấu '-' (timecode có thể chứa ':')
@@ -657,7 +673,7 @@ def transcribe_run_cmd(
         compute_type=compute_type,
         output_format=output_format,
         output_path=output_path,
-        vad_filter=not no_vad,
+        vad_filter=vad_filter,
         vad_threshold=vad_threshold,
         min_silence_ms=min_silence_ms,
         speech_pad_ms=speech_pad_ms,
@@ -1350,17 +1366,20 @@ def sub_inspect_acoustics_cmd(
 
 
 @subtitle_grp.command("snap")
-# 800ms khớp nút Snap của GUI và extension Premiere (SubtitleDocumentService mặc định cũng 800)
-@click.option("--gap-ms", type=int, default=800, show_default=True)
-@click.option("--mode", type=click.Choice(["out", "in", "center"]), default="out", show_default=True,
-              help="Mép được kéo: out = đuôi khối trước, in = đầu khối sau, center = chia đôi khoảng hở.")
+# Mặc định lấy theo Cài đặt của app (snap_gap_ms / snap_mode); truyền cờ để đổi riêng phiên này
+@click.option("--gap-ms", type=int, default=None, help="Ngưỡng nối khít (ms; mặc định theo Cài đặt).")
+@click.option("--mode", type=click.Choice(["out", "in", "center"]), default=None,
+              help="Mép được kéo: out = đuôi khối trước, in = đầu khối sau, center = chia đôi khoảng hở (mặc định theo Cài đặt).")
 @_range_options
 @_save_options
 @click.pass_context
 @_guard
-def sub_snap_cmd(ctx: click.Context, gap_ms: int, mode: str, start_ms, end_ms, marker_idx,
+def sub_snap_cmd(ctx: click.Context, gap_ms: int | None, mode: str | None, start_ms, end_ms, marker_idx,
                  save_path: str | None, in_place: bool) -> None:
     """Snap block boundaries so blocks do not overlap."""
+    defaults = cli_defaults.snap_defaults()
+    gap_ms = defaults["gap_ms"] if gap_ms is None else gap_ms
+    mode = defaults["mode"] if mode is None else mode
     targets, scope = _scope(ctx, start_ms, end_ms, marker_idx)
     res = sub_core.snap_blocks(ctx.obj["session"], gap_ms=gap_ms, mode=mode, target_indices=targets) | scope
     _persist_subtitles(ctx, res, save_path, in_place)
@@ -1387,8 +1406,9 @@ def sub_clean_cmd(ctx: click.Context, no_fillers: bool, no_hallucinations: bool,
 @subtitle_grp.command("rechunk")
 @click.option("--method", type=click.Choice(["smart", "text", "llm"]), default=None,
               help="smart = nhịp thở theo audio; text = chuẩn hiển thị (số từ/dòng/CPS); llm = ngắt theo nghĩa. "
-                   "Mặc định: theo --use-settings, hoặc smart nếu có --audio, ngược lại text.")
-@click.option("--use-settings", is_flag=True, help="Nạp toàn bộ cấu hình mặc định từ Cài đặt → Rechunk của GUI.")
+                   "Mặc định: theo Cài đặt → Rechunk (mode).")
+@click.option("--use-settings", is_flag=True,
+              help="Giữ để tương thích: CLI luôn nạp cấu hình Rechunk từ Cài đặt trước, cờ này không còn cần thiết.")
 @click.option("--audio", "audio_paths", multiple=True, help="File audio/video gốc (bắt buộc với smart, cần cho --scene-cut và --forced-align).")
 @click.option("--preset", type=click.Choice(["shorts", "youtube", "netflix"]), default=None,
               help="[text] Bộ chuẩn hiển thị có sẵn; các tuỳ chọn số cụ thể vẫn ghi đè được.")
@@ -1396,7 +1416,7 @@ def sub_clean_cmd(ctx: click.Context, no_fillers: bool, no_hallucinations: bool,
 @click.option("--max-lines", type=int, default=None, help="[text/llm] Số dòng tối đa (mặc định 2).")
 @click.option("--max-chars-per-line", type=int, default=None, help="[text/llm] Ký tự mỗi dòng (mặc định 42, 0 = không giới hạn).")
 @click.option("--no-punctuation", is_flag=True, help="[text] Không ưu tiên ngắt ở dấu câu.")
-@click.option("--pause-ms", type=int, default=None, help="[smart] Khoảng nghỉ tối thiểu giữa cụm từ (mặc định 120, hoặc theo --use-settings).")
+@click.option("--pause-ms", type=int, default=None, help="[smart] Khoảng nghỉ tối thiểu giữa cụm từ (mặc định theo Cài đặt).")
 @click.option("--drop-ratio", type=float, default=None, help="[smart] Độ sụt năng lượng (0..1; mặc định 0.45).")
 @click.option("--hybrid-max-words", type=int, default=None, help="[smart] Trần số từ, quá thì chẻ mềm (0 = không giới hạn).")
 @click.option("--merge-runs/--no-merge-runs", "merge_runs", default=None, help="[smart] Gộp các khối liền mạch rồi ngắt lại từ đầu.")
@@ -1433,11 +1453,11 @@ def sub_rechunk_cmd(ctx: click.Context, method: str | None, use_settings: bool, 
     from src.services.subtitle_document_service import SubtitleDocumentService
     from src.core.system_settings import SystemSettingsManager
 
-    cfg_base: dict[str, Any] = {}
-    if use_settings:
-        cfg_base = SystemSettingsManager().get_rechunk_config(has_audio=bool(audio_paths), vad_available=True, mms_available=True)
+    cfg_base: dict[str, Any] = SystemSettingsManager().get_rechunk_config(
+        has_audio=bool(audio_paths), vad_available=True, mms_available=True
+    )
 
-    method = method or (cfg_base.get("mode") if use_settings else None) or ("smart" if audio_paths else "text")
+    method = method or cfg_base.get("mode") or ("smart" if audio_paths else "text")
     if preset and method != "text":
         raise click.UsageError("--preset chỉ dùng với --method text.")
 
@@ -1449,7 +1469,7 @@ def sub_rechunk_cmd(ctx: click.Context, method: str | None, use_settings: bool, 
     eff_snap_gap = int(snap_gap_ms) if snap_gap_ms is not None else int(cfg_base.get("snap_gap_ms", 800))
     eff_snap_mode = snap_mode or str(cfg_base.get("snap_mode", "out") or "out")
 
-    cpl = (int(cfg_base.get("max_chars_per_line", 42) or 42) if use_settings else 42) if max_chars_per_line is None else max_chars_per_line
+    cpl = (int(cfg_base.get("max_chars_per_line", 42) or 42)) if max_chars_per_line is None else max_chars_per_line
     # Quy đổi tham số giống ScriptEditorPanel._apply_rechunk để CLI cho cùng kết quả với GUI
     if method == "smart":
         params: dict[str, Any] = dict(

@@ -369,10 +369,10 @@ def _invoke(args, obj=None):
 def test_mutation_without_save_warns_and_in_place_writes(tmp_path):
     import json
     srt = _make_srt(str(tmp_path / "in.srt"))
-    r = _invoke(["--json", "--subtitle", srt, "subtitle", "snap"])
+    r = _invoke(["--json", "--subtitle", srt, "subtitle", "snap", "--mode", "out", "--gap-ms", "800"])
     assert r.exit_code == 0 and json.loads(r.output)["saved"] is None
 
-    r = _invoke(["--json", "--subtitle", srt, "subtitle", "snap", "--in-place"])
+    r = _invoke(["--json", "--subtitle", srt, "subtitle", "snap", "--mode", "out", "--gap-ms", "800", "--in-place"])
     assert r.exit_code == 0
     with open(srt, encoding="utf-8") as f:
         assert "00:00:01,600\nhello world" in f.read()
@@ -1414,7 +1414,7 @@ def test_rechunk_text_single_word_preserves_mms_timings_and_short_words(tmp_path
     out_1w = str(tmp_path / "one_word.json")
     r = _invoke([
         "--json", "--subtitle", str(src), "subtitle", "rechunk",
-        "--method", "text", "--max-words", "1", "--max-lines", "1", "-o", out_1w,
+        "--method", "text", "--max-words", "1", "--max-lines", "1", "--no-auto-snap", "-o", out_1w,
     ])
     assert r.exit_code == 0, r.output
     res = json.loads(r.output)
@@ -1436,3 +1436,46 @@ def test_rechunk_text_single_word_preserves_mms_timings_and_short_words(tmp_path
 
 
 
+
+
+def test_cli_defaults_follow_app_settings(monkeypatch):
+    """Mặc định CLI đọc từ settings của app: user đổi Cài đặt là CLI đổi theo."""
+    from cli_anything.script_extractor.core import defaults
+
+    class _S:
+        rechunk_config = {
+            "max_words": 9, "max_lines": 3, "offset_start_ms": 10, "offset_end_ms": -50,
+            "use_mms_align": False, "use_vad_pacing": False,
+        }
+        snap_gap_ms = 450
+        snap_mode = "center"
+
+    monkeypatch.setattr(defaults, "_settings", lambda: _S())
+    assert defaults.transcribe_defaults() == {
+        "max_words": 9, "max_lines": 3, "offset_start_ms": 10, "offset_end_ms": -50,
+        "forced_align": False, "vad": False,
+    }
+    assert defaults.snap_defaults() == {"gap_ms": 450, "mode": "center"}
+
+
+def test_cli_defaults_fallback_when_settings_unavailable(monkeypatch):
+    """Không đọc được settings -> dùng mặc định an toàn, không làm hỏng lệnh CLI."""
+    from cli_anything.script_extractor.core import defaults
+
+    monkeypatch.setattr(defaults, "_settings", lambda: None)
+    d = defaults.transcribe_defaults()
+    assert d["max_words"] == 15 and d["max_lines"] == 2
+    assert d["offset_end_ms"] == 0 and d["vad"] is True
+    assert defaults.snap_defaults() == {"gap_ms": 800, "mode": "out"}
+
+
+def test_cli_defaults_reject_invalid_snap_mode(monkeypatch):
+    from cli_anything.script_extractor.core import defaults
+
+    class _S:
+        rechunk_config = {}
+        snap_gap_ms = "abc"
+        snap_mode = "lung"
+
+    monkeypatch.setattr(defaults, "_settings", lambda: _S())
+    assert defaults.snap_defaults() == {"gap_ms": 800, "mode": "out"}
