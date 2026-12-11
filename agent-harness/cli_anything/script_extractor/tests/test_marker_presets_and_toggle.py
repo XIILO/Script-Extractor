@@ -131,3 +131,36 @@ def test_timeline_context_menu_no_default_highlight_and_disabled_track_entry():
     assert actions, "menu phải còn mục Track thay vì biến mất"
     assert not actions[-1].isEnabled(), "không trỏ đúng track thì phải xám"
     assert "Track" in actions[-1].text()
+
+
+def test_timeline_central_menu_lists_every_group_and_greys_missing_targets():
+    """Timeline chỉ có MỘT menu: đủ nhóm lệnh, mục thiếu đối tượng vẫn hiện nhưng xám."""
+    from PySide6.QtWidgets import QMenu
+
+    from src.core.sequence import Sequence
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+
+    app = QApplication.instance() or QApplication([])
+    canvas = VisualTimelineCanvas()
+    try:
+        canvas.resize(1000, 360)
+        canvas.set_sequence(Sequence("T"))
+        canvas.show()
+        app.processEvents()
+
+        menu = QMenu()
+        canvas._populate_central_menu(
+            menu, x=10, y=10, click_ms=1000, track=None, hit=None,
+            block_idx=-1, hit_marker=None, in_active_io=False,
+        )
+        texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+        disabled = [a.text() for a in menu.actions() if not a.isSeparator() and not a.isEnabled()]
+
+        assert "Vùng In/Out" in texts                       # nhóm In/Out luôn có mặt
+        assert any(t.startswith("Track (") for t in disabled)
+        assert any(t.startswith("Clip (") for t in disabled)
+        assert any(t.startswith("Phụ đề (") for t in disabled)
+        # Thứ tự cố định: In/Out trước Track
+        assert texts.index("Vùng In/Out") < next(i for i, t in enumerate(texts) if t.startswith("Track ("))
+    finally:
+        canvas.close()

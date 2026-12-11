@@ -2494,7 +2494,7 @@ class VisualTimelineCanvas(QWidget):
         from src.ui.icons import get_icon
         presets = self._marker_presets()
         sub = QMenu(f"Preset marker vùng ({len(presets)})" if presets else "Preset marker vùng (trống)", mk_sub)
-        sub.setIcon(get_icon("tag", "#48484a"))
+        sub.setIcon(get_icon("tag", "text_secondary"))
         mk_sub.addMenu(sub)
         for p in presets:
             act = sub.addAction(p["name"], lambda p=p: self._notify_if(self.apply_marker_preset(p)))
@@ -2565,10 +2565,10 @@ class VisualTimelineCanvas(QWidget):
             act_merge.setEnabled(can_merge)
             mk_sub.addSeparator()
 
-        mk_sub.addAction(get_icon("edit", "#48484a"), "Sửa marker..." if not is_locked else "Sửa marker (đang khoá)",
+        mk_sub.addAction(get_icon("edit", "text_secondary"), "Sửa marker..." if not is_locked else "Sửa marker (đang khoá)",
                          lambda: self.edit_marker(m, clip, g1, g2)).setEnabled(not is_locked)
         mk_sub.addAction(
-            get_icon("unlock" if m.get("locked") else "lock", "warning" if m.get("locked") else "#48484a"),
+            get_icon("unlock" if m.get("locked") else "lock", "warning" if m.get("locked") else "text_secondary"),
             "Mở khoá marker" if m.get("locked") else "Khoá marker",
             lambda: self.toggle_marker_locked(m, clip),
         )
@@ -2580,14 +2580,14 @@ class VisualTimelineCanvas(QWidget):
             ) or next((c for c in self.sequence.all_clips() if c["start_ms"] <= g1 and g2 <= c["end_ms"]), None)
             if host_clip is not None and not self._is_clip_locked(host_clip):
                 act_attach = mk_sub.addAction(
-                    get_icon("link", "#48484a"),
+                    get_icon("link", "text_secondary"),
                     f"Gắn vào clip {host_clip.get('name', '')} (Sync theo clip)",
                     lambda c=host_clip: self.attach_marker_to_clip(m, c),
                 )
                 act_attach.setEnabled(not is_locked)
         else:
             act_detach = mk_sub.addAction(
-                get_icon("link", "#48484a"),
+                get_icon("link", "text_secondary"),
                 "Tách ra dải Marker (Sequence)",
                 lambda: self.detach_marker_to_sequence(m, clip),
             )
@@ -2619,7 +2619,7 @@ class VisualTimelineCanvas(QWidget):
             has_a1_mk = bool(self._clips_in_scope(g1, g2, clips=self.sequence.audio_main.clips))
             note_prompt = (m.get("note") or "").strip()
             act_mk_gen = mk_sub.addAction(
-                get_icon("sparkles", "#48484a"),
+                get_icon("sparkles", "text_secondary"),
                 "Tạo phụ đề vùng marker này" if has_a1_mk else "Tạo phụ đề vùng marker này (không chạm clip A1)",
                 lambda p=note_prompt: self.generate_marker_region_requested.emit(g1, g2, p),
             )
@@ -2629,18 +2629,18 @@ class VisualTimelineCanvas(QWidget):
         if multi_n > 1:
             any_unlocked = any(not self._is_marker_locked(sm, sc) for sm, sc in self.selected_markers)
             act_del = mk_sub.addAction(
-                get_icon("trash", "#48484a"),
+                get_icon("trash", "text_secondary"),
                 f"Xoá {multi_n} marker đã chọn\tDelete",
                 self.delete_selection,
             )
             act_del.setEnabled(any_unlocked)
         else:
-            act_del = mk_sub.addAction(get_icon("trash", "#48484a"), "Xoá marker\tDelete", lambda: self._delete_marker(m, clip))
+            act_del = mk_sub.addAction(get_icon("trash", "text_secondary"), "Xoá marker\tDelete", lambda: self._delete_marker(m, clip))
             act_del.setEnabled(not is_locked)
 
         if clip is None:
             lane_sub = QMenu("Dải Marker", menu)
-            lane_sub.setIcon(get_icon("link", "#48484a"))
+            lane_sub.setIcon(get_icon("link", "text_secondary"))
             lane_enabled = bool(getattr(self.sequence, "markers_enabled", True))
             lane_sub.addAction(
                 get_icon("eye" if lane_enabled else "eye_off", "text_secondary" if lane_enabled else "text_muted"),
@@ -3511,7 +3511,7 @@ class VisualTimelineCanvas(QWidget):
 
         target_menu = menu if inline_primary else QMenu("Biên tập phụ đề", menu)
         if not inline_primary:
-            target_menu.setIcon(get_icon("file_text", "#48484a"))
+            target_menu.setIcon(get_icon("file_text", "text_secondary"))
 
         scopes = self.build_caption_scopes(main_clips)
         in_out = scopes["in_out"]
@@ -3535,13 +3535,13 @@ class VisualTimelineCanvas(QWidget):
                 target_menu.addSeparator()
             if main_clips and clip_blocks and clip_blocks != self.selected_blocks:
                 target_menu.addAction(
-                    get_icon("check_square", "#48484a"),
+                    get_icon("check_square", "text_secondary"),
                     f"Chọn {len(clip_blocks)} câu thuộc clip đang chọn",
                     lambda: self._set_selection(list(self.selected_clips), set(clip_blocks)),
                 )
             if has_io and in_out and in_out != self.selected_blocks:
                 target_menu.addAction(
-                    get_icon("check_square", "#48484a"),
+                    get_icon("check_square", "text_secondary"),
                     f"Chọn {len(in_out)} câu trong vùng In/Out",
                     lambda: self._set_selection(list(self.selected_clips), set(in_out)),
                 )
@@ -3585,7 +3585,7 @@ class VisualTimelineCanvas(QWidget):
 
         if has_a1_in_io:
             lang_sub = QMenu("Gán ngôn ngữ", target_menu)
-            lang_sub.setIcon(get_icon("globe", "#48484a"))
+            lang_sub.setIcon(get_icon("globe", "text_secondary"))
             target_menu.addMenu(lang_sub)
             seen = set()
             for label, code in [("Tự động từng đoạn", LANGUAGE_MULTI)] + [(k, v) for k, v in LANGUAGES.items() if v]:
@@ -3603,7 +3603,7 @@ class VisualTimelineCanvas(QWidget):
                 "Gán ngôn ngữ (chưa đặt I/O)" if not has_io
                 else "Gán ngôn ngữ (không chạm A1)"
             )
-            act_lang = target_menu.addAction(get_icon("globe", "#48484a"), lang_lbl)
+            act_lang = target_menu.addAction(get_icon("globe", "text_secondary"), lang_lbl)
             act_lang.setEnabled(False)
 
         mk_locked = bool(getattr(self.sequence, "markers_locked", False))
@@ -3613,7 +3613,7 @@ class VisualTimelineCanvas(QWidget):
             else "Tạo marker vùng (chưa đặt I/O)"
         )
         act_mk = target_menu.addAction(
-            get_icon("tag", "#48484a"),
+            get_icon("tag", "text_secondary"),
             mk_lbl,
             lambda: self.add_marker(use_in_out=True),
         )
@@ -3622,7 +3622,7 @@ class VisualTimelineCanvas(QWidget):
         presets = self._marker_presets()
         if presets:
             preset_menu = QMenu("Tạo marker vùng từ preset", target_menu)
-            preset_menu.setIcon(get_icon("tag", "#48484a"))
+            preset_menu.setIcon(get_icon("tag", "text_secondary"))
             preset_menu.setEnabled(has_io and not mk_locked)
             target_menu.addMenu(preset_menu)
             for p in presets:
@@ -3632,7 +3632,7 @@ class VisualTimelineCanvas(QWidget):
         if has_marks:
             target_menu.addSeparator()
             clear_menu = QMenu("Xoá điểm In/Out", target_menu)
-            clear_menu.setIcon(get_icon("trash", "#48484a"))
+            clear_menu.setIcon(get_icon("trash", "text_secondary"))
             target_menu.addMenu(clear_menu)
             act_clr_in = clear_menu.addAction("Xoá điểm In", self.clear_mark_in)
             act_clr_in.setEnabled(self.mark_in is not None)
@@ -3671,7 +3671,7 @@ class VisualTimelineCanvas(QWidget):
         any_enabled = can_io or can_all or bool(clip_paths)
 
         root = QMenu("Tạo phụ đề" if any_enabled else "Tạo phụ đề (chưa có clip A1)", parent_menu)
-        root.setIcon(get_icon("file_text", "primary" if any_enabled else "#48484a"))
+        root.setIcon(get_icon("file_text", "primary" if any_enabled else "text_secondary"))
         root.setEnabled(any_enabled)
         parent_menu.addMenu(root)
 
@@ -3707,7 +3707,7 @@ class VisualTimelineCanvas(QWidget):
         has_io = self.has_in_out()
         span = f"{self.mark_in / 1000:.1f}s – {self.mark_out / 1000:.1f}s" if has_io else ""
         io_menu = self._object_menu(menu, f"Vùng In/Out ({span})" if has_io else "Vùng In/Out",
-                                    get_icon("scissors", "primary" if has_io else "#48484a"), inline)
+                                    get_icon("scissors", "primary" if has_io else "text_secondary"), inline)
         self._populate_in_out_actions(io_menu, click_ms=click_ms)
 
     def _add_track_submenu(self, menu, track, inline: bool = False):
@@ -3722,7 +3722,7 @@ class VisualTimelineCanvas(QWidget):
 
         kind_lbl = TRACK_LABEL.get(track.kind, track.kind)
         tr_menu = self._object_menu(menu, f"Track {track.name} ({kind_lbl})",
-                                    get_icon("lock" if track.locked else "layers", "warning" if track.locked else "#48484a"),
+                                    get_icon("lock" if track.locked else "layers", "warning" if track.locked else "text_secondary"),
                                     inline)
 
         tr_menu.addAction(
@@ -3753,7 +3753,7 @@ class VisualTimelineCanvas(QWidget):
     def _add_marker_lane_submenu(self, menu, inline: bool = False):
         from src.ui.icons import get_icon
 
-        mk = self._object_menu(menu, "Dải Marker", get_icon("tag", "#48484a"), inline)
+        mk = self._object_menu(menu, "Dải Marker", get_icon("tag", "text_secondary"), inline)
         mk_enabled = bool(getattr(self.sequence, "markers_enabled", True))
         mk_locked = bool(getattr(self.sequence, "markers_locked", False))
         can_add_mk = mk_enabled and (not mk_locked) and (self.duration_ms > 0)
@@ -3932,8 +3932,8 @@ class VisualTimelineCanvas(QWidget):
             # Toàn bộ timeline thì 2 cách như nhau nên chỉ 1 mục. Lựa chọn lần trước đứng đầu (nhớ trong phiên).
             partial = block_indices is not None or (in_ms is not None and out_ms is not None)
             first_ms = self._first_caption_ms(in_ms=in_ms, out_ms=out_ms, block_indices=block_indices) if partial else None
-            icon_cap = get_icon("file_text", "primary" if can_cap else "#48484a")
-            icon_mms = get_icon("sparkles", "primary" if can_cap else "#48484a")
+            icon_cap = get_icon("file_text", "primary" if can_cap else "text_secondary")
+            icon_mms = get_icon("sparkles", "primary" if can_cap else "text_secondary")
 
             def _add_caption_format_menu(label: str, fmt: str, icon):
                 if not partial or first_ms is None:
@@ -3979,14 +3979,14 @@ class VisualTimelineCanvas(QWidget):
                 self.export_media_requested.emit(mode, in_ms, out_ms, clips)
 
             sub_vid = QMenu(f"Xuất Video{media_state}...", exp_menu)
-            sub_vid.setIcon(get_icon("video", "primary" if (can_media and has_video) else "#48484a"))
+            sub_vid.setIcon(get_icon("video", "primary" if (can_media and has_video) else "text_secondary"))
             sub_vid.setEnabled(can_media and has_video)
             exp_menu.addMenu(sub_vid)
             sub_vid.addAction("Có tiếng (gốc)", lambda: emit_media("media_copy"))
             sub_vid.addAction("Không tiếng", lambda: emit_media("video_only"))
 
             sub_aud = QMenu(f"Xuất Audio{media_state}...", exp_menu)
-            sub_aud.setIcon(get_icon("volume_2", "primary" if can_media else "#48484a"))
+            sub_aud.setIcon(get_icon("volume_2", "primary" if can_media else "text_secondary"))
             sub_aud.setEnabled(can_media)
             exp_menu.addMenu(sub_aud)
             sub_aud.addAction("Gốc (Stream Copy)", lambda: emit_media("audio_copy"))
@@ -4009,7 +4009,7 @@ class VisualTimelineCanvas(QWidget):
             else:
                 all_lbl = "Xuất toàn bộ (vùng không có video)"
             act_all = exp_menu.addAction(
-                get_icon("scissors", "primary" if can_all else "#48484a"),
+                get_icon("scissors", "primary" if can_all else "text_secondary"),
                 all_lbl,
                 lambda: self.export_clip_with_captions_requested.emit(in_ms, out_ms, clips),
             )
@@ -4027,7 +4027,7 @@ class VisualTimelineCanvas(QWidget):
         else:
             span = "toàn timeline"
         root_exp = QMenu(f"Xuất ({span})" if has_any_content else "Xuất (chưa có nội dung)", menu)
-        root_exp.setIcon(get_icon("save", "primary" if has_any_content else "#48484a"))
+        root_exp.setIcon(get_icon("save", "primary" if has_any_content else "text_secondary"))
         root_exp.setEnabled(has_any_content)
         menu.addMenu(root_exp)
 
@@ -4062,7 +4062,7 @@ class VisualTimelineCanvas(QWidget):
             counts[lang] = counts.get(lang, 0) + 1
 
         reg = QMenu("Vùng ngôn ngữ đã đánh dấu", menu)
-        reg.setIcon(get_icon("globe", "#48484a"))
+        reg.setIcon(get_icon("globe", "text_secondary"))
         menu.addMenu(reg)
         reg.addAction(
             f"Tạo phụ đề mọi vùng ({sum(counts.values())} vùng, {len(paths)} clip)",
@@ -4079,7 +4079,7 @@ class VisualTimelineCanvas(QWidget):
         if clips:
             lo, hi = min(c["start_ms"] for c in clips), max(c["end_ms"] for c in clips)
             reg.addAction(
-                get_icon("trash", "#48484a"),
+                get_icon("trash", "text_secondary"),
                 f"Xoá mọi vùng ngôn ngữ đã đánh dấu ({len(paths)} clip)",
                 lambda: self.language_region_requested.emit(int(lo), int(hi), None),
             )
@@ -4141,44 +4141,12 @@ class VisualTimelineCanvas(QWidget):
             pass
 
     def contextMenuEvent(self, event):
+        """Chuột phải trên timeline: MỘT menu trung tâm cho mọi đối tượng (xem _populate_central_menu)."""
         self.setFocus(Qt.MouseFocusReason)  # Ctrl+Z sau thao tác menu phải hoàn tác timeline
-        if self._edit_locked:
-            from PySide6.QtWidgets import QMenu
-            menu = QMenu(self)
-            act_lock = menu.addAction(self._edit_lock_reason or "Đang xử lý AI — tạm khoá chỉnh sửa timeline")
-            act_lock.setEnabled(False)
-            if self.sub_blocks or self._clips_in_scope():
-                menu.addSeparator()
-                self._add_timeline_export_menu(menu)
-            self._finalize_menu(menu)
-            menu.exec(event.globalPos())
-            return
         self.edit_begin.emit()
         x, y = event.pos().x(), event.pos().y()
         hit_marker = self._marker_at(x, y)
-        if hit_marker is not None:
-            from PySide6.QtWidgets import QMenu
-            self._set_selection([], set())
-            if not self._is_marker_selected(hit_marker[0]):
-                self._set_selected_markers([(hit_marker[0], hit_marker[1])])
-            self.update()
-            menu = QMenu(self)
-            self._add_marker_menu(menu, hit_marker)
-            self._finalize_menu(menu)
-            menu.exec(event.globalPos())
-            return
-        if self.RULER_HEIGHT < y <= self.HEADER_HEIGHT and self.selected_markers:
-            from PySide6.QtWidgets import QMenu
-            sm, sc = self.selected_markers[-1]
-            s_ms, e_ms = self._marker_global_span(sm, sc)
-            menu = QMenu(self)
-            self._add_marker_menu(menu, (sm, sc, s_ms, e_ms, "body"))
-            self._finalize_menu(menu)
-            menu.exec(event.globalPos())
-            return
         clicked_track = self.track_at(y)
-        if clicked_track is not None and clicked_track.kind == "caption" and clicked_track is not self._active_caption_track():
-            self.focus_caption_track(clicked_track)
         hit = self._clip_at(x, y)
         block_idx = self._hit_test_sub_body(x, y)
         click_ms = max(0, min(self.duration_ms, int(self._ms_at(x)))) if self.duration_ms > 0 else None
@@ -4187,42 +4155,64 @@ class VisualTimelineCanvas(QWidget):
             and click_ms is not None
             and self.mark_in <= click_ms <= self.mark_out
         )
-        if not hit and block_idx == -1:
-            from PySide6.QtWidgets import QMenu
-            menu = QMenu(self)
-            track = clicked_track
-            if y <= self.RULER_HEIGHT:
-                # Thước đo: lệnh của vùng In/Out (đối tượng vừa bấm) đứng trước, rồi nhóm Xuất, rồi dải Marker.
-                self._add_in_out_submenu(menu, click_ms=click_ms, inline=in_active_io)
-                self._add_timeline_export_menu(menu)
-                self._add_marker_lane_submenu(menu, inline=not in_active_io)
-            else:
-                # Chỗ trống trên track: lệnh của Track nằm thẳng cấp 1; Xuất / In/Out / Marker / Vùng ngôn ngữ là menu con
-                if track is not None and track.kind == "caption" and self._clipboard and self._clipboard.get("kind") == "captions":
-                    act_paste = menu.addAction(
-                        f"Dán phụ đề vào {track.name} tại playhead\tCtrl+V",
-                        self._trigger_paste_from_menu,
-                    )
-                    act_paste.setEnabled(not getattr(track, "locked", False) and not self._is_track_disabled(track))
-                    menu.addSeparator()
-                self._add_track_submenu(menu, track, inline=True)
-                self._add_timeline_export_menu(menu)
-                self._add_in_out_submenu(menu, click_ms=click_ms)
-                self._add_marker_lane_submenu(menu)
-                self._add_language_regions_menu(menu)
-            self._finalize_menu(menu)
-            menu.exec(event.globalPos())
-            return
 
-        # Như Premiere: chuột phải lên mục chưa chọn thì chọn riêng mục đó; lên mục đã chọn thì giữ cả vùng chọn
-        if hit and not self._is_selected(hit[0]):
+        # Chọn đúng đối tượng dưới con trỏ (giữ hành vi cũ: mục chưa chọn thì chọn riêng, đã chọn thì giữ vùng)
+        if hit_marker is not None:
+            self._set_selection([], set())
+            if not self._is_marker_selected(hit_marker[0]):
+                self._set_selected_markers([(hit_marker[0], hit_marker[1])])
+            self.update()
+        elif hit and not self._is_selected(hit[0]):
             self._set_selection([hit[0]], set())
         elif block_idx != -1 and block_idx not in self.selected_blocks:
             self._set_selection([], {block_idx})
 
+        if clicked_track is not None and clicked_track.kind == "caption" and clicked_track is not self._active_caption_track():
+            self.focus_caption_track(clicked_track)
+
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        self._populate_central_menu(
+            menu, x=x, y=y, click_ms=click_ms, track=clicked_track,
+            hit=hit, block_idx=block_idx, hit_marker=hit_marker, in_active_io=in_active_io,
+        )
+        self._finalize_menu(menu)
+        menu.exec(event.globalPos())
+
+    def _populate_central_menu(self, menu, *, x, y, click_ms, track, hit, block_idx, hit_marker, in_active_io):
+        """Dựng menu chuột phải DUY NHẤT của timeline.
+
+        Nguyên tắc: mọi nhóm lệnh đều có mặt theo cùng một thứ tự; nhóm không có đối tượng thì
+        hiện một mục xám nêu lý do, để menu không co giãn khác nhau tùy chỗ bấm.
+        """
         from PySide6.QtWidgets import QMenu
         from src.ui.icons import get_icon
-        menu = QMenu(self)
+
+        # 0. Đang khoá chỉnh sửa (AI chạy) -> báo lý do ngay đầu menu
+        if self._edit_locked:
+            act_lock = menu.addAction(self._edit_lock_reason or "Đang xử lý AI — tạm khoá chỉnh sửa timeline")
+            act_lock.setEnabled(False)
+            menu.addSeparator()
+
+        # 1. Marker ngay dưới con trỏ
+        if hit_marker is not None:
+            self._add_marker_menu(menu, hit_marker)
+            menu.addSeparator()
+
+        # 2. Dán phụ đề đang có trong clipboard
+        if self._clipboard and self._clipboard.get("kind") == "captions":
+            act_paste = menu.addAction(
+                "Dán phụ đề tại playhead\tCtrl+V",
+                self._trigger_paste_from_menu,
+            )
+            active_cap = self._active_caption_track()
+            act_paste.setEnabled(
+                active_cap is not None
+                and not getattr(active_cap, "locked", False)
+                and not self._is_track_disabled(active_cap)
+            )
+            menu.addSeparator()
+
         clips = list(self.selected_clips)
         main_clips = self.selected_audio_main_clips()
         blocks = sorted(self.selected_blocks)
@@ -4242,7 +4232,7 @@ class VisualTimelineCanvas(QWidget):
             any_clip_unlocked = any(not self._is_clip_locked(c) and not self._is_clip_disabled(c) for c in clips)
             current = clip_speed(clips[0])
             sub_sp = clip_menu.addMenu(f"Tốc độ ({current:g}x)" if any_clip_unlocked else f"Tốc độ ({current:g}x — khoá/tắt)")
-            sub_sp.setIcon(get_icon("zap", "#48484a"))
+            sub_sp.setIcon(get_icon("zap", "text_secondary"))
             sub_sp.setEnabled(any_clip_unlocked)
             for sp in self.SPEED_PRESETS:
                 act = sub_sp.addAction(f"{sp:g}x", lambda v=sp: self.clip_speed_requested.emit(clips, v))
@@ -4253,7 +4243,7 @@ class VisualTimelineCanvas(QWidget):
 
             any_main_unlocked = bool(main_clips) and any(not self._is_clip_locked(c) and not self._is_clip_disabled(c) for c in main_clips)
             sub_link = QMenu("Liên kết phụ đề", clip_menu)
-            sub_link.setIcon(get_icon("link", "#48484a"))
+            sub_link.setIcon(get_icon("link", "text_secondary"))
             act_link = sub_link.addAction("Liên kết với clip", lambda: self.link_requested.emit(main_clips, blocks, True))
             act_unlink = sub_link.addAction("Huỷ liên kết", lambda: self.link_requested.emit(main_clips, blocks, False))
             act_link.setEnabled(any_main_unlocked and (bool(blocks) or any(c.get("captions_linked") is False for c in main_clips)))
@@ -4266,7 +4256,7 @@ class VisualTimelineCanvas(QWidget):
             if clip_blocks and clip_blocks != self.selected_blocks:
                 sub_link.addSeparator()
                 sub_link.addAction(
-                    get_icon("check_square", "#48484a"),
+                    get_icon("check_square", "text_secondary"),
                     f"Chọn {len(clip_blocks)} câu của clip",
                     lambda cb=set(clip_blocks): self._set_selection(list(self.selected_clips), cb),
                 )
@@ -4298,7 +4288,7 @@ class VisualTimelineCanvas(QWidget):
             )
             clip_menu.addSeparator()
             act_del_clip = clip_menu.addAction(
-                get_icon("trash", "#48484a"),
+                get_icon("trash", "text_secondary"),
                 f"Xoá {clip_noun}\tDelete" if any_clip_unlocked else f"Xoá {clip_noun} (khoá)",
                 self.delete_selection,
             )
@@ -4319,7 +4309,7 @@ class VisualTimelineCanvas(QWidget):
                 is_locked=not any_blk_eff_unlocked,
             )
             cap_exp = QMenu("Xuất phụ đề", cap_menu)
-            cap_exp.setIcon(get_icon("save", "#48484a"))
+            cap_exp.setIcon(get_icon("save", "text_secondary"))
             cap_menu.addMenu(cap_exp)
             sel_active_cnt = self._active_caption_count(block_indices=set(blocks))
             self._add_export_submenu(
@@ -4356,7 +4346,7 @@ class VisualTimelineCanvas(QWidget):
             )
             cap_menu.addSeparator()
             act_del_blk = cap_menu.addAction(
-                get_icon("trash", "#48484a"),
+                get_icon("trash", "text_secondary"),
                 f"Xoá {blk_noun}\tDelete" if any_blk_eff_unlocked else f"Xoá {blk_noun} (khoá)",
                 self.delete_selection,
             )
@@ -4381,14 +4371,43 @@ class VisualTimelineCanvas(QWidget):
             act_enable.setChecked(any_sel_enabled)
             act_enable.setEnabled(any_sel_unlocked)
 
-        # 3. Chỉ kèm đối tượng Vùng In/Out khi vị trí bấm chuột nằm trong vùng In/Out đang mở (menu con)
-        if in_active_io:
-            self._add_in_out_submenu(menu, click_ms=None)
 
         # 4. Đối tượng Track chứa mục vừa bấm (menu con: lệnh của mục vừa bấm đã ở cấp 1)
+        # 3. Nhóm In/Out: luôn có mặt (mục bên trong tự xám khi chưa có mốc)
+        self._add_in_out_submenu(menu, click_ms=click_ms, inline=in_active_io)
+
+        # 4. Dải Marker + Vùng ngôn ngữ + Xuất: luôn có mặt để mọi đối tượng thấy cùng bộ lệnh
+        self._add_marker_lane_submenu(menu, inline=not in_active_io)
+        self._add_language_regions_menu(menu)
+        self._add_timeline_export_menu(menu)
+
+        # 5. Nhóm Track chứa con trỏ (xám nếu bấm ngoài track)
         self._add_track_submenu(menu, track)
-        self._finalize_menu(menu)
-        menu.exec(event.globalPos())
+
+        # 6. Mục xám cho đối tượng KHÔNG có dưới con trỏ -> menu luôn đầy đủ, không co giãn
+        self._add_missing_target_placeholders(
+            menu, has_clips=bool(self.selected_clips), has_blocks=bool(self.selected_blocks)
+        )
+
+        # 7. Đang khoá chỉnh sửa (AI chạy): xám toàn bộ, chỉ còn dòng lý do đọc được
+        if self._edit_locked:
+            for act in menu.actions():
+                if not act.isSeparator():
+                    act.setEnabled(False)
+
+    @staticmethod
+    def _add_missing_target_placeholders(menu, *, has_clips: bool, has_blocks: bool) -> None:
+        """Thêm mục xám cho nhóm KHÔNG có đối tượng (menu luôn đầy đủ giữa mọi chỗ bấm)."""
+        from src.ui.icons import get_icon
+
+        missing = []
+        if not has_clips:
+            missing.append(("video", "Clip (cần trỏ vào clip để dùng)"))
+        if not has_blocks:
+            missing.append(("file_text", "Phụ đề (cần trỏ vào câu phụ đề để dùng)"))
+        for icon_name, text in missing:
+            act = menu.addAction(get_icon(icon_name, "text_muted"), text)
+            act.setEnabled(False)
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:
