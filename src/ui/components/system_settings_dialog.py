@@ -524,7 +524,12 @@ class SystemSettingsDialog(QDialog):
         return scroll, lay
 
     def _add_group(self, page_lay: QVBoxLayout, title: str, rows: list[QWidget]) -> tuple[QLabel | None, QFrame]:
-        """Khối nhóm: tên nhóm nhỏ phía trên, các dòng nằm trong 1 khối nền bo góc kèm vạch phân tách mảnh."""
+        """Khối nhóm: tên nhóm nhỏ phía trên, các dòng nằm trong 1 khối nền bo góc kèm vạch phân tách mảnh.
+
+        Các dòng được sắp theo *loại điều khiển* (giá trị → công tắc → nút hành động) để công tắc
+        luôn nằm liền nhau, không bị tách rời bởi ô số hay nút bấm.
+        """
+        rows = self._sort_rows_by_control(rows)
         lbl = None
         if title:
             lbl = QLabel(title)
@@ -546,6 +551,38 @@ class SystemSettingsDialog(QDialog):
         page_lay.addWidget(card)
         page_lay.addSpacing(T.SPACING_SM)
         return lbl, card
+
+    @staticmethod
+    def _row_control(row: QWidget) -> QWidget | None:
+        """Điều khiển nằm bên phải của một dòng cài đặt (widget cuối trong layout của dòng)."""
+        lay = row.layout()
+        if lay is None:
+            return None
+        for index in range(lay.count() - 1, -1, -1):
+            widget = lay.itemAt(index).widget()
+            if widget is not None:
+                return widget
+        return None
+
+    @classmethod
+    def _row_rank(cls, row: QWidget) -> int:
+        """Thứ hạng loại điều khiển: 0 = giá trị, 1 = công tắc, 2 = nút hành động.
+
+        Dòng không nhận diện được xếp vào nhóm "giá trị" để giữ nguyên vị trí tương đối.
+        """
+        control = cls._row_control(row)
+        if isinstance(control, AppleSwitch):
+            return 1
+        if isinstance(control, (SegmentedControl, QSpinBox, QComboBox, QLineEdit, QKeySequenceEdit)):
+            return 0
+        if isinstance(control, QPushButton):
+            return 2
+        return 0
+
+    @classmethod
+    def _sort_rows_by_control(cls, rows: list[QWidget]) -> list[QWidget]:
+        """Sắp xếp ổn định các dòng theo loại điều khiển (cùng loại giữ nguyên thứ tự khai báo)."""
+        return sorted(rows, key=cls._row_rank)
 
     @staticmethod
     def _row(title: str, desc: str, control: QWidget) -> QWidget:

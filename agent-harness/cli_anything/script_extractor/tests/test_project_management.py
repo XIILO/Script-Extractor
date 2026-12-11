@@ -438,6 +438,44 @@ def test_settings_lazy_pages_and_full_width():
         dlg.close()
 
 
+def test_settings_rows_grouped_by_control_type():
+    """Trong một khối Cài đặt, các dòng được sort theo loại điều khiển để công tắc luôn nằm liền nhau."""
+    from PySide6.QtWidgets import QFrame, QPushButton, QSpinBox
+
+    from src.ui.components.apple_switch import AppleSwitch
+    from src.ui.components.system_settings_dialog import SYSTEM_PAGE_INDEX, SystemSettingsDialog
+
+    _app = _get_app()
+    dlg = SystemSettingsDialog(None, ai_panel=None, start_page=0)
+    try:
+        sw_a, sw_b = AppleSwitch(), AppleSwitch()
+        rows = [
+            dlg._row("Nút hành động", "", QPushButton("Cập nhật")),
+            dlg._row("Công tắc 1", "", sw_a),
+            dlg._row("Ô số", "", QSpinBox()),
+            dlg._row("Công tắc 2", "", sw_b),
+        ]
+        ranks = [dlg._row_rank(r) for r in dlg._sort_rows_by_control(rows)]
+        assert ranks == [0, 1, 1, 2], ranks  # giá trị → công tắc (liền nhau) → nút
+
+        dlg.show()
+        dlg.nav.setCurrentRow(SYSTEM_PAGE_INDEX)
+        _app.processEvents()
+        page = dlg.pages.widget(SYSTEM_PAGE_INDEX)
+        cards = page.findChildren(QFrame, "settingsCard")
+        assert cards
+        for card in cards:
+            lay = card.layout()
+            row_ranks = []
+            for index in range(lay.count()):
+                widget = lay.itemAt(index).widget()
+                if widget is not None and widget.objectName() != "settingsRowDivider":
+                    row_ranks.append(dlg._row_rank(widget))
+            assert row_ranks == sorted(row_ranks), row_ranks
+    finally:
+        dlg.close()
+
+
 def test_subtitle_overlay_syncs_with_transition_opacity():
     """Đảm bảo phụ đề nổi ẩn trong lúc phủ/skeleton và tăng độ đục đồng bộ khi chuyển cảnh lộ dần."""
     from PySide6.QtWidgets import QWidget
