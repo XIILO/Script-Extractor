@@ -3712,9 +3712,13 @@ class VisualTimelineCanvas(QWidget):
 
     def _add_track_submenu(self, menu, track, inline: bool = False):
         """Lệnh của Track tại vị trí chuột phải (inline: bấm vào chỗ trống của track)."""
-        if track is None:
-            return
         from src.ui.icons import get_icon
+
+        if track is None:
+            # Mục Track LUÔN có mặt để menu nhất quán giữa mọi đối tượng; không trỏ đúng track thì xám
+            act = menu.addAction(get_icon("layers", "text_muted"), "Track (cần trỏ đúng track để dùng)")
+            act.setEnabled(False)
+            return
 
         kind_lbl = TRACK_LABEL.get(track.kind, track.kind)
         tr_menu = self._object_menu(menu, f"Track {track.name} ({kind_lbl})",
@@ -4125,6 +4129,17 @@ class VisualTimelineCanvas(QWidget):
         if msg:
             event_bus.notify.emit("info", msg, 2000)
 
+    @staticmethod
+    def _finalize_menu(menu) -> None:
+        """Chuẩn hoá menu chuột phải: không tự highlight mục đầu tiên khi vừa mở.
+
+        Mục không áp dụng cho đối tượng đang trỏ đã được xám ngay từ builder (setEnabled(False)).
+        """
+        try:
+            menu.setActiveAction(None)
+        except RuntimeError:
+            pass
+
     def contextMenuEvent(self, event):
         self.setFocus(Qt.MouseFocusReason)  # Ctrl+Z sau thao tác menu phải hoàn tác timeline
         if self._edit_locked:
@@ -4135,6 +4150,7 @@ class VisualTimelineCanvas(QWidget):
             if self.sub_blocks or self._clips_in_scope():
                 menu.addSeparator()
                 self._add_timeline_export_menu(menu)
+            self._finalize_menu(menu)
             menu.exec(event.globalPos())
             return
         self.edit_begin.emit()
@@ -4148,6 +4164,7 @@ class VisualTimelineCanvas(QWidget):
             self.update()
             menu = QMenu(self)
             self._add_marker_menu(menu, hit_marker)
+            self._finalize_menu(menu)
             menu.exec(event.globalPos())
             return
         if self.RULER_HEIGHT < y <= self.HEADER_HEIGHT and self.selected_markers:
@@ -4156,6 +4173,7 @@ class VisualTimelineCanvas(QWidget):
             s_ms, e_ms = self._marker_global_span(sm, sc)
             menu = QMenu(self)
             self._add_marker_menu(menu, (sm, sc, s_ms, e_ms, "body"))
+            self._finalize_menu(menu)
             menu.exec(event.globalPos())
             return
         clicked_track = self.track_at(y)
@@ -4192,6 +4210,7 @@ class VisualTimelineCanvas(QWidget):
                 self._add_in_out_submenu(menu, click_ms=click_ms)
                 self._add_marker_lane_submenu(menu)
                 self._add_language_regions_menu(menu)
+            self._finalize_menu(menu)
             menu.exec(event.globalPos())
             return
 
@@ -4368,6 +4387,7 @@ class VisualTimelineCanvas(QWidget):
 
         # 4. Đối tượng Track chứa mục vừa bấm (menu con: lệnh của mục vừa bấm đã ở cấp 1)
         self._add_track_submenu(menu, track)
+        self._finalize_menu(menu)
         menu.exec(event.globalPos())
 
     def keyPressEvent(self, event):

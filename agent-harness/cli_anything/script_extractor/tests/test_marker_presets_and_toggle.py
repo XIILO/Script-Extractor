@@ -108,3 +108,26 @@ def test_apply_preset_and_create_from_in_out_is_single_marker():
     c.clear_marks()
     assert c.create_range_marker_from_preset(preset)
     assert len(c.sequence.markers) == 1
+
+
+def test_timeline_context_menu_no_default_highlight_and_disabled_track_entry():
+    """Menu timeline: không tự highlight mục đầu; mục Track luôn có mặt và xám khi không trỏ đúng track."""
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QMenu
+
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+
+    menu = QMenu()
+    menu.addAction("Một")
+    menu.addAction("Hai")
+    menu.setActiveAction(menu.actions()[0])
+    VisualTimelineCanvas._finalize_menu(menu)
+    assert menu.activeAction() is None
+
+    track_menu = QMenu()
+    VisualTimelineCanvas._add_track_submenu(SimpleNamespace(), track_menu, None)
+    actions = track_menu.actions()
+    assert actions, "menu phải còn mục Track thay vì biến mất"
+    assert not actions[-1].isEnabled(), "không trỏ đúng track thì phải xám"
+    assert "Track" in actions[-1].text()
