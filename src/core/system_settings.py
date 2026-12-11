@@ -238,6 +238,24 @@ class SystemSettingsManager:
             self.save()
         return self.settings
 
+    def reload(self) -> SystemSettings:
+        """Đọc lại file cấu hình từ đĩa, bỏ giá trị đang giữ trong bộ nhớ.
+
+        Dùng khi tiến trình khác (CLI do AI chạy) vừa ghi file cấu hình trong lúc ứng dụng
+        đang mở — ví dụ `recent_projects` có dự án mới cần hiện ngay ở trang chủ.
+        Chỉ đổi `self.settings` khi file đọc được và JSON hợp lệ: file đang bị ghi dở hoặc
+        hỏng thì giữ nguyên bản trong bộ nhớ, tránh lần `save()` sau ghi đè mất cấu hình.
+        """
+        if not os.path.exists(self.config_path):
+            return self.settings
+        try:
+            with open(self.config_path, "r", encoding="utf-8") as f:
+                json.load(f)
+        except (OSError, ValueError):
+            return self.settings
+        self.settings = SystemSettings()
+        return self.load()
+
     @staticmethod
     def _coerce(key: str, value: Any) -> Any:
         """

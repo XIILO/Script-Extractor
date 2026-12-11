@@ -451,6 +451,68 @@ def test_recent_projects_and_badge_show_ai_activity(tmp_path, monkeypatch):
     assert _ai_badge_text({}) == ""                    # dự án thường: không có badge
 
 
+def test_settings_reload_sees_external_cli_write(tmp_path):
+    """CLI ghi file cấu hình trong lúc GUI mở: reload() phải đọc lại recent_projects mới."""
+    import json
+
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+
+    cfg = tmp_path / "config" / "system_settings.json"
+    cfg.parent.mkdir()
+    cfg.write_text(json.dumps({"recent_projects": ["C:/cu.sesproj"]}), encoding="utf-8")
+
+    mgr = SystemSettingsManager.__new__(SystemSettingsManager)
+    mgr.base_dir = str(tmp_path)
+    mgr.config_path = str(cfg)
+    mgr.settings = SystemSettings()
+    mgr.load()
+    assert mgr.settings.recent_projects == ["C:/cu.sesproj"]
+
+    cfg.write_text(json.dumps({"recent_projects": ["C:/moi.sesproj"]}), encoding="utf-8")
+    mgr.reload()
+    assert mgr.settings.recent_projects == ["C:/moi.sesproj"]
+
+
+def test_settings_reload_keeps_memory_when_file_broken(tmp_path):
+    """File cấu hình đang ghi dở/hỏng: reload() không được thay bằng giá trị mặc định."""
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+
+    cfg = tmp_path / "config" / "system_settings.json"
+    cfg.parent.mkdir()
+    cfg.write_text('{"recent_projects": ["C:/giu.sesproj"]}', encoding="utf-8")
+
+    mgr = SystemSettingsManager.__new__(SystemSettingsManager)
+    mgr.base_dir = str(tmp_path)
+    mgr.config_path = str(cfg)
+    mgr.settings = SystemSettings()
+    mgr.load()
+
+    cfg.write_text("{ file dang ghi do", encoding="utf-8")
+    mgr.reload()
+    assert mgr.settings.recent_projects == ["C:/giu.sesproj"]
+
+
+def test_recent_projects_refreshes_after_cli_creates_project(tmp_path, monkeypatch):
+    """Trang chủ gọi recent_projects() phải reload cấu hình để thấy dự án CLI vừa tạo."""
+    import src.core.system_settings as settings_mod
+
+    project = str(tmp_path / "AI tao.sesproj")
+    assert project_service.save_project(project, [], {}, Sequence("AI tạo"))
+    calls = []
+
+    class _Mgr:
+        def __init__(self):
+            self.settings = type("S", (), {"recent_projects": [project]})()
+
+        def reload(self):
+            calls.append(True)
+
+    monkeypatch.setattr(settings_mod, "SystemSettingsManager", _Mgr)
+    items = project_service.recent_projects()
+    assert calls == [True], "recent_projects phải reload cấu hình từ đĩa"
+    assert [i["path"] for i in items] == [project]
+
+
 def test_settings_group_controls_share_one_width():
     """Trong cùng một khối, mọi điều khiển (segmented/ô số/nút) phải cùng bề rộng để thẳng cột."""
     from PySide6.QtWidgets import QPushButton, QSpinBox

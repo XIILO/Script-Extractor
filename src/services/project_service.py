@@ -324,6 +324,14 @@ def set_project_status(path: str, status: str) -> bool:
 def recent_projects() -> list[dict]:
     """Dự án gần đây còn tồn tại: [{'path', 'name', 'modified', ...}], mới mở nhất trước."""
     from src.core.system_settings import SystemSettingsManager
+    manager = SystemSettingsManager()
+    # Đọc lại file: CLI do AI chạy có thể vừa thêm dự án trong lúc GUI đang mở.
+    reload = getattr(manager, "reload", None)
+    if callable(reload):
+        try:
+            reload()
+        except Exception:
+            pass
     result = []
     for p in SystemSettingsManager().settings.recent_projects:
         if os.path.isfile(p):
