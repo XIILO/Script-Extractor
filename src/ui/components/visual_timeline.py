@@ -4179,11 +4179,16 @@ class VisualTimelineCanvas(QWidget):
         self._finalize_menu(menu)
         menu.exec(event.globalPos())
 
-    def _populate_central_menu(self, menu, *, x, y, click_ms, track, hit, block_idx, hit_marker, in_active_io):
-        """Dựng menu chuột phải DUY NHẤT của timeline.
+    def _populate_central_menu(self, menu, *, x, y, click_ms, track, hit, block_idx, hit_marker, in_active_io,
+                               show_track_section: bool = False):
+        """Dựng menu chuột phải DUY NHẤT của timeline (trừ nhóm Track — xem dưới).
 
         Nguyên tắc: mọi nhóm lệnh đều có mặt theo cùng một thứ tự; nhóm không có đối tượng thì
         hiện một mục xám nêu lý do, để menu không co giãn khác nhau tùy chỗ bấm.
+
+        Nhóm **Track** (thêm/mute/hide/lock/đổi tên/xoá track) chỉ hiện khi người dùng tương tác ở
+        phần đầu panel (TimelineTrackHeader). Cấu trúc vẫn còn nguyên (`show_track_section=True`),
+        ở đây chỉ ẩn đi để menu thao tác nội dung không lẫn lệnh quản lý track.
         """
         from PySide6.QtWidgets import QMenu
         from src.ui.icons import get_icon
@@ -4381,8 +4386,9 @@ class VisualTimelineCanvas(QWidget):
         self._add_language_regions_menu(menu)
         self._add_timeline_export_menu(menu)
 
-        # 5. Nhóm Track chứa con trỏ (xám nếu bấm ngoài track)
-        self._add_track_submenu(menu, track)
+        # 5. Nhóm Track: ẨN khỏi menu nội dung; chỉ hiện khi làm việc ở đầu panel track
+        if show_track_section:
+            self._add_track_submenu(menu, track)
 
         # 6. Mục xám cho đối tượng KHÔNG có dưới con trỏ -> menu luôn đầy đủ, không co giãn
         self._add_missing_target_placeholders(
@@ -5918,6 +5924,7 @@ class TimelineTrackHeader(QWidget):
             )
             act_io_sync.setCheckable(True)
             act_io_sync.setChecked(io_synced)
+            menu.setActiveAction(None)
             menu.exec(event.globalPos())
             return
         if VisualTimelineCanvas.RULER_HEIGHT < y <= VisualTimelineCanvas.HEADER_HEIGHT:
@@ -5942,6 +5949,7 @@ class TimelineTrackHeader(QWidget):
             )
             act_sync.setCheckable(True)
             act_sync.setChecked(synced)
+            menu.setActiveAction(None)
             menu.exec(event.globalPos())
             return
         track = self.canvas.track_at(y)
@@ -5971,6 +5979,7 @@ class TimelineTrackHeader(QWidget):
             act_remove.triggered.connect(lambda: self.canvas.remove_track(track))
 
             act_rename.triggered.connect(lambda: self._rename_inline(track))
+        menu.setActiveAction(None)
         menu.exec(event.globalPos())
 
     def _rename_inline(self, track):

@@ -173,10 +173,17 @@ def test_timeline_central_menu_lists_every_group_and_greys_missing_targets():
         disabled = [a.text() for a in menu.actions() if not a.isSeparator() and not a.isEnabled()]
 
         assert "Vùng In/Out" in texts                       # nhóm In/Out luôn có mặt
-        assert any(t.startswith("Track (") for t in disabled)
         assert any(t.startswith("Clip (") for t in disabled)
         assert any(t.startswith("Phụ đề (") for t in disabled)
-        # Thứ tự cố định: In/Out trước Track
-        assert texts.index("Vùng In/Out") < next(i for i, t in enumerate(texts) if t.startswith("Track ("))
+        # Nhóm Track ẨN khỏi menu nội dung (chỉ dùng ở đầu panel track)
+        assert not any(t.startswith("Track") for t in texts), texts
+
+        # Nhưng cấu trúc vẫn đủ: bật cờ thì nhóm Track xuất hiện lại
+        menu2 = QMenu()
+        canvas._populate_central_menu(
+            menu2, x=10, y=10, click_ms=1000, track=None, hit=None,
+            block_idx=-1, hit_marker=None, in_active_io=False, show_track_section=True,
+        )
+        assert any(a.text().startswith("Track (") for a in menu2.actions() if not a.isSeparator())
     finally:
         canvas.close()
