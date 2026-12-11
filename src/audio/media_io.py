@@ -1044,6 +1044,27 @@ _AUDIO_CODEC_EXT_MAP = {
     "wmav2": ".wma",
 }
 
+# PCM big-endian (máy quay ghi MP4/MOV: pcm_s16be, pcm_s24be...) KHÔNG ghi được vào WAV vì WAV chỉ nhận PCM
+# little-endian/alaw/mulaw; container QuickTime/MOV nhận đúng nên Stream Copy mới chạy được.
+_PCM_NEEDS_MATROSKA = {"pcm_dvd", "pcm_bluray"}
+
+
+def _audio_copy_container(audio_codec: str) -> str:
+    """Đuôi container giữ nguyên (Stream Copy) được luồng audio gốc của codec này.
+
+    Chọn sai container thì remux báo "không có luồng tương thích" (vd PCM big-endian -> .wav) dù tệp nguồn hoàn
+    toàn bình thường, nên phải chọn theo endianness chứ không chỉ theo họ 'pcm_'. Hàm thuần (không I/O, không đụng
+    đường dẫn): codec lạ/None đều rơi về ".mka" — container Matroska nhận gần như mọi codec audio.
+    """
+    ac = (audio_codec or "").lower()
+    if ac.startswith("pcm_"):
+        if ac.endswith("be"):
+            return ".mov"
+        if ac in _PCM_NEEDS_MATROSKA:
+            return ".mka"
+        return ".wav"
+    return _AUDIO_CODEC_EXT_MAP.get(ac, ".mka")
+
 
 def probe_media_streams(src_path: str) -> dict[str, Any]:
     """Dò nhanh luồng video/audio và định dạng container phù hợp nhất cho Stream Copy."""
@@ -1073,10 +1094,7 @@ def probe_media_streams(src_path: str) -> dict[str, Any]:
                     info["has_audio"] = True
                     ac = (getattr(s.codec_context, "name", None) or "").lower()
                     info["audio_codec"] = ac or None
-                    if ac.startswith("pcm_"):
-                        info["audio_ext"] = ".wav"
-                    else:
-                        info["audio_ext"] = _AUDIO_CODEC_EXT_MAP.get(ac, ".mka")
+                    info["audio_ext"] = _audio_copy_container(ac)
     except Exception as ex:
         logger.debug(f"[ProbeStreams] Không đọc được stream của '{src_path}': {ex}")
     return info
@@ -1263,6 +1281,37 @@ def lossless_cut_media(
         return False, str(ex)
 
 
+def _slice_audio_frame(frame, i0: int, i1: int):
+    """Cắt [i0, i1) mẫu ra khỏi 1 AudioFrame, giữ nguyên format/layout (dùng cho biên In/Out).
+
+    PyAV trả mảng khác hình dạng tùy bộ đệm: planar là (kênh, mẫu), packed là (1, mẫu * kênh). Cắt nhầm trục
+    (packed mà cắt arr[i0:i1]) sẽ ra mảng rỗng -> mất tiếng hoặc AudioFrame.from_ndarray ném lỗi.
+    Chỉ số được kẹp vào [0, samples] nên không bao giờ tạo mảng rỗng; frame gốc không bị sửa.
+    """
+    n_samp = frame.samples
+    i0 = max(0, min(int(i0), n_samp))
+    i1 = max(0, min(int(i1), n_samp))
+    if n_samp <= 0 or i1 <= i0:
+        return frame
+    arr = frame.to_ndarray()
+    if arr.ndim == 1:                                            # mono
+        sliced = np.ascontiguousarray(arr[i0:i1])
+    elif arr.shape[-1] == n_samp:                                # planar: (kênh, mẫu)
+        sliced = np.ascontiguousarray(arr[:, i0:i1])
+    elif arr.shape[0] == 1 and n_samp > 0 and arr.shape[-1] % n_samp == 0:
+        ch = arr.shape[-1] // n_samp                             # packed: (1, mẫu * kênh)
+        sliced = np.ascontiguousarray(arr.reshape(-1)[i0 * ch:i1 * ch].reshape(1, -1))
+    else:
+        sliced = np.ascontiguousarray(arr[i0:i1, :])
+    sub_frame = av.AudioFrame.from_ndarray(
+        sliced,
+        format=frame.format.name,
+        layout=frame.layout.name,
+    )
+    sub_frame.sample_rate = frame.sample_rate
+    return sub_frame
+
+
 def extract_audio_media(
     src_path: str,
     start_ms: int,
@@ -1272,13 +1321,36 @@ def extract_audio_media(
 ) -> tuple[bool, str]:
     """
     Trích xuất riêng luồng âm thanh trong khoảng [start_ms, end_ms):
-      - "copy": Stream Copy giữ nguyên codec/chất lượng gốc (siêu nhanh, không render lại)
+      - "copy": Stream Copy giữ nguyên codec/chất lượng gốc (siêu nhanh, không render lại). Nếu đích là .wav mà
+        codec gốc không ghi được vào WAV (PCM big-endian...) thì ghi WAV PCM giải mã thay vì báo lỗi.
       - "wav":  PCM 16-bit 48kHz chuẩn hậu kỳ / DAW
       - "mp3":  MP3 192 kbps (nhẹ, chia sẻ nhanh)
+
+    Hàm ĐỒNG BỘ và nặng (remux / giải mã): bên gọi luôn chạy nó trong worker nền, không bao giờ trên luồng giao diện
+    (xem main_window._export_timeline_media -> run_in_background). Không bao giờ ghi đè tệp nguồn: đường dẫn đích
+    trùng tệp nguồn bị chặn ngay bên dưới và trong lossless_cut_media.
     """
     fmt = (audio_format or "copy").lower()
     if fmt == "copy":
-        return lossless_cut_media(src_path, start_ms, end_ms, dst_path, stream_mode="audio_only")
+        # Chốt an toàn dùng chung cho mọi nhánh (kể cả nhánh rơi về WAV): tuyệt đối không ghi đè tệp nguồn, kể cả
+        # khi đường dẫn có dấu tiếng Việt / khoảng trắng / khác kiểu hoa-thường hoặc khác ổ đĩa.
+        if end_ms <= start_ms:
+            return False, "Khoảng In/Out không hợp lệ (Out phải lớn hơn In)."
+        src_resolved = resolve_media_path(src_path)
+        if src_resolved is None:
+            return False, f"Không tìm thấy tệp nguồn: '{src_path}'"
+        if _is_same_file_path(src_resolved, dst_path):
+            return False, "Không thể ghi đè trực tiếp lên tệp media nguồn. Hãy chọn tên hoặc thư mục khác."
+        ok, res = lossless_cut_media(src_resolved, start_ms, end_ms, dst_path, stream_mode="audio_only")
+        if ok:
+            return True, res
+        # Container đích không chứa được codec gốc (vd PCM big-endian của máy quay khi đích là .wav):
+        # đích .wav thì ghi PCM giải mã để vẫn ra bản nghe được; đuôi khác thì báo lỗi thật, không tạo tệp hỏng.
+        # Tệp dở của lần copy đã được lossless_cut_media dọn (safe_remove) nên không còn tệp rác.
+        if os.path.splitext(dst_path)[1].lower() != ".wav":
+            return False, res
+        logger.warning(f"[ExtractAudio:copy] Không Stream Copy được ({res}), ghi WAV giải mã thay thế.")
+        fmt = "wav"
 
     resolved = resolve_media_path(src_path)
     if resolved is None:
@@ -1335,26 +1407,14 @@ def extract_audio_media(
                         break
 
                     if f_start < start_sec or f_end > end_sec:
-                        arr = frame.to_ndarray()
                         sr = frame.sample_rate or target_rate
                         n_samp = frame.samples
                         i0 = max(0, int(round((start_sec - f_start) * sr))) if f_start < start_sec else 0
                         i1 = min(n_samp, int(round((end_sec - f_start) * sr))) if f_end > end_sec else n_samp
                         if i1 <= i0:
                             continue
-                        if arr.ndim == 1:
-                            sliced = np.ascontiguousarray(arr[i0:i1])
-                        elif arr.shape[-1] == n_samp:
-                            sliced = np.ascontiguousarray(arr[:, i0:i1])
-                        else:
-                            sliced = np.ascontiguousarray(arr[i0:i1, :])
-                        sub_frame = av.AudioFrame.from_ndarray(
-                            sliced,
-                            format=frame.format.name,
-                            layout=frame.layout.name,
-                        )
-                        sub_frame.sample_rate = sr
-                        frame = sub_frame
+                        frame = _slice_audio_frame(frame, i0, i1)
+                        frame.sample_rate = sr
 
                     frame.pts = None
                     resampled = resampler.resample(frame)

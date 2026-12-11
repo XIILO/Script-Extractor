@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Xuất GỘP nhiều clip video + nhiều file âm thanh trong vùng In/Out thành một tệp (src/services/media_merge)."""
+import os
 import wave
 
 import numpy as np
@@ -390,3 +391,171 @@ def test_muted_track_forces_reencode_not_wrong_copy(same_spec):
     assert ok, res
     assert info["method"] == "reencode"
     assert _rms(_decode_audio(dst), 0.2, 2.8) < 0.02      # clip 1 bị tắt tiếng thật sự
+
+
+# ---------------------------------------------------------------------------
+# Xuất "Audio gốc" (Stream Copy): container đích phải chứa được codec gốc
+# ---------------------------------------------------------------------------
+def _make_video_pcm(path, sec, codec, freq=440):
+    """MP4 H.264 + PCM thô: PCM big-endian (máy quay) không ghi được vào WAV, chỉ MOV/Matroska nhận."""
+    with av.open(path, "w") as ct:
+        vs = ct.add_stream("libx264", rate=10)
+        vs.width, vs.height, vs.pix_fmt = 64, 48, "yuv420p"
+        a_st = ct.add_stream(codec, rate=SR)
+        a_st.layout = "stereo"
+        img = np.zeros((48, 64, 3), dtype=np.uint8)
+        for i in range(int(sec * 10)):
+            f = av.VideoFrame.from_ndarray(img, format="rgb24")
+            f.pts = i
+            for p in vs.encode(f):
+                ct.mux(p)
+        mono = _tone(freq, sec)
+        pcm = np.stack([mono, mono]) * 32767 * 0.5
+        pcm = pcm.astype(np.int16)
+        for a in range(0, pcm.shape[1], 1024):
+            blk = np.ascontiguousarray(pcm[:, a:a + 1024])
+            if blk.shape[1] == 0:
+                continue
+            fr = av.AudioFrame.from_ndarray(blk, format="s16p", layout="stereo")
+            fr.sample_rate = SR
+            fr.pts = a
+            for p in a_st.encode(fr):
+                ct.mux(p)
+        for p in vs.encode(None):
+            ct.mux(p)
+        for p in a_st.encode(None):
+            ct.mux(p)
+    return str(path)
+
+
+@pytest.fixture(scope="module")
+def pcm_sources(tmp_path_factory):
+    d = tmp_path_factory.mktemp("audio_copy_pcm")
+    return {
+        "be": _make_video_pcm(d / "cam_be.mp4", 3, "pcm_s16be"),      # big-endian (máy quay)
+        "le": _make_video_pcm(d / "cam_le.mp4", 3, "pcm_s16le"),
+        "dir": d,
+    }
+
+
+def test_probe_audio_ext_only_offers_container_that_can_stream_copy(pcm_sources, media):
+    be = media_io.probe_media_streams(pcm_sources["be"])
+    le = media_io.probe_media_streams(pcm_sources["le"])
+    aac = media_io.probe_media_streams(media["v1"])
+    assert be["audio_codec"] == "pcm_s16be" and be["audio_ext"] == ".mov"   # WAV không chứa được s16be
+    assert le["audio_codec"] == "pcm_s16le" and le["audio_ext"] == ".wav"
+    assert aac["audio_codec"] == "aac" and aac["audio_ext"] == ".m4a"
+
+
+def test_audio_copy_camera_bigendian_pcm_keeps_original_codec(pcm_sources):
+    src = pcm_sources["be"]
+    probe = media_io.probe_media_streams(src)
+    dst = str(pcm_sources["dir"] / f"be_copy{probe['audio_ext']}")
+    ok, res = media_io.extract_audio_media(src, 500, 2000, dst, audio_format="copy")
+    assert ok, res
+    with av.open(dst) as ct:
+        st = ct.streams.audio[0]
+        assert st.codec_context.name == "pcm_s16be"           # Stream Copy, không mã hoá lại
+        assert st.codec_context.sample_rate == SR
+        assert abs(float(ct.duration) / av.time_base - 1.5) < 0.1
+    sig = _decode_audio(dst)
+    assert _peak_hz(sig, 0.1, 1.4) == pytest.approx(440, abs=15)   # đúng nội dung đoạn In/Out
+    assert _rms(sig, 0.1, 1.4) > 0.1
+
+
+def test_audio_copy_falls_back_to_wav_when_container_cannot_hold_codec(pcm_sources):
+    # Người dùng tự đặt tên .wav cho nguồn PCM big-endian: phải ghi WAV giải mã thay vì báo lỗi
+    dst = str(pcm_sources["dir"] / "be_to_wav.wav")
+    ok, res = media_io.extract_audio_media(pcm_sources["be"], 500, 2000, dst, audio_format="copy")
+    assert ok, res
+    with wave.open(dst) as w:
+        assert w.getframerate() == SR and w.getnchannels() == 2
+        assert abs(w.getnframes() / SR - 1.5) < 0.02          # cắt đúng mẫu, không lệch gói tin
+    assert _peak_hz(_decode_audio(dst), 0.1, 1.4) == pytest.approx(440, abs=15)
+
+
+def test_audio_copy_never_overwrites_source(pcm_sources):
+    src = pcm_sources["le"]
+    before = open(src, "rb").read()
+    ok, msg = media_io.extract_audio_media(src, 300, 1500, src, audio_format="copy")
+    assert not ok and "ghi đè" in msg
+    assert open(src, "rb").read() == before                   # tệp nguồn nguyên vẹn
+
+
+def test_audio_copy_video_only_source_errors_and_leaves_no_file(pcm_sources):
+    """Nhánh biên: nguồn không có tiếng -> báo lỗi rõ ràng, không tạo tệp rác."""
+    src = str(pcm_sources["dir"] / "no_audio.mp4")
+    with av.open(src, "w") as ct:
+        vs = ct.add_stream("libx264", rate=10)
+        vs.width, vs.height, vs.pix_fmt = 64, 48, "yuv420p"
+        for i in range(20):
+            f = av.VideoFrame.from_ndarray(np.zeros((48, 64, 3), np.uint8), format="rgb24")
+            f.pts = i
+            for p in vs.encode(f):
+                ct.mux(p)
+        for p in vs.encode(None):
+            ct.mux(p)
+    probe = media_io.probe_media_streams(src)
+    assert probe["has_audio"] is False
+    dst = str(pcm_sources["dir"] / f"no_audio_out{probe['audio_ext']}")
+    ok, res = media_io.extract_audio_media(src, 0, 1000, dst, audio_format="copy")
+    assert not ok and "âm thanh" in res
+    assert not os.path.exists(dst)                            # không để lại tệp dở
+
+
+def test_audio_copy_container_helper_handles_none_and_unknown_codec():
+    # Hàm thuần: None / rỗng / codec lạ không được ném lỗi, luôn trả về 1 container hợp lệ
+    assert media_io._audio_copy_container(None) == ".mka"
+    assert media_io._audio_copy_container("") == ".mka"
+    assert media_io._audio_copy_container("dts") == ".mka"
+    assert media_io._audio_copy_container("aac") == ".m4a"
+    assert media_io._audio_copy_container("pcm_s16be") == ".mov"
+    assert media_io._audio_copy_container("pcm_s16le") == ".wav"
+
+
+def test_slice_audio_frame_handles_planar_and_packed():
+    """Hàm cắt mẫu ở biên In/Out phải đúng với cả bộ đệm planar lẫn packed."""
+    n = 256
+    # planar: (kênh, mẫu)
+    planar = av.AudioFrame.from_ndarray(
+        np.tile(np.arange(n, dtype=np.float32), (2, 1)), format="fltp", layout="stereo")
+    planar.sample_rate = SR
+    out = media_io._slice_audio_frame(planar, 64, 192)
+    assert out.samples == 128 and out.sample_rate == SR
+    assert np.allclose(out.to_ndarray(), planar.to_ndarray()[:, 64:192])
+
+    # packed: (1, mẫu * kênh) -> phải cắt theo mẫu, không cắt theo trục hàng
+    packed = av.AudioFrame.from_ndarray(
+        np.arange(2 * n, dtype=np.int16).reshape(1, -1), format="s16", layout="stereo")
+    packed.sample_rate = SR
+    out = media_io._slice_audio_frame(packed, 64, 192)
+    assert out.samples == 128
+    assert np.array_equal(out.to_ndarray().reshape(-1), packed.to_ndarray().reshape(-1)[128:384])
+
+    # Chỉ số ngoài biên / khoảng rỗng: kẹp lại, không ném lỗi và không tạo frame rỗng
+    clamped = media_io._slice_audio_frame(planar, 200, 9999)
+    assert clamped.samples == n - 200
+    empty = media_io._slice_audio_frame(planar, 100, 100)
+    assert empty.samples == planar.samples                     # khoảng rỗng: trả nguyên frame, không ném
+    beyond = media_io._slice_audio_frame(packed, 5000, 6000)
+    assert beyond.samples == packed.samples                    # vượt hẳn độ dài: kẹp về cuối, không ném
+
+
+def test_audio_copy_rejects_empty_or_inverted_range(pcm_sources):
+    src = pcm_sources["le"]
+    for start, end in ((1500, 1500), (2000, 1000)):
+        dst = str(pcm_sources["dir"] / f"bad_range_{start}_{end}.wav")
+        ok, msg = media_io.extract_audio_media(src, start, end, dst, audio_format="copy")
+        assert not ok and "In/Out" in msg
+        assert not os.path.exists(dst)                        # không tạo tệp rỗng
+
+
+def test_wav_trim_stays_sample_exact_for_planar_source(media):
+    """Nguồn AAC (fltp, planar) — đường cũ — vẫn cắt đúng mẫu sau khi thêm nhánh packed."""
+    dst = str(media["dir"] / "planar_trim.wav")
+    ok, res = media_io.extract_audio_media(media["v1"], 500, 2000, dst, audio_format="wav")
+    assert ok, res
+    with wave.open(dst) as w:                                  # v1 là AAC mono -> WAV mono, giữ số kênh nguồn
+        assert w.getframerate() == SR and w.getnchannels() == 1
+        assert abs(w.getnframes() / SR - 1.5) < 0.02           # không dư/thiếu do cắt nhầm trục
+    assert _peak_hz(_decode_audio(dst), 0.1, 1.4) == pytest.approx(440, abs=15)
