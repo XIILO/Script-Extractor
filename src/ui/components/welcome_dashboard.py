@@ -1008,7 +1008,7 @@ class WelcomeDashboard(QWidget):
         self.brand_icon.setAlignment(Qt.AlignCenter)
         self._top_bar_layout.addWidget(self.brand_icon)
 
-        title = QLabel("Script Extractor", top_bar_frame)
+        title = QLabel("Alpha Minus One", top_bar_frame)
         title.setObjectName("dashboardTitle")
         self._top_bar_layout.addWidget(title)
 

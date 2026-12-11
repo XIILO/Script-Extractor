@@ -14,7 +14,7 @@ from src.core.logger import logger
 from src.core.sequence import Sequence, Track
 
 PROJECT_EXT = ".sesproj"
-PROJECT_FILTER = "Dự án Script Extractor (*.sesproj)"
+PROJECT_FILTER = "Dự án Alpha Minus One (*.sesproj)"
 PROJECT_VERSION = 1
 MAX_RECENT = 12
 
