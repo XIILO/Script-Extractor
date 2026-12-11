@@ -1795,7 +1795,9 @@ QTreeWidget#mediaPoolTree QHeaderView::section {
 }
 
 QTreeWidget#mediaPoolTree::item {
-    padding: 2px 4px;
+    /* padding trái 5px để icon bắt đầu cùng mốc với #exportHistoryTree (cùng header 12px):
+       indentation 8 + 5 = 13 hộp icon, mực icon ~16 = tab Lịch sử */
+    padding: 2px 4px 2px 5px;
     border: none;
     border-radius: 0px;
     color: @{text};

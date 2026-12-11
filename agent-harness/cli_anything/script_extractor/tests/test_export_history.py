@@ -231,6 +231,10 @@ def test_panel_tables_share_the_same_horizontal_inset():
     history_item = rule_body("QTreeWidget#exportHistoryTree::item {")
     assert "padding: 2px 4px 2px 8px;" in history_item, history_item
 
+    # Bảng có nhánh: indentation 8 + padding trái 5 -> icon cùng mốc ~16px như bảng Lịch sử
+    media_item = rule_body("QTreeWidget#mediaPoolTree::item {")
+    assert "padding: 2px 4px 2px 5px;" in media_item, media_item
+
 
 def test_export_history_is_a_workspace_page_not_a_dialog(tmp_path):
     """Lịch sử xuất là 1 trang trong panel bên; nút ở chân thanh bên thay chỗ nút đổi theme."""

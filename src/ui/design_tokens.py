@@ -212,6 +212,8 @@ SIDEBAR_WIDTH = 200
 SIDEBAR_WIDTH_COLLAPSED = 56
 CONTROL_HEIGHT = 28    # Nút/ô nhập mặc định (mật độ desktop)
 # Mốc ngang chung cho MỌI bảng trong panel bên (Media Pool, Lịch sử xuất):
-# nội dung dòng = TABLE_ROW_INDENT + padding item 4 = 12px, trùng padding trái của header.
-# Đổi số này thì sửa cả QSS header (#mediaPoolTree / #exportHistoryTree) cho khớp.
+# chữ header bắt đầu 12px; icon dòng bắt đầu ~16px.
+# - Bảng có nhánh (Media Pool): indentation TABLE_ROW_INDENT(8) + padding item 5.
+# - Bảng phẳng (Lịch sử, rootIsDecorated=False): Qt không cộng indentation nên bù padding item 8.
+# Đổi số này thì sửa cả 2 rule QSS (#mediaPoolTree / #exportHistoryTree) cho khớp.
 TABLE_ROW_INDENT = 8
