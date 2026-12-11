@@ -1786,7 +1786,8 @@ QTreeWidget#mediaPoolTree QHeaderView::section {
     color: @{text_muted};
     border: none;
     border-bottom: 1px solid @{outline_variant};
-    padding: 5px 8px;
+    /* Lề trái 12px = indentation 8 + padding item 4: chữ header thẳng trục với icon dòng */
+    padding: 5px 8px 5px 12px;
     font-size: 10px;
     font-weight: 600;
     letter-spacing: 0.4px;
@@ -1833,7 +1834,8 @@ QTreeWidget#exportHistoryTree QHeaderView::section {
     color: @{text_muted};
     border: none;
     border-bottom: 1px solid @{outline_variant};
-    padding: 5px 8px;
+    /* Cùng mốc 12px với #mediaPoolTree: header thẳng trục với icon/nội dung dòng */
+    padding: 5px 8px 5px 12px;
     font-size: 10px;
     font-weight: 600;
     letter-spacing: 0.4px;
@@ -1841,7 +1843,9 @@ QTreeWidget#exportHistoryTree QHeaderView::section {
 }
 
 QTreeWidget#exportHistoryTree::item {
-    padding: 2px 4px;
+    /* rootIsDecorated=false nên QTreeView không cộng indentation: bù 8px để icon
+       bắt đầu cùng mốc với #mediaPoolTree (indentation 8 + padding 4) */
+    padding: 2px 4px 2px 8px;
     border: none;
     border-radius: 0px;
     color: @{text};

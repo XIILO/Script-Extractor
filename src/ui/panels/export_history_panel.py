@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from src.core.utils import open_directory
 from src.services import export_service as X
+from src.ui import design_tokens as T
 from src.ui.components.tool_group import ToolGroup
 from src.ui.icons import get_icon
 from src.ui.theme_manager import theme
@@ -97,6 +98,8 @@ class ExportHistoryPanel(QWidget):
         self.tree.setIconSize(QSize(16, 16))
         self.tree.setWordWrap(False)
         self.tree.setFrameShape(QFrame.NoFrame)
+        # Cùng mốc với #mediaPoolTree (token T.TABLE_ROW_INDENT): nội dung dòng 12px = mốc chữ header
+        self.tree.setIndentation(T.TABLE_ROW_INDENT)
         header = self.tree.header()
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)

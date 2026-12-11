@@ -198,6 +198,40 @@ def test_export_history_panel_handles_unicode_and_spaces_in_path(tmp_path):
         panel.close()
 
 
+def test_panel_tables_share_the_same_horizontal_inset():
+    """Media Pool và Lịch sử xuất dùng chung mốc ngang: cùng token indentation, header cùng lề trái."""
+    _get_app()
+    from src.ui import design_tokens as T
+    from src.ui.panels.export_history_panel import ExportHistoryPanel
+    from src.ui.theme import APP_QSS
+
+    assert T.TABLE_ROW_INDENT == 8
+
+    panel = ExportHistoryPanel()
+    try:
+        assert panel.tree.indentation() == T.TABLE_ROW_INDENT
+    finally:
+        panel.close()
+
+    def rule_body(selector: str) -> str:
+        parts = APP_QSS.split(selector, 1)
+        assert len(parts) == 2, f"Thiếu rule {selector}"
+        # Kết thúc khối là "}" đứng đầu dòng (@{token} bên trong cũng có dấu })
+        return parts[1].split("\n}", 1)[0]
+
+    # Header 2 bảng phải cùng một lề trái (12px = indentation 8 + padding item 4)
+    for selector in (
+        "QTreeWidget#mediaPoolTree QHeaderView::section",
+        "QTreeWidget#exportHistoryTree QHeaderView::section",
+    ):
+        body = rule_body(selector)
+        assert "padding: 5px 8px 5px 12px;" in body, body
+
+    # Bảng phẳng (rootIsDecorated=False) không được Qt cộng indentation -> bù 8px ở item
+    history_item = rule_body("QTreeWidget#exportHistoryTree::item {")
+    assert "padding: 2px 4px 2px 8px;" in history_item, history_item
+
+
 def test_export_history_is_a_workspace_page_not_a_dialog(tmp_path):
     """Lịch sử xuất là 1 trang trong panel bên; nút ở chân thanh bên thay chỗ nút đổi theme."""
     app = _get_app()

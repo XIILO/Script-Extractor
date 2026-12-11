@@ -12,6 +12,7 @@ from src.services.asset_service import AssetService
 from src.core.history_manager import GenericHistoryManager
 from src.core.event_bus import event_bus
 from src.ui.theme_manager import theme
+from src.ui.design_tokens import TABLE_ROW_INDENT
 
 # Mục đặc biệt ghim đầu Media Pool. Code cũ coi "UserRole = None" là thư mục (bin) nên mọi chỗ duyệt cây
 # phải loại các mục này ra bằng ROLE_KIND, không thì mục phụ đề bị gom nhóm, sắp xếp, xoá như clip.
@@ -349,7 +350,9 @@ class AssetTreeWidget(QTreeWidget):
         self.setHeaderLabels(["Tên Clip", "Thời lượng", "Định dạng", "Dung lượng", "Trạng thái"])
         # Cắt giữa: tên clip quay hàng loạt thường chỉ khác nhau ở số đuôi (Clip_01, Clip_02...)
         self.setTextElideMode(Qt.ElideMiddle)
-        self.setIndentation(16)
+        # Mốc chung của mọi bảng trong panel bên (token T.TABLE_ROW_INDENT):
+        # nội dung dòng = indentation 8 + padding item 4 = 12px, trùng mốc chữ header.
+        self.setIndentation(TABLE_ROW_INDENT)
         self.setUniformRowHeights(True)
         self.setRootIsDecorated(True)
         header = self.header()

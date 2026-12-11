@@ -211,3 +211,7 @@ LEGACY_RADIUS_MAP = {"3px": "4px", "5px": "6px", "7px": "8px", "10px": "12px"}
 SIDEBAR_WIDTH = 200
 SIDEBAR_WIDTH_COLLAPSED = 56
 CONTROL_HEIGHT = 28    # Nút/ô nhập mặc định (mật độ desktop)
+# Mốc ngang chung cho MỌI bảng trong panel bên (Media Pool, Lịch sử xuất):
+# nội dung dòng = TABLE_ROW_INDENT + padding item 4 = 12px, trùng padding trái của header.
+# Đổi số này thì sửa cả QSS header (#mediaPoolTree / #exportHistoryTree) cho khớp.
+TABLE_ROW_INDENT = 8
