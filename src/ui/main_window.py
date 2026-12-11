@@ -306,7 +306,8 @@ class AppWindow(QMainWindow):
         # Trang 4 - Lịch sử xuất (mở từ nút ở chân thanh bên, cùng vị trí cũ của nút đổi theme)
         from src.ui.panels.export_history_panel import ExportHistoryPanel
         self.export_history_panel = ExportHistoryPanel(self.side_stack)
-        self._wrap_page(self.export_history_panel)
+        # Toolbar đưa lên tầng 2 của header (như tab Media) để chỉ còn MỘT đường kẻ dưới cùng
+        self._wrap_page(self.export_history_panel, toolbar=self.export_history_panel.toolbar_frame)
 
         self._footers = (self.media_footer, self.script_editor_panel.footer, self.audio_footer, self.auto_edit_panel.footer)
         self._active_plan: ExecutionPlan | None = None

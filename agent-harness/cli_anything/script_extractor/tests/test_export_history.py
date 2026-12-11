@@ -258,6 +258,13 @@ def test_export_history_is_a_workspace_page_not_a_dialog(tmp_path):
         assert win.export_history_panel.isVisible()
         assert win.export_history_panel._project_path == win.project_path
         assert win.sidebar_nav.btn_history.property("active") is True
+
+        # Toolbar phải nằm ở tầng 2 của header (giống tab Media) để chỉ còn MỘT đường kẻ dưới cùng
+        page = win.side_stack.widget(SidebarNav.HISTORY_PAGE)
+        toolbar = win.export_history_panel.toolbar_frame
+        assert toolbar.parent() is page.header
+        assert page.header.isAncestorOf(toolbar)
+        assert not win.export_history_panel.isAncestorOf(toolbar)
     finally:
         win.close()
 
