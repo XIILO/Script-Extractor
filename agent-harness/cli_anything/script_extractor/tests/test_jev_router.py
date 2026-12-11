@@ -11,6 +11,7 @@ if str(TOOLS_JEV_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_JEV_DIR))
 
 import router as jev_router  # noqa: E402
+import ctx as ctx_tool  # noqa: E402
 
 
 def test_rules_json_paths_exist_in_repo():
@@ -164,6 +165,70 @@ def test_skill_copies_in_repo_and_home_are_identical():
         import pytest
         pytest.skip("Máy này không có thư mục skill toàn cục")
     assert home_copy.read_bytes() == repo_copy.read_bytes()
+
+
+def test_jev_workflow_skill_has_context_budget_rules_and_stays_in_sync():
+    """Skill workflow (đọc ít token) phải nằm trong repo + khớp bản ở home, và giữ đủ luật chống phình ngữ cảnh."""
+    import os
+    repo_copy = REPO_ROOT / "agent-harness/cli_anything/script_extractor/skills/jev-script-extractor-dev/SKILL.md"
+    assert repo_copy.is_file(), "Thiếu bản SKILL workflow trong repo (cần version control)"
+    text = repo_copy.read_text(encoding="utf-8")
+    for marker in ("Ngân sách ngữ cảnh", "--stdout", "--only", "Tối đa **3 lần thử**", "media_io.py", "0,70"):
+        assert marker in text, f"SKILL.md thiếu luật: {marker}"
+    home_copy = Path(os.path.expanduser("~/.agents/skills/jev-script-extractor-dev/SKILL.md"))
+    if home_copy.is_file():
+        assert home_copy.read_bytes() == repo_copy.read_bytes(), "Bản skill ở home lệch với bản trong repo"
+
+
+def test_media_export_routing_covers_audio_export_module():
+    """Xuất media thật (stream copy/extract audio) nằm ở media_io.py -> phải nằm trong tệp cố định của media_export."""
+    rules = jev_router.load_rules()
+    fixed = rules["task_types"]["media_export"]["fixed_files"]
+    assert "src/audio/media_io.py" in fixed
+    assert len(fixed) <= rules["max_files_per_route"]
+    routed = jev_router.route_request("Xuất audio gốc bị lỗi, các mục khác vẫn được", dry_run=True)
+    assert routed["task_type"] == "media_export"
+    assert "src/audio/media_io.py" in routed["target_files"]
+
+
+def test_ctx_sig_only_filters_symbols(tmp_path, capsys):
+    proj = tmp_path / "p"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "b.py").write_text(
+        "def alpha(x: int) -> int:\n    return x\n\n\ndef beta(y: str) -> str:\n    return y\n",
+        encoding="utf-8")
+    ctx_tool.execute_sig(proj, "src/b.py", only="alpha")
+    out = capsys.readouterr().out
+    assert "alpha" in out and "beta" not in out
+
+
+def test_ctx_step2_stdout_prints_without_writing_export_file(tmp_path, monkeypatch, capsys):
+    """--stdout: in thẳng mã nguồn, KHÔNG ghi _AI_Context_Export (tránh đọc lại 2 lần)."""
+    proj = tmp_path / "p"
+    (proj / "src").mkdir(parents=True)
+    (proj / "src" / "c.py").write_text("def gamma():\n    return 2\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["ctx.py", str(proj), "--step", "2", "--pick", "src/c.py:1-2", "--stdout"])
+    ctx_tool.main()
+    out = capsys.readouterr().out
+    assert "def gamma" in out
+    assert not (proj / "_AI_Context_Export" / "Step2_Merged_Context.txt").exists()
+
+
+def test_gate_accepts_every_task_type_declared_in_rules():
+    """rules.json có 7 bộ quy tắc -> gate phải chấp nhận cả media_export/release/tooling, không chỉ 4 loại."""
+    rules = jev_router.load_rules()
+    assert set(rules["gates"]) == set(rules["task_types"])
+    for task in ("media_export", "release", "tooling"):
+        res = jev_router.gate_diff("yeu cau thu", task, diff_text="diff --git a/x b/x\n+pass\n", dry_run=True)
+        assert res["passed"] is True and res["checks"], task
+
+
+def test_gate_cli_accepts_all_task_types(monkeypatch, capsys):
+    monkeypatch.setattr(jev_router, "collect_git_diff", lambda *a, **k: "diff --git a/x b/x\n+pass\n")
+    for task in ("crud", "bugfix", "optimize", "ui", "media_export", "release", "tooling"):
+        monkeypatch.setattr(sys, "argv", ["router.py", "gate", "yeu cau thu", "--task", task, "--dry-run"])
+        assert jev_router.main() == 0, task
+    assert "Loi" not in capsys.readouterr().out
 
 
 def test_collect_git_diff_ignores_deleted_noise_and_includes_untracked(tmp_path):

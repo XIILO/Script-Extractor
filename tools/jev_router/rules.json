@@ -34,6 +34,7 @@
       "fixed_files": [
         "src/services/media_merge.py",
         "src/services/timeline_mapping.py",
+        "src/audio/media_io.py",
         "src/ui/main_window.py"
       ]
     },
@@ -60,12 +61,13 @@
       "fixed_files": [
         "tools/jev_router/ctx.py",
         "tools/jev_router/router.py",
-        "tools/jev_router/rules.json"
+        "tools/jev_router/rules.json",
+        "agent-harness/cli_anything/script_extractor/skills/jev-script-extractor-dev/SKILL.md"
       ],
       "checklist": [
-        "Bản SKILL.md trong repo (agent-harness/.../skills) và ~/.agents/skills/jev-script-extractor-cli phải GIỐNG HỆT nhau.",
+        "Có HAI cặp SKILL.md phải đồng bộ byte-for-byte: (1) CLI: agent-harness/.../skills/SKILL.md ↔ ~/.agents/skills/jev-script-extractor-cli/SKILL.md (bản này mới được đóng gói vào dist); (2) workflow: agent-harness/.../skills/jev-script-extractor-dev/SKILL.md ↔ ~/.agents/skills/jev-script-extractor-dev/SKILL.md.",
         "Đổi tên skill => sửa cả ~/.claude/CLAUDE.md, liên kết ~/.claude/skills và đường dẫn trong tools/build/build_pipeline.py.",
-        "Sau khi sửa rules.json/router.py chạy test_jev_router.py (kiểm tra mọi tệp src được gắn nhóm, mọi test được gắn).",
+        "Sau khi sửa rules.json/router.py chạy test_jev_router.py (kiểm tra mọi tệp src được gắn nhóm, mọi test được gắn, hai cặp SKILL đồng bộ).",
         "Không để khóa API trong bất kỳ tệp nào được commit."
       ]
     }

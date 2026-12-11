@@ -642,7 +642,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_gate = sub.add_parser("gate", help="Kiem duyet git diff bang bo quy tac Noul tuong ung")
     p_gate.add_argument("request", help="Mo ta yeu cau ban dau")
-    p_gate.add_argument("--task", required=True, choices=["crud", "bugfix", "optimize", "ui"])
+    p_gate.add_argument("--task", required=True,
+                        help="Bo quy tac: crud|bugfix|optimize|ui|media_export|release|tooling (lay tu rules.json)")
     p_gate.add_argument("--pass-prob", type=float, default=0.70)
     p_gate.add_argument("--base-url", default="")
     p_gate.add_argument("--model", default="")
@@ -666,14 +667,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "gate":
-        res = gate_diff(
-            args.request,
-            args.task,
-            pass_prob=args.pass_prob,
-            base_url=args.base_url,
-            model=args.model,
-            dry_run=args.dry_run,
-        )
+        try:
+            res = gate_diff(
+                args.request,
+                args.task,
+                pass_prob=args.pass_prob,
+                base_url=args.base_url,
+                model=args.model,
+                dry_run=args.dry_run,
+            )
+        except ValueError as ex:            # --task không có trong rules.json: báo rõ thay vì traceback
+            print(f"Loi: {ex}")
+            return 2
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         else:

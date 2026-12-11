@@ -572,7 +572,13 @@ def execute_step_1(project_dir: Path, files_pattern: str, out_dir: Path):
     open_folder(out_dir)
 
 
-def execute_step_2(project_dir: Path, files_pattern: str, out_dir: Path, selection_file: str = "", pick: str = "", quiet: bool = False):
+def execute_step_2(project_dir: Path, files_pattern: str, out_dir: Path, selection_file: str = "", pick: str = "", quiet: bool = False, to_stdout: bool = False):
+    """Tang C: ma nguon cua file/dai dong duoc chon.
+
+    to_stdout=True: in thang ra man hinh, KHONG tao/ghi tep nao (khong dung _AI_Context_Export, khong dong vao
+    duong dan cua nguoi dung) — dung khi AI chi can doc mot lan. Duong dan co dau tieng Viet/khoang trang deu qua
+    pathlib nen giu nguyen.
+    """
     print("\n" + "="*55)
     print_msg(" [STEP 2] TAO FULL CONTENT CONTEXT", "info")
     print("="*55)
@@ -659,6 +665,11 @@ def execute_step_2(project_dir: Path, files_pattern: str, out_dir: Path, selecti
             print_msg(f"Loi doc file {rel}: {e}", "err")
 
     final_text = "\n".join(blocks)
+    if to_stdout:
+        # In thang ra man hinh: AI doc duoc ngay, khong phai mo lai tep (tiet kiem 1 lan doc = 1 lan token)
+        print(final_text)
+        print_msg(f"Hoan thanh Step 2: {full_count} files, ~{estimate_tokens(final_text):,} tokens (stdout, khong ghi tep)", "warn")
+        return
     step2_file = out_dir / "Step2_Merged_Context.txt"
     step2_file.write_text(final_text, encoding="utf-8")
 
@@ -695,20 +706,42 @@ def execute_jev(project_dir: Path, files_pattern: str, out_dir: Path, include: t
     return text
 
 
-def execute_sig(project_dir: Path, pick: str):
-    """TIER B: chu ky day du (IN/OUT, dong, signal) CHI cho file duoc chon; in ra stdout de AI doc truc tiep."""
+def execute_sig(project_dir: Path, pick: str, only: str = ""):
+    """TIER B: chu ky day du (IN/OUT, dong, signal) CHI cho file duoc chon; in ra stdout de AI doc truc tiep.
+
+    only: danh sach ten ham/class (cach nhau dau phay) -> chi in dong cua cac symbol do (kem dong consts/private),
+    tranh tra tien cho ca file khi chi can 1-2 ham.
+    """
+    wanted = {x.strip() for x in (only or "").split(",") if x.strip()}
     paths = resolve_selected(project_dir, [x.strip() for x in pick.split(",") if x.strip()])
     for f in paths:
         src = safe_read_text(f)
+        text = signature_skeleton(src, f)
+        if wanted:
+            kept, hit = [], 0
+            for line in text.splitlines():
+                s = line.strip()
+                m = re.match(r"(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)", s)
+                if m:
+                    if m.group(1) in wanted or any(w in m.group(1) for w in wanted):
+                        kept.append(line)
+                        hit += 1
+                elif s.startswith(("consts:", "private:")):
+                    kept.append(line)
+            if not hit:
+                print_msg(f"Khong co ham/class nao khop --only trong {f.name}; in ca file.", "warn")
+                text = signature_skeleton(src, f)
+            else:
+                text = "\n".join(kept)
         print(f"### {f.relative_to(project_dir).as_posix()} ({src.count(chr(10))}d)")
-        print(signature_skeleton(src, f))
+        print(text)
 
 
 HELP_EPILOG = """
 TANG NGU CANH (mo dan A -> B -> C, chi xuong tang sau cho file that su can):
   A  tools/jev_router/ctx.py --jev [--include tools,docs]        Ban do 1 dong/file (~9k token)
-  B  tools/jev_router/ctx.py --sig "a.py,b.py"                   Chu ky IN/OUT + so dong Lxxx, in ra man hinh
-  C  tools/jev_router/ctx.py --step 2 --pick "a.py:100-220"      Ma nguon (bo :a-b de lay ca file)
+  B  tools/jev_router/ctx.py --sig "a.py,b.py" [--only ham1,ham2]  Chu ky IN/OUT + so dong Lxxx, in ra man hinh
+  C  tools/jev_router/ctx.py --step 2 --pick "a.py:100-220" [--stdout]  Ma nguon (--stdout = in thang, khong ghi tep)
 CHE DO CU:
   tools/jev_router/ctx.py --step 1 [--files "*.py"]              Tree + skeleton day du (rat lon)
   tools/jev_router/ctx.py --step 2 [--selection-file reply.txt]  Full content theo phan hoi AI (dan vao terminal neu khong co file)
@@ -778,7 +811,9 @@ def main():
     g.add_argument("--jev", action="store_true", help="[A] Ban do 1 dong/file da loc nhieu (~9k token)")
     g.add_argument("--include", default="", help="[A] thu muc cap 1 cho phep quay lai, vd: tools,docs")
     g.add_argument("--sig", default="", help="[B] chu ky IN/OUT + so dong cua file chon (a.py,b.py), in ra stdout")
+    g.add_argument("--only", default="", help="[B] chi in cac ham/class co ten nay (a,b) thay vi ca file")
     g.add_argument("--pick", default="", help="[C] (--step 2) file can lay ma nguon, cach nhau dau phay; them :100-220 de chi lay dai dong")
+    g.add_argument("--stdout", action="store_true", help="[C] in ma nguon ra man hinh thay vi ghi _AI_Context_Export (khoi doc lai 2 lan)")
     o = parser.add_argument_group("Che do cu va tuy chon chung")
     o.add_argument("--step", type=int, choices=[1, 2, 3], help="1 = Tree+Skeleton day du; 2 = Full content; 3 = giong --jev")
     o.add_argument("--files", default="*.*", help="Glob pattern quet file (mac dinh: *.*; tang A mac dinh *.py)")
@@ -796,13 +831,13 @@ def main():
     out_dir.mkdir(exist_ok=True)
 
     if args.sig:
-        execute_sig(project_dir, args.sig)
+        execute_sig(project_dir, args.sig, args.only)
     elif args.jev or args.step == 3:
         execute_jev(project_dir, args.files, out_dir, tuple(x for x in args.include.split(",") if x))
     elif args.step == 1:
         execute_step_1(project_dir, args.files, out_dir)
     elif args.step == 2:
-        execute_step_2(project_dir, args.files, out_dir, args.selection_file, args.pick)
+        execute_step_2(project_dir, args.files, out_dir, args.selection_file, args.pick, to_stdout=args.stdout)
     else:
         interactive_menu(project_dir, out_dir, args.files)
 

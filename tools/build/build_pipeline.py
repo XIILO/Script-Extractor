@@ -184,12 +184,18 @@ def phase_sync_assets():
             shutil.copy2(src_path, dst_path)
         log_success(f"Đã đồng bộ sạch: '{src_name}' -> '{dst_name}'")
 
-    skill_src = os.path.join(BASE_DIR, "agent-harness", "cli_anything", "script_extractor", "skills", "SKILL.md")
-    if os.path.isfile(skill_src):
-        skill_dst = os.path.join(DIST_DIR, "skills", "jev-script-extractor-cli", "SKILL.md")
-        os.makedirs(os.path.dirname(skill_dst), exist_ok=True)
-        shutil.copy2(skill_src, skill_dst)
-        log_success("Đã đồng bộ sạch: 'SKILL.md' -> 'skills/jev-script-extractor-cli/SKILL.md'")
+    # Hai cặp SKILL trong repo: CLI (đóng gói cho người dùng) và workflow Jev (tài liệu dev) — đóng gói cả hai
+    # để dist khớp đúng repo, không còn bản skill nào chỉ tồn tại ngoài version control.
+    for _rel, _dist_name in (
+        (os.path.join("skills", "SKILL.md"), "jev-script-extractor-cli"),
+        (os.path.join("skills", "jev-script-extractor-dev", "SKILL.md"), "jev-script-extractor-dev"),
+    ):
+        skill_src = os.path.join(BASE_DIR, "agent-harness", "cli_anything", "script_extractor", _rel)
+        if os.path.isfile(skill_src):
+            skill_dst = os.path.join(DIST_DIR, "skills", _dist_name, "SKILL.md")
+            os.makedirs(os.path.dirname(skill_dst), exist_ok=True)
+            shutil.copy2(skill_src, skill_dst)
+            log_success(f"Đã đồng bộ sạch: '{_rel}' -> 'skills/{_dist_name}/SKILL.md'")
 
     # Đồng bộ lớp mã nguồn ngoài `app/` để bản Portable hỗ trợ Hot-Update ngay từ đầu
     app_overlay_dir = os.path.join(DIST_DIR, "app")
