@@ -31,7 +31,38 @@ def _json_default(obj: Any) -> Any:
     return str(obj)
 
 
+def _command_path(ctx: click.Context) -> str:
+    """Đường dẫn lệnh cho nhật ký: 'pool add', 'timeline clip-move'… (bỏ tên gốc 'cli')."""
+    parts: list[str] = []
+    current: click.Context | None = ctx
+    while current is not None:
+        name = getattr(current, "info_name", None)
+        if name and name != "cli":
+            parts.append(str(name))
+        current = current.parent
+    return " ".join(reversed(parts))
+
+
+def _record_activity(ctx: click.Context, payload: Any) -> None:
+    """Ghi nhật ký thao tác AI (chỉ lệnh làm thay đổi dữ liệu). Không bao giờ làm hỏng lệnh."""
+    try:
+        obj = ctx.obj if isinstance(ctx.obj, dict) else {}
+        session = obj.get("session")
+        project = getattr(session, "project_path", None)
+        if not project:
+            return
+        from src.services import ai_activity
+
+        params = dict(getattr(ctx, "params", None) or {})
+        defaults = {p.name: getattr(p, "default", None) for p in ctx.command.params}
+        failed = isinstance(payload, dict) and bool(payload.get("error"))
+        ai_activity.record(project, _command_path(ctx), params, ok=not failed, defaults=defaults)
+    except Exception:
+        pass
+
+
 def _emit(ctx: click.Context, payload: Any, human_fn: Callable[[], None] | None = None) -> None:
+    _record_activity(ctx, payload)
     if ctx.obj["json"] or human_fn is None:
         click.echo(json.dumps(payload, ensure_ascii=False, indent=2, default=_json_default))
     else:

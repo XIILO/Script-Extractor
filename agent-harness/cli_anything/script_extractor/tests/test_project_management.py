@@ -419,6 +419,38 @@ def test_dashboard_list_alignment_and_no_forget_action(tmp_path):
     dash.close()
 
 
+def test_recent_projects_and_badge_show_ai_activity(tmp_path, monkeypatch):
+    """Trang chủ phải biết dự án có thao tác AI: recent_projects trả ai_count/ai_last + badge hiển thị."""
+    import src.core.system_settings as settings_mod
+    from src.core.sequence import Sequence
+    from src.services import ai_activity, project_service
+    from src.ui.components.welcome_dashboard import _ai_badge_text, _ai_badge_tooltip
+
+    project = str(tmp_path / "Dự án AI.sesproj")
+    project_service.save_project(project, [], {}, Sequence("Dự án AI"))
+    ai_activity.record(project, "pool add", {"paths": ["a.wav", "b.srt"]})
+    ai_activity.record(project, "subtitle edit", {"text": "câu đã sửa"})
+
+    class _FakeSettings:
+        recent_projects = [project]
+
+    class _FakeManager:
+        def __init__(self):
+            self.settings = _FakeSettings()
+
+    monkeypatch.setattr(settings_mod, "SystemSettingsManager", _FakeManager)
+
+    items = project_service.recent_projects()
+    assert items, "không đọc được danh sách gần đây"
+    entry = items[0]
+    assert entry["ai_count"] >= 2
+    assert entry["ai_last"][0] == "subtitle edit"     # mới nhất trước
+    assert entry["ai_last_ts"]
+    assert _ai_badge_text(entry) == f"AI · {entry['ai_count']}"
+    assert "subtitle edit" in _ai_badge_tooltip(entry)
+    assert _ai_badge_text({}) == ""                    # dự án thường: không có badge
+
+
 def test_system_page_drops_offline_patch_and_splits_update_group():
     """Cập nhật ngoại tuyến đã bị xoá hẳn; các mục cập nhật nằm ở nhóm riêng có nhãn 'Cập nhật'."""
     from PySide6.QtWidgets import QLabel

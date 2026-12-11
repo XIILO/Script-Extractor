@@ -466,6 +466,32 @@ class _ProjectCardBase(QFrame):
         menu.exec(event.globalPos())
 
 
+def _ai_badge_text(item: dict) -> str:
+    try:
+        count = int(item.get("ai_count") or 0)
+    except (TypeError, ValueError):
+        return ""
+    return f"AI · {count}" if count > 0 else ""
+
+
+def _ai_badge_tooltip(item: dict) -> str:
+    last = [str(name) for name in (item.get("ai_last") or []) if name]
+    if not last:
+        return "Có thao tác do AI chạy qua CLI"
+    return "AI đã thao tác gần nhất:\n" + "\n".join(f"• {name}" for name in last)
+
+
+def _attach_ai_badge(parent, layout, item: dict) -> None:
+    """Badge nhỏ đánh dấu dự án có thao tác AI (chỉ hiện khi nhật ký có dữ liệu)."""
+    text = _ai_badge_text(item)
+    if not text:
+        return
+    badge = QLabel(text, parent)
+    badge.setObjectName("dashboardAiBadge")
+    badge.setToolTip(_ai_badge_tooltip(item))
+    layout.addWidget(badge)
+
+
 class _ProjectRowCard(_ProjectCardBase):
     """Thẻ dự án dạng danh sách ngang kèm thumbnail mini 16:9 và đổi tên trực tiếp tại chỗ."""
 
@@ -499,6 +525,7 @@ class _ProjectRowCard(_ProjectCardBase):
         lbl_done.setVisible(self._status == "done")
         self._done_badge = lbl_done
         title_row.addWidget(lbl_done)
+        _attach_ai_badge(self, title_row, item)
         title_row.addStretch(1)
         info_lay.addLayout(title_row)
 
@@ -550,6 +577,8 @@ class _ProjectBlockCard(_ProjectCardBase):
         lbl_meta.setObjectName("dashboardRowMeta")
         lbl_meta.setToolTip(f"{_build_content_summary(item)}\n{self.path}")
         footer.addWidget(lbl_meta, 1)
+
+        _attach_ai_badge(body_host, footer, item)
 
         for btn in self._create_action_buttons(26):
             footer.addWidget(btn)

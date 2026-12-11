@@ -1019,6 +1019,17 @@ QLabel#dashboardDoneBadge {
     font-weight: 600;
 }
 
+/* Badge "AI · N": dự án có thao tác do AI chạy qua CLI (đọc từ ai_activity.jsonl) */
+QLabel#dashboardAiBadge {
+    background-color: @{primary_container};
+    color: @{on_primary_container};
+    border: 1px solid @{outline_variant};
+    border-radius: 8px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 600;
+}
+
 QToolButton#dashboardStatusBtn, QToolButton#dashboardStatusBtnDone {
     background-color: transparent;
     border: 1px solid @{outline_variant};

@@ -333,6 +333,12 @@ def recent_projects() -> list[dict]:
                 "modified": time.strftime("%d/%m/%Y %H:%M", time.localtime(os.path.getmtime(p))),
             }
             entry.update(inspect_project_preview(p))
+            # Nhật ký AI (nếu có): số thao tác + vài lệnh gần nhất để trang chủ hiện badge
+            try:
+                from src.services import ai_activity
+                entry.update(ai_activity.summary(p))
+            except Exception:
+                pass
             result.append(entry)
     return result
 

@@ -166,6 +166,64 @@ def test_cli_index_exposes_every_command_for_ai(tmp_path):
     assert by_path["project save"]["help"], "thiếu mô tả lệnh"
 
 
+def test_cli_activity_log_is_compact_capped_and_skips_readonly(tmp_path, monkeypatch):
+    """Nhật ký AI: chỉ ghi thao tác thay đổi, tham số tinh gọn, gộp trùng, có trần số dòng."""
+    from click.testing import CliRunner
+
+    from cli_anything.script_extractor.script_extractor_cli import cli
+    from src.core.sequence import Sequence
+    from src.services import ai_activity, project_service
+
+    monkeypatch.setattr(project_service, "remember_recent", lambda path: None)
+
+    project = str(tmp_path / "Dự án (AI)" / "p.sesproj")
+    (tmp_path / "Dự án (AI)").mkdir()
+    project_service.save_project(project, [], {}, Sequence("Dự án (AI)"))
+    srt = tmp_path / "a.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nCâu.\n", encoding="utf-8")
+
+    runner = CliRunner()
+    runner.invoke(cli, ["--json", "--project", project, "pool", "add", str(srt)])
+    runner.invoke(cli, ["--json", "--project", project, "pool", "add", str(srt)])
+    entries = ai_activity.read(project, limit=10)
+    assert entries, "không ghi nhật ký cho lệnh thay đổi"
+    assert entries[0]["cmd"] == "pool add"
+    assert "a.srt" in entries[0]["p"]["paths"]          # list -> "N items: a.srt"
+    assert "json" not in entries[0]["p"]                 # bỏ tham số kỹ thuật
+
+    before = len(ai_activity.read(project, limit=100))
+    runner.invoke(cli, ["--json", "--project", project, "pool", "list"])   # chỉ đọc
+    assert len(ai_activity.read(project, limit=100)) == before, "lệnh chỉ đọc không được ghi"
+
+
+def test_activity_log_compacts_params_coalesces_and_has_line_cap(tmp_path):
+    """Tham số dài bị cắt, thao tác lặp liên tiếp gộp thành 1 dòng có bộ đếm, và chặn trần MAX_LINES."""
+    from src.services import ai_activity
+
+    project = str(tmp_path / "p.sesproj")
+    (tmp_path / "p.sesproj").write_text("{}", encoding="utf-8")
+
+    compact = ai_activity.compact_params(
+        {"json": True, "paths": [str(tmp_path / f"f{i}.wav") for i in range(5)],
+         "note": "x" * 300, "empty": "", "flag": False},
+        {"note": "khác"},
+    )
+    assert "json" not in compact and "empty" not in compact and "flag" not in compact
+    assert compact["paths"].startswith("5 items: f0.wav")
+    assert "…(+" in compact["note"]
+
+    for _ in range(5):
+        ai_activity.record(project, "pool add", {"paths": ["a.wav"]})
+    entries = ai_activity.read(project, limit=5)
+    assert len(entries) == 1 and entries[0]["n"] == 5
+
+    other = str(tmp_path / "q.sesproj")
+    (tmp_path / "q.sesproj").write_text("{}", encoding="utf-8")
+    for index in range(ai_activity.MAX_LINES + 60):
+        ai_activity.record(other, "subtitle edit", {"text": f"câu {index}"})
+    assert len(ai_activity.read(other, limit=10_000)) <= ai_activity.MAX_LINES
+
+
 def test_timeline_tracks_clips_and_markers(tmp_path):
     sess = Session()
     wav = _make_wav(str(tmp_path / "voice.wav"), duration_sec=3.0)
