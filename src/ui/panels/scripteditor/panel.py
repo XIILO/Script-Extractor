@@ -1002,12 +1002,33 @@ class ScriptEditorPanel(QWidget):
         self.vm.active_audio_files = []
 
     def _save_file(self):
-        self._open_export_dialog()
+        self._open_export_dialog(as_new=False)
 
     def _save_as_file(self):
-        self._open_export_dialog()
+        self._open_export_dialog(as_new=True)
 
-    def _open_export_dialog(self):
+    def _project_path(self) -> str | None:
+        """Đường dẫn .sesproj của cửa sổ chính (None khi dự án chưa lưu)."""
+        return getattr(self.window(), "project_path", None)
+
+    def _record_script_export(self, path: str):
+        """Ghi bản xuất kịch bản vào lịch sử xuất khi tệp nằm trong thư mục exports của dự án."""
+        from src.services import export_service
+        project_path = self._project_path()
+        if not (path and project_path):
+            return
+        root = export_service.project_exports_root(project_path)
+        if not root:
+            return
+        try:
+            inside = os.path.commonpath([os.path.abspath(root), os.path.abspath(path)]) == os.path.abspath(root)
+        except ValueError:
+            inside = False
+        if inside:
+            export_service.record_export(project_path, path, kind=export_service.KIND_SUBTITLE,
+                                         mode="Kịch bản phụ đề")
+
+    def _open_export_dialog(self, as_new: bool = False):
         if not self.vm.blocks and not self.doc_editor.toPlainText().strip():
             event_bus.notify.emit("warning", "Chưa có nội dung kịch bản để lưu hoặc xuất!", 2500)
             return
@@ -1022,6 +1043,17 @@ class ScriptEditorPanel(QWidget):
             base_dir = os.path.dirname(first_audio)
             base_name = "merged_script.srt" if is_multi else os.path.splitext(os.path.basename(first_audio))[0] + ".srt"
             default_target = os.path.join(base_dir, base_name)
+
+        # "Lưu thành tệp mới" = một bản xuất -> vào exports/subtitles của dự án (không ghi đè bản cũ)
+        if as_new:
+            project_path = self._project_path()
+            if project_path:
+                from src.services import export_service
+                folder = export_service.export_dir(project_path, export_service.KIND_SUBTITLE)
+                if folder:
+                    stem = os.path.splitext(os.path.basename(default_target))[0] or "kich_ban"
+                    ext = os.path.splitext(default_target)[1] or ".srt"
+                    default_target = export_service.unique_target(folder, stem, ext)
 
         from src.ui.components.script_export_dialog import ScriptExportDialog
         diag = ScriptExportDialog(default_path=default_target, is_multi_clip=is_multi, clip_count=clip_cnt, parent=self)
@@ -1046,6 +1078,7 @@ class ScriptEditorPanel(QWidget):
             success, info = self.vm.save_to_disk(target_path, view_index, text)
             if success:
                 self._update_title_label(os.path.basename(target_path), "accent")
+                self._record_script_export(target_path)
                 event_bus.notify.emit("success", f"Đã xuất thành công ({info}): {os.path.basename(target_path)}", 3000)
             else:
                 event_bus.notify.emit("error", f"Lỗi xuất tệp: {info}", 3500)

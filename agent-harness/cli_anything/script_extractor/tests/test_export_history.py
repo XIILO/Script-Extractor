@@ -156,3 +156,67 @@ def test_export_history_dialog_marks_missing_file(tmp_path):
         app.processEvents()
     finally:
         dialog.close()
+
+def test_script_save_as_defaults_into_project_exports(tmp_path, monkeypatch):
+    """'Lưu kịch bản thành tệp mới' mặc định vào <dự án>/exports/subtitles, không đè tệp cũ."""
+    app = _get_app()
+    from src.core.types import SubtitleBlock
+    from src.ui.main_window import AppWindow
+    import src.ui.components.script_export_dialog as script_export_module
+
+    project, _folder = _fake_project(tmp_path)
+    win = AppWindow()
+    captured = {}
+    try:
+        win.project_path = project
+        panel = win.script_editor_panel
+        panel.load_blocks_direct([
+            SubtitleBlock(start="00:00:01,000", end="00:00:03,000", text="Xin chào"),
+        ], "Test")
+
+        class _FakeDialog:
+            def __init__(self, default_path="", is_multi_clip=False, clip_count=1, parent=None):
+                captured["default_path"] = default_path
+
+        monkeypatch.setattr(script_export_module, "ScriptExportDialog", _FakeDialog)
+        monkeypatch.setattr(panel.inline_card, "present", lambda dlg, **kw: captured.setdefault("dialog", dlg))
+
+        panel._save_as_file()
+        app.processEvents()
+
+        path = captured.get("default_path", "")
+        assert path, "Không có đường dẫn mặc định"
+        assert os.path.normcase(os.path.dirname(path)) == os.path.normcase(
+            X.export_dir(project, X.KIND_SUBTITLE))
+        assert path.endswith(".srt")
+        assert "dialog" in captured
+    finally:
+        win.close()
+
+
+def test_script_export_writes_inside_exports_and_records_history(tmp_path):
+    app = _get_app()
+    from src.core.types import SubtitleBlock
+    from src.ui.main_window import AppWindow
+
+    project, _folder = _fake_project(tmp_path)
+    win = AppWindow()
+    try:
+        win.project_path = project
+        panel = win.script_editor_panel
+        panel.load_blocks_direct([
+            SubtitleBlock(start="00:00:01,000", end="00:00:03,000", text="Xin chào"),
+            SubtitleBlock(start="00:00:04,000", end="00:00:06,000", text="Tạm biệt"),
+        ], "Test")
+
+        target = X.unique_target(X.export_dir(project, X.KIND_SUBTITLE), "kich_ban", ".srt")
+        panel._apply_export("export", "srt", target, False)
+        app.processEvents()
+
+        assert os.path.isfile(target)
+        entries = X.load_history(project)
+        assert entries and entries[0]["name"] == os.path.basename(target)
+        assert entries[0]["kind"] == X.KIND_SUBTITLE
+        assert "Xin chào" in open(target, encoding="utf-8").read()
+    finally:
+        win.close()
