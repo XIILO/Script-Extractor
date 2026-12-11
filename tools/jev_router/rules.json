@@ -133,12 +133,14 @@
         "src/services/project_service.py",
         "src/services/subtitle_document_service.py",
         "src/services/word_timing_store.py",
-        "src/services/updater_service.py"
+        "src/services/updater_service.py",
+        "src/services/export_service.py"
       ],
       "tests": [
         "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py",
         "agent-harness/cli_anything/script_extractor/tests/test_project_management.py",
-        "agent-harness/cli_anything/script_extractor/tests/test_update_jump.py"
+        "agent-harness/cli_anything/script_extractor/tests/test_update_jump.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_export_history.py"
       ]
     },
     "ui_timeline_player": {
@@ -162,12 +164,15 @@
         "src/ui/components/welcome_dashboard.py",
         "src/ui/components/system_settings_dialog.py",
         "src/ui/components/script_export_dialog.py",
-        "src/ui/theme.py"
+        "src/ui/components/export_history_dialog.py",
+        "src/ui/theme.py",
+        "src/ui/menu_manager.py"
       ],
       "tests": [
         "agent-harness/cli_anything/script_extractor/tests/test_script_export_dialog.py",
         "agent-harness/cli_anything/script_extractor/tests/test_shortcuts_and_veil.py",
-        "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py"
+        "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_export_history.py"
       ]
     },
     "media_pipeline": {

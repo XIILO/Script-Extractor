@@ -75,6 +75,10 @@ class StudioMenuManager:
         self.act_export_xml.triggered.connect(lambda: getattr(self.win.auto_edit_panel, "export_xml", lambda: None)())
         self.win.addAction(self.act_export_xml)
 
+        self.act_export_history = QAction("Lịch sử xuất...", self.win)
+        self.act_export_history.triggered.connect(self.win._open_export_history)
+        self.win.addAction(self.act_export_history)
+
         self.act_out_dir = QAction("Mở thư mục kết quả", self.win)
         self.act_out_dir.triggered.connect(self.win._open_output_dir)
         self.win.addAction(self.act_out_dir)
@@ -291,6 +295,8 @@ class StudioMenuManager:
         menu_export.addAction(self.act_export_xml)
         self.act_save_as_script.setEnabled(has_script)
         menu_export.addAction(self.act_save_as_script)
+        menu_export.addSeparator()
+        menu_export.addAction(self.act_export_history)
         self.menu_file.addSeparator()
 
         # Thư mục kết quả

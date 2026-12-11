@@ -10,7 +10,7 @@ from src.ui.geometry import StudioTokens
 from src.ui.components.media_studio_panel import MediaStudioPanel
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QSplitter,
-    QMessageBox, QStackedWidget,
+    QMessageBox, QStackedWidget, QToolButton,
     QApplication, QLineEdit, QTextEdit, QPlainTextEdit, QSizePolicy
 )
 from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QPoint, QRect, QSize, QEasingCurve
@@ -61,6 +61,7 @@ class AppWindow(QMainWindow):
         self._current_selected_paths = []
         self._last_side_width = self.SIDE_PANEL_MIN_W   # Mở lên ở nấc nhỏ nhất, đủ nhìn; người dùng kéo rộng thì nhớ trong phiên
         self._active_page: int | None = None
+        self._export_history_buttons: list[QToolButton] = []
 
         event_bus.notify.connect(self._on_notify)
         # Nối vào phương thức của QObject (không dùng lambda): tín hiệu phát từ luồng nền sẽ được Qt chuyển về luồng giao diện
@@ -82,9 +83,9 @@ class AppWindow(QMainWindow):
         self._setup_ui()
         self._setup_modular_menu_bar()
         self._sync_primary_action_state()
-        # Icon nút chính được tô màu theo theme lúc tạo: đổi theme phải tô lại
+        # Icon nút chính + nút "Lịch sử xuất" được tô màu theo theme lúc tạo: đổi theme phải tô lại
         from src.ui.theme_manager import theme
-        theme.theme_changed.connect(lambda _mode: self._sync_primary_action_state())
+        theme.theme_changed.connect(self._on_theme_changed_shell)
         self.show_dashboard()
 
         QApplication.instance().installEventFilter(self)
@@ -1110,6 +1111,7 @@ class AppWindow(QMainWindow):
         header = PanelHeader(SidebarNav.PAGES[self.side_stack.count()][1], page)
         if trailing is not None:
             header.add_trailing(trailing)
+        header.add_trailing(self._make_export_history_button())
         if toolbar is not None:
             header.set_toolbar(toolbar)
         lay.addWidget(header)
@@ -2781,6 +2783,59 @@ class AppWindow(QMainWindow):
         """Tương thích ngược cho tín hiệu split_media_in_out_requested cũ."""
         self._export_timeline_media("media_copy", in_ms, out_ms, None)
 
+    # ------------------------------------------------------------------ thư mục xuất & lịch sử xuất
+    def _on_theme_changed_shell(self, _mode: str = ""):
+        self._sync_primary_action_state()
+        self._refresh_export_history_buttons()
+
+    @staticmethod
+    def _disconnect_theme_slot(slot):
+        try:
+            theme.theme_changed.disconnect(slot)
+        except (RuntimeError, TypeError, SystemError):
+            pass
+
+    def _make_export_history_button(self) -> QToolButton:
+        """Nút 'Lịch sử xuất' trên header workspace: một nút, mở bảng lịch sử của dự án đang mở."""
+        btn = QToolButton(self)
+        btn.setObjectName("panelHeaderBtn")
+        btn.setText("Lịch sử xuất")
+        btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        btn.setIcon(get_icon("history", "text_secondary", 14))
+        btn.setIconSize(QSize(14, 14))
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setFixedHeight(30)
+        btn.setToolTip("Xem mọi bản đã xuất của dự án (thư mục exports)")
+        btn.clicked.connect(self._open_export_history)
+        self._export_history_buttons.append(btn)
+        return btn
+
+    def _refresh_export_history_buttons(self):
+        for btn in list(self._export_history_buttons):
+            btn.setIcon(get_icon("history", "text_secondary", 14))
+
+    def _open_export_history(self):
+        """Mở bảng lịch sử xuất: đầy đủ các bản đã xuất của dự án, kèm trạng thái tệp trên đĩa."""
+        from src.ui.components.export_history_dialog import ExportHistoryDialog
+        ExportHistoryDialog(self, self.project_path).exec()
+
+    def _project_export_dir(self, kind: str) -> str | None:
+        """Thư mục xuất <thư mục dự án>/exports/<loại>; None khi dự án chưa lưu (giữ hành vi cũ)."""
+        from src.services import export_service
+        return export_service.export_dir(self.project_path, kind)
+
+    def _export_save_target(self, kind: str, fallback_dir: str, stem: str, ext: str) -> str:
+        """Gợi ý đường dẫn lưu: ưu tiên thư mục xuất của dự án, không ghi đè bản xuất đã có."""
+        from src.services import export_service
+        folder = self._project_export_dir(kind) or fallback_dir
+        return export_service.unique_target(folder, stem, ext)
+
+    def _record_export(self, path: str, kind: str, mode: str = ""):
+        """Ghi một bản xuất vào lịch sử của dự án (bỏ qua khi dự án chưa lưu)."""
+        from src.services import export_service
+        if path and self.project_path:
+            export_service.record_export(self.project_path, path, kind=kind, mode=mode)
+
     def _export_timeline_media(
         self,
         mode: str,
@@ -2869,15 +2924,18 @@ class AppWindow(QMainWindow):
             return src_ext, "", f"Media (*{src_ext});;Tất cả (*.*)"
 
         planned: list[tuple[str, int, int, str]] = []
+        from src.services import export_service
+        export_kind = export_service.KIND_AUDIO if mode.startswith("audio_") else export_service.KIND_VIDEO
         if len(jobs) == 1:
             src, s_ms, e_ms, _name, probe = jobs[0]
             stem = os.path.splitext(os.path.basename(src))[0]
             ext, mode_tag, file_filter = _target_ext(src, probe)
-            suggested_name = f"{stem}{mode_tag}_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}{ext}"
+            suggested = self._export_save_target(
+                export_kind, os.path.dirname(src), f"{stem}{mode_tag}_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}", ext)
             dst, _ = QFileDialog.getSaveFileName(
                 self,
                 "Lưu tệp media đã xuất",
-                os.path.join(os.path.dirname(src), suggested_name),
+                suggested,
                 file_filter,
             )
             if not dst:
@@ -2892,16 +2950,18 @@ class AppWindow(QMainWindow):
             out_dir = QFileDialog.getExistingDirectory(
                 self,
                 f"Chọn thư mục lưu {len(jobs)} tệp media xuất",
-                os.path.dirname(jobs[0][0]),
+                self._project_export_dir(export_kind) or os.path.dirname(jobs[0][0]),
             )
             if not out_dir:
                 return
             for idx, (src, s_ms, e_ms, _name, probe) in enumerate(jobs, 1):
                 stem = os.path.splitext(os.path.basename(src))[0]
                 ext, mode_tag, _filter = _target_ext(src, probe)
-                dst = os.path.join(out_dir, f"{idx:02d}_{stem}{mode_tag}_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}{ext}")
+                dst = export_service.unique_target(
+                    out_dir, f"{idx:02d}_{stem}{mode_tag}_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}", ext)
                 if os.path.normcase(os.path.abspath(dst)) == os.path.normcase(os.path.abspath(src)):
-                    dst = os.path.join(out_dir, f"{idx:02d}_{stem}{mode_tag}_export_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}{ext}")
+                    dst = export_service.unique_target(
+                        out_dir, f"{idx:02d}_{stem}{mode_tag}_export_{_fmt_tag(s_ms)}-{_fmt_tag(e_ms)}", ext)
                 planned.append((src, s_ms, e_ms, dst))
 
         cut_info: dict = {}
@@ -2932,6 +2992,15 @@ class AppWindow(QMainWindow):
             self.media_studio.audio_station.timeline_canvas.set_media_export_busy(False)
             self._clear_activity()
             ok_paths, errs = result
+            record_label = {
+                "media_copy": "Video + Audio (Stream Copy)",
+                "video_only": "Video không tiếng (Stream Copy)",
+                "audio_copy": "Audio gốc (Stream Copy)",
+                "audio_wav": "Audio WAV 48kHz",
+                "audio_mp3": "Audio MP3 192kbps",
+            }.get(mode, mode)
+            for done_path in ok_paths:
+                self._record_export(done_path, export_kind, record_label)
             speed_note = (
                 " (Stream Copy giữ tốc độ gốc 1.0x)"
                 if has_speed_change and mode in ("media_copy", "audio_copy", "video_only")
@@ -3024,9 +3093,13 @@ class AppWindow(QMainWindow):
         }.get(mode, (".mp4", "Video MP4 (*.mp4);;Video MOV (*.mov);;Tất cả (*.*)"))
         tag = "_audio" if mode.startswith("audio_") else "_video_nosound" if mode == "video_only" else ""
         first = jobs[0]["path"]
-        suggested = f"merged{tag}_{t0 // 1000}s-{t1 // 1000}s{ext}"
+        from src.services import export_service
+        export_kind = export_service.KIND_AUDIO if mode.startswith("audio_") else export_service.KIND_VIDEO
         dst, _ = QFileDialog.getSaveFileName(
-            self, "Lưu tệp media đã gộp", os.path.join(os.path.dirname(first), suggested), file_filter)
+            self, "Lưu tệp media đã gộp",
+            self._export_save_target(export_kind, os.path.dirname(first),
+                                     f"merged{tag}_{t0 // 1000}s-{t1 // 1000}s", ext),
+            file_filter)
         if not dst:
             return
         if not os.path.splitext(dst)[1]:
@@ -3044,6 +3117,7 @@ class AppWindow(QMainWindow):
                 event_bus.notify.emit("error", f"Không xuất được bản gộp: {res}", 4500)
                 return
             name = os.path.basename(res)
+            self._record_export(res, export_kind, "Bản gộp nhiều clip")
             how = "nối nhanh, giữ nguyên chất lượng" if info.get("method") == "copy" else "đã dựng lại"
             if with_captions:
                 srt_path = os.path.splitext(res)[0] + ".srt"
@@ -3081,6 +3155,7 @@ class AppWindow(QMainWindow):
         import re
         from PySide6.QtWidgets import QFileDialog
         from src.processors.subtitle_formatter import SubtitleFormatter
+        from src.services import export_service
         from src.services import project_service
         from src.services.subtitle_document_service import SubtitleDocumentService
         panel = self.script_editor_panel
@@ -3111,7 +3186,8 @@ class AppWindow(QMainWindow):
             if not payload["blocks"]:
                 event_bus.notify.emit("warning", "Không có câu phụ đề hoạt động nào trong phạm vi này để xuất.", 2500)
                 return False
-            folder = os.path.dirname(media[0]) if media else project_service.projects_root()
+            folder = self._project_export_dir(export_service.KIND_SUBTITLE) or (
+                os.path.dirname(media[0]) if media else project_service.projects_root())
             name = re.sub(r'[<>:"/\\|?*]', " ", self.media_studio.timeline_sequence.name).strip() or "phu_de"
             if has_range:
                 name += f"_{in_ms / 1000:.1f}s-{out_ms / 1000:.1f}s"
@@ -3119,7 +3195,8 @@ class AppWindow(QMainWindow):
                 name += f"_chon_{payload['block_count']}cau"
             if path is None:
                 path, _ = QFileDialog.getSaveFileName(
-                    self, "Xuất mốc thời gian gốc MMS", os.path.join(folder, f"{name}_mms.json"), "JSON (*.json)"
+                    self, "Xuất mốc thời gian gốc MMS",
+                    export_service.unique_target(folder, f"{name}_mms", ".json"), "JSON (*.json)"
                 )
                 if not path:
                     return False
@@ -3134,6 +3211,7 @@ class AppWindow(QMainWindow):
                 f"Đã xuất {payload['block_count']} câu ({payload['raw_mms_word_count']} từ MMS gốc) ra {os.path.basename(path)}",
                 2800,
             )
+            self._record_export(path, export_service.KIND_SUBTITLE, "Mốc thời gian MMS (JSON)")
             return True
 
         chunks = SubtitleDocumentService.export_chunks(
@@ -3142,15 +3220,17 @@ class AppWindow(QMainWindow):
             event_bus.notify.emit("warning", "Không có câu phụ đề hoạt động nào trong phạm vi này để xuất.", 2500)
             return False
         media = self.media_studio.timeline_media_paths()
-        folder = os.path.dirname(media[0]) if media else project_service.projects_root()
+        folder = self._project_export_dir(export_service.KIND_SUBTITLE) or (
+            os.path.dirname(media[0]) if media else project_service.projects_root())
         name = re.sub(r'[<>:"/\\|?*]', " ", self.media_studio.timeline_sequence.name).strip() or "phu_de"
         if in_ms is not None and out_ms is not None:
             name += f"_{in_ms / 1000:.1f}s-{out_ms / 1000:.1f}s"
         elif block_indices is not None:
             name += f"_chon_{len(chunks)}cau"
         if path is None:
-            path, _ = QFileDialog.getSaveFileName(self, "Xuất phụ đề", os.path.join(folder, f"{name}.{fmt}"),
-                                                  f"{fmt.upper()} (*.{fmt})")
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Xuất phụ đề", export_service.unique_target(folder, name, f".{fmt}"),
+                f"{fmt.upper()} (*.{fmt})")
             if not path:
                 return False
         try:
@@ -3161,6 +3241,7 @@ class AppWindow(QMainWindow):
             event_bus.notify.emit("error", f"Không ghi được tệp: {ex}", 3500)
             return False
         event_bus.notify.emit("success", f"Đã xuất {len(chunks)} câu ra {os.path.basename(path)}", 2500)
+        self._record_export(path, export_service.KIND_SUBTITLE, f"Phụ đề {fmt.upper()}")
         return True
 
     def _region_generate_options(self):
