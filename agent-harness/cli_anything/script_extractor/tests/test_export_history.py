@@ -129,6 +129,15 @@ def test_export_history_panel_lists_exports(tmp_path):
         assert row.text(0) == "ban_xuat.mp4"
         assert "Video" in row.toolTip(0)
         assert "1 bản xuất" in panel.lbl_summary.text()
+        # Bảng tràn viền theo chuẩn tab Media: 3 cột, header chữ HOA, không còn dòng path ở chân thẻ
+        from PySide6.QtWidgets import QLabel
+        assert panel.tree.columnCount() == 3
+        assert [panel.tree.headerItem().text(i) for i in range(3)] == ["TỆP", "DUNG LƯỢNG", "XUẤT LÚC"]
+        assert row.text(1) and row.text(2)
+        assert not any("Thư mục:" in lab.text() for lab in panel.findChildren(QLabel))
+        # Trang không còn khung card: bảng sát mép, toolbar nằm ngay trên bảng
+        assert panel.layout().contentsMargins().left() == 0
+        assert panel.toolbar_frame.property("class") == "studio-toolbar"
         assert panel.btn_open_file.isEnabled()
         panel.show()
         app.processEvents()
@@ -157,6 +166,34 @@ def test_export_history_panel_marks_missing_file(tmp_path):
         assert not panel.btn_open_file.isEnabled()
         assert "1 tệp đã mất" in panel.lbl_summary.text()
         app.processEvents()
+    finally:
+        panel.close()
+
+
+def test_export_history_panel_handles_unicode_and_spaces_in_path(tmp_path):
+    """Đường dẫn có dấu tiếng Việt + khoảng trắng: panel vẫn đọc đúng lịch sử và không ghi đè tệp."""
+    app = _get_app()
+    from src.ui.panels.export_history_panel import ExportHistoryPanel
+
+    project, _folder = _fake_project(tmp_path, name="Dự án thử nghiệm (bản 2)")
+    video_dir = X.export_dir(project, X.KIND_VIDEO)
+    path = os.path.join(video_dir, "bản xuất cuối.mp4")
+    with open(path, "wb") as f:
+        f.write(b"x" * 256)
+    X.record_export(project, path, kind=X.KIND_VIDEO, mode="Video")
+
+    panel = ExportHistoryPanel()
+    try:
+        panel.set_project(project)
+        assert panel.tree.topLevelItemCount() == 1
+        row = panel.tree.topLevelItem(0)
+        assert row.text(0) == "bản xuất cuối.mp4"
+        assert row.text(1)  # cột dung lượng
+        assert "bản xuất cuối.mp4" in row.toolTip(0)
+        app.processEvents()
+        assert not panel.grab().isNull()
+        # Chỉ đọc: không sinh thêm tệp lạ trong thư mục xuất
+        assert sorted(os.listdir(video_dir)) == ["bản xuất cuối.mp4"]
     finally:
         panel.close()
 

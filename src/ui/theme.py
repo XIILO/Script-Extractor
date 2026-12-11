@@ -1814,6 +1814,60 @@ QTreeWidget#mediaPoolTree::item:selected:!active {
     font-weight: 600;
 }
 
+/* --- Lịch sử xuất: cùng chuẩn lưới với tab Media (#mediaPoolTree) --- */
+QTreeWidget#exportHistoryTree {
+    background-color: @{surface};
+    border: none;
+    border-radius: 0px;
+    font-size: 12px;
+    outline: none;
+}
+
+QTreeWidget#exportHistoryTree::viewport {
+    background-color: @{surface};
+    border-radius: 0px;
+}
+
+QTreeWidget#exportHistoryTree QHeaderView::section {
+    background-color: @{surface};
+    color: @{text_muted};
+    border: none;
+    border-bottom: 1px solid @{outline_variant};
+    padding: 5px 8px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+}
+
+QTreeWidget#exportHistoryTree::item {
+    padding: 2px 4px;
+    border: none;
+    border-radius: 0px;
+    color: @{text};
+    min-height: 28px;
+}
+
+QTreeWidget#exportHistoryTree::item:hover {
+    background-color: @{surface_low};
+    color: @{text};
+}
+
+QTreeWidget#exportHistoryTree::item:selected,
+QTreeWidget#exportHistoryTree::item:selected:active,
+QTreeWidget#exportHistoryTree::item:selected:!active {
+    background-color: @{surface_high};
+    color: @{text};
+    font-weight: 600;
+}
+
+/* Tổng kết 1 dòng nằm giữa toolbar của trang */
+QLabel#panelToolbarHint {
+    color: @{text_muted};
+    background: transparent;
+    font-size: 11px;
+}
+
 /* --- TOAST NOTIFICATION CARD (THEMED ELEVATED SURFACE) --- */
 QFrame#toastCard {
     background-color: @{surface};

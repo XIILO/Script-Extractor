@@ -14,13 +14,13 @@ import weakref
 from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QLabel, QPushButton,
-    QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QLabel, QPushButton,
+    QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from src.core.utils import open_directory
 from src.services import export_service as X
-from src.ui import design_tokens as T
+from src.ui.components.tool_group import ToolGroup
 from src.ui.icons import get_icon
 from src.ui.theme_manager import theme
 
@@ -39,52 +39,69 @@ class ExportHistoryPanel(QWidget):
         self.reload()
 
     # ------------------------------------------------------------------ giao diện
+    def _tool_button(self, icon_name: str, tooltip: str, slot) -> QPushButton:
+        """Nút icon 32px trong toolbar — cùng khuôn với cụm công cụ của tab Media."""
+        btn = QPushButton(self.toolbar_frame)
+        btn.setObjectName("actionBtn")
+        btn.setFixedSize(32, 32)
+        btn.setToolTip(tooltip)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setProperty("iconName", icon_name)
+        btn.clicked.connect(slot)
+        return btn
+
     def _build_ui(self):
+        # Tràn viền như tab Media: không lề ngoài, toolbar sát trên, bảng dữ liệu ngay dưới
         root = QVBoxLayout(self)
-        root.setContentsMargins(T.SPACING_MD, T.SPACING_SM + 4, T.SPACING_MD, T.SPACING_SM + 4)
-        root.setSpacing(T.SPACING_SM)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # Hàng công cụ: tổng kết + mở thư mục xuất + quét lại
-        tools = QHBoxLayout()
-        tools.setContentsMargins(0, 0, 0, 0)
-        tools.setSpacing(T.SPACING_SM)
+        # 1. Toolbar công cụ (cùng class studio-toolbar, cao 42px như Media Pool)
+        self.toolbar_frame = QFrame(self)
+        self.toolbar_frame.setProperty("class", "studio-toolbar")
+        self.toolbar_frame.setFixedHeight(42)
+        bar = QHBoxLayout(self.toolbar_frame)
+        bar.setContentsMargins(16, 0, 16, 0)
+        bar.setSpacing(8)
 
-        self.lbl_summary = QLabel("Chưa có bản xuất nào", self)
-        self.lbl_summary.setObjectName("dashboardCreateHint")
-        self.lbl_summary.setWordWrap(True)
-        tools.addWidget(self.lbl_summary, 1)
+        self.btn_open_root = self._tool_button(
+            "folder_open", "Mở thư mục xuất của dự án", self._open_exports_root)
+        self.btn_refresh = self._tool_button(
+            "refresh", "Quét lại thư mục xuất", self.reload)
+        bar.addWidget(ToolGroup(self.btn_open_root, self.btn_refresh, parent=self.toolbar_frame))
 
-        self.btn_open_root = QToolButton(self)
-        self.btn_open_root.setObjectName("dashboardUtilityBtn")
-        self.btn_open_root.setFixedSize(T.CONTROL_HEIGHT + 4, T.CONTROL_HEIGHT + 4)
-        self.btn_open_root.setIconSize(QSize(15, 15))
-        self.btn_open_root.setCursor(Qt.PointingHandCursor)
-        self.btn_open_root.setToolTip("Mở thư mục xuất của dự án")
-        self.btn_open_root.clicked.connect(self._open_exports_root)
-        tools.addWidget(self.btn_open_root)
+        # Tổng kết 1 dòng nằm giữa toolbar (thay khối chữ 2 dòng chiếm chỗ trước đây)
+        self.lbl_summary = QLabel("Chưa có bản xuất nào", self.toolbar_frame)
+        self.lbl_summary.setObjectName("panelToolbarHint")
+        self.lbl_summary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        bar.addWidget(self.lbl_summary, 1)
 
-        self.btn_refresh = QToolButton(self)
-        self.btn_refresh.setObjectName("dashboardUtilityBtn")
-        self.btn_refresh.setFixedSize(T.CONTROL_HEIGHT + 4, T.CONTROL_HEIGHT + 4)
-        self.btn_refresh.setIconSize(QSize(15, 15))
-        self.btn_refresh.setCursor(Qt.PointingHandCursor)
-        self.btn_refresh.setToolTip("Quét lại thư mục xuất")
-        self.btn_refresh.clicked.connect(self.reload)
-        tools.addWidget(self.btn_refresh)
-        root.addLayout(tools)
+        self.btn_open_file = self._tool_button(
+            "play", "Mở tệp đã chọn (Enter)", self._open_selected_file)
+        self.btn_reveal = self._tool_button(
+            "folder", "Hiện trong thư mục", self._reveal_selected)
+        # Hai nút sát mép phải đứng riêng (như nút Xoá của tab Media), không gom khối để nhường chỗ cho dòng tổng kết
+        bar.addWidget(self.btn_open_file)
+        bar.addWidget(self.btn_reveal)
+        root.addWidget(self.toolbar_frame)
 
+        # 2. Bảng dữ liệu tràn viền, cùng chuẩn lưới với #mediaPoolTree
         self.tree = QTreeWidget(self)
         self.tree.setObjectName("exportHistoryTree")
-        self.tree.setColumnCount(2)
-        self.tree.setHeaderLabels(["Tệp", "Xuất lúc"])
+        self.tree.setColumnCount(3)
+        self.tree.setHeaderLabels(["TỆP", "DUNG LƯỢNG", "XUẤT LÚC"])
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
         self.tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.tree.setIconSize(QSize(16, 16))
         self.tree.setWordWrap(False)
-        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.setFrameShape(QFrame.NoFrame)
+        header = self.tree.header()
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setStretchLastSection(False)
         self.tree.itemDoubleClicked.connect(self._on_item_activated)
         self.tree.itemSelectionChanged.connect(self._sync_buttons)
         root.addWidget(self.tree, 1)
@@ -96,31 +113,6 @@ class ExportHistoryPanel(QWidget):
         self.lbl_empty.setAlignment(Qt.AlignCenter)
         self.lbl_empty.setWordWrap(True)
         root.addWidget(self.lbl_empty, 1)
-
-        actions = QHBoxLayout()
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(T.SPACING_SM)
-
-        self.btn_open_file = QPushButton("Mở tệp", self)
-        self.btn_open_file.setObjectName("dashboardSecondaryBtn")
-        self.btn_open_file.setCursor(Qt.PointingHandCursor)
-        self.btn_open_file.setFixedHeight(T.CONTROL_HEIGHT + 4)
-        self.btn_open_file.clicked.connect(self._open_selected_file)
-        actions.addWidget(self.btn_open_file, 1)
-
-        self.btn_reveal = QPushButton("Hiện trong thư mục", self)
-        self.btn_reveal.setObjectName("dashboardSecondaryBtn")
-        self.btn_reveal.setCursor(Qt.PointingHandCursor)
-        self.btn_reveal.setFixedHeight(T.CONTROL_HEIGHT + 4)
-        self.btn_reveal.clicked.connect(self._reveal_selected)
-        actions.addWidget(self.btn_reveal, 1)
-        root.addLayout(actions)
-
-        self.lbl_folder = QLabel("", self)
-        self.lbl_folder.setObjectName("dashboardCreateHint")
-        self.lbl_folder.setWordWrap(True)
-        self.lbl_folder.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        root.addWidget(self.lbl_folder)
 
         self._refresh_icons()
 
@@ -137,7 +129,11 @@ class ExportHistoryPanel(QWidget):
 
         self._theme_slot = _on_theme
         theme.theme_changed.connect(self._theme_slot)
-        self.destroyed.connect(lambda *_: self._disconnect_theme_slot(self._theme_slot))
+        self.destroyed.connect(self._on_destroyed)
+
+    def _on_destroyed(self, *_args):
+        """Widget bị huỷ: ngắt kết nối tín hiệu theme toàn cục để không rò rỉ slot."""
+        self._disconnect_theme_slot(self._theme_slot)
 
     @staticmethod
     def _disconnect_theme_slot(slot):
@@ -147,8 +143,10 @@ class ExportHistoryPanel(QWidget):
             pass
 
     def _refresh_icons(self, _mode: str = ""):
-        self.btn_open_root.setIcon(get_icon("folder_open", "text_secondary", 15))
-        self.btn_refresh.setIcon(get_icon("refresh", "text_secondary", 15))
+        for btn in (self.btn_open_root, self.btn_refresh, self.btn_open_file, self.btn_reveal):
+            name = btn.property("iconName") or ""
+            if name:
+                btn.setIcon(get_icon(name, "text_secondary", 16))
         for item, entry in self._iter_items():
             item.setIcon(0, self._kind_icon(entry))
 
@@ -180,27 +178,29 @@ class ExportHistoryPanel(QWidget):
                 detail.append(str(entry["mode"]))
             detail.append(entry.get("path") or "")
             row.setToolTip(0, "\n".join(detail))
-            row.setText(1, self._format_time(entry.get("exported_at")))
+            row.setText(1, X.format_size(entry.get("size")))
+            row.setText(2, self._format_time(entry.get("exported_at")))
             row.setToolTip(1, entry.get("path") or "")
+            row.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+            row.setTextAlignment(2, Qt.AlignRight | Qt.AlignVCenter)
             row.setData(0, Qt.UserRole, entry)
         self._refresh_icons()
 
         stats = X.summary(self._entries)
         counts = stats["counts"]
         if stats["total"]:
-            lines = [f"{stats['total']} bản xuất  ·  {X.format_size(stats['size'])}",
-                     f"Video {counts.get(X.KIND_VIDEO, 0)}  ·  Âm thanh {counts.get(X.KIND_AUDIO, 0)}"
-                     f"  ·  Phụ đề {counts.get(X.KIND_SUBTITLE, 0)}"]
+            text = f"{stats['total']} bản xuất · {X.format_size(stats['size'])}"
             if stats["missing"]:
-                lines.append(f"{stats['missing']} tệp đã mất")
-            self.lbl_summary.setText("\n".join(lines))
+                text += f" · {stats['missing']} tệp đã mất"
+            self.lbl_summary.setText(text)
+            self.lbl_summary.setToolTip(
+                f"Video {counts.get(X.KIND_VIDEO, 0)} · Âm thanh {counts.get(X.KIND_AUDIO, 0)}"
+                f" · Phụ đề {counts.get(X.KIND_SUBTITLE, 0)}")
         else:
             self.lbl_summary.setText("Chưa có bản xuất nào" if self._project_path
                                      else "Dự án chưa được lưu")
+            self.lbl_summary.setToolTip("")
 
-        root = X.project_exports_root(self._project_path)
-        self.lbl_folder.setText(f"Thư mục: {root}" if root else
-                                "Lưu dự án (.sesproj) để mọi bản xuất nằm trong thư mục dự án.")
         has_rows = bool(self._entries)
         self.tree.setVisible(has_rows)
         self.lbl_empty.setVisible(not has_rows)
