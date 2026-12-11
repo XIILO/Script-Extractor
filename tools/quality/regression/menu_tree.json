@@ -475,30 +475,20 @@
    ]
   ],
   [
-   "Dải Marker",
-   true,
-   [
-    [
-     "Thêm marker tại playhead  M",
-     true
-    ],
-    [
-     "Tắt dải Marker",
-     true
-    ],
-    [
-     "Đồng bộ dải Marker theo clip (Sync)",
-     true
-    ],
-    [
-     "Khoá dải Marker",
-     true
-    ],
-    [
-     "AI sửa phụ đề theo tất cả marker có ghi chú (0)",
-     false
-    ]
-   ]
+   "Thêm marker tại playhead  M",
+   true
+  ],
+  [
+   "Tắt dải Marker",
+   true
+  ],
+  [
+   "Đồng bộ dải Marker theo clip (Sync)",
+   true
+  ],
+  [
+   "Khoá dải Marker",
+   true
   ]
  ],
  "track_trong_chua_io": [
@@ -565,70 +555,54 @@
    ]
   ],
   [
-   "Vùng In/Out",
+   "Đặt điểm In tại đây (0:05.000)  I",
+   true
+  ],
+  [
+   "Đặt điểm Out tại đây (0:05.000)  O",
+   true
+  ],
+  [
+   "Đồng bộ In/Out theo clip (Sync)",
+   true
+  ],
+  [
+   "Tạo phụ đề",
    true,
    [
     [
-     "Đặt điểm In tại đây (0:05.000)  I",
-     true
-    ],
-    [
-     "Đặt điểm Out tại đây (0:05.000)  O",
-     true
-    ],
-    [
-     "Đồng bộ In/Out theo clip (Sync)",
-     true
-    ],
-    [
-     "Tạo phụ đề",
-     true,
-     [
-      [
-       "Vùng In/Out (đặt In = I, Out = O trước)",
-       false
-      ],
-      [
-       "Toàn bộ Timeline (2 clip A1 · 1m00s)",
-       true
-      ]
-     ]
-    ],
-    [
-     "Gán ngôn ngữ (chưa đặt I/O)",
+     "Vùng In/Out (đặt In = I, Out = O trước)",
      false
     ],
     [
-     "Tạo marker vùng (chưa đặt I/O)",
-     false
+     "Toàn bộ Timeline (2 clip A1 · 1m00s)",
+     true
     ]
    ]
   ],
   [
-   "Dải Marker",
-   true,
-   [
-    [
-     "Thêm marker tại playhead  M",
-     true
-    ],
-    [
-     "Tắt dải Marker",
-     true
-    ],
-    [
-     "Đồng bộ dải Marker theo clip (Sync)",
-     true
-    ],
-    [
-     "Khoá dải Marker",
-     true
-    ],
-    [
-     "AI sửa phụ đề theo tất cả marker có ghi chú (0)",
-     false
-    ]
-   ]
+   "Gán ngôn ngữ (chưa đặt I/O)",
+   false
+  ],
+  [
+   "Tạo marker vùng (chưa đặt I/O)",
+   false
+  ],
+  [
+   "Thêm marker tại playhead  M",
+   true
+  ],
+  [
+   "Tắt dải Marker",
+   true
+  ],
+  [
+   "Đồng bộ dải Marker theo clip (Sync)",
+   true
+  ],
+  [
+   "Khoá dải Marker",
+   true
   ]
  ],
  "track_trong_co_io": [
@@ -703,98 +677,92 @@
    ]
   ],
   [
-   "Vùng In/Out (5.0s – 25.0s)",
+   "Đặt điểm In tại đây (0:15.000)  I",
+   true
+  ],
+  [
+   "Đặt điểm Out tại đây (0:15.000)  O",
+   true
+  ],
+  [
+   "Đồng bộ In/Out theo clip (Sync)",
+   true
+  ],
+  [
+   "Tạo phụ đề",
    true,
    [
     [
-     "Đặt điểm In tại đây (0:15.000)  I",
+     "Vùng In/Out (5.0s – 25.0s)",
      true
     ],
     [
-     "Đặt điểm Out tại đây (0:15.000)  O",
+     "Toàn bộ Timeline (2 clip A1 · 1m00s)",
+     true
+    ]
+   ]
+  ],
+  [
+   "Gán ngôn ngữ",
+   true,
+   [
+    [
+     "Tự động từng đoạn",
      true
     ],
     [
-     "Đồng bộ In/Out theo clip (Sync)",
+     "Tiếng Việt",
      true
     ],
     [
-     "Tạo phụ đề",
-     true,
-     [
-      [
-       "Vùng In/Out (5.0s – 25.0s)",
-       true
-      ],
-      [
-       "Toàn bộ Timeline (2 clip A1 · 1m00s)",
-       true
-      ]
-     ]
-    ],
-    [
-     "Gán ngôn ngữ",
-     true,
-     [
-      [
-       "Tự động từng đoạn",
-       true
-      ],
-      [
-       "Tiếng Việt",
-       true
-      ],
-      [
-       "Tiếng Anh",
-       true
-      ],
-      [
-       "Tiếng Trung Giản thể",
-       true
-      ],
-      [
-       "Tiếng Nhật",
-       true
-      ],
-      [
-       "Tiếng Hàn",
-       true
-      ],
-      [
-       "Tiếng Pháp",
-       true
-      ],
-      [
-       "Tiếng Đức",
-       true
-      ],
-      [
-       "Xoá vùng ngôn ngữ",
-       true
-      ]
-     ]
-    ],
-    [
-     "Tạo marker vùng",
+     "Tiếng Anh",
      true
     ],
     [
-     "Xoá điểm In/Out",
-     true,
-     [
-      [
-       "Xoá điểm In",
-       true
-      ],
-      [
-       "Xoá điểm Out",
-       true
-      ],
-      [
-       "Xoá cả vùng In/Out  Ctrl+Shift+X",
-       true
-      ]
-     ]
+     "Tiếng Trung Giản thể",
+     true
+    ],
+    [
+     "Tiếng Nhật",
+     true
+    ],
+    [
+     "Tiếng Hàn",
+     true
+    ],
+    [
+     "Tiếng Pháp",
+     true
+    ],
+    [
+     "Tiếng Đức",
+     true
+    ],
+    [
+     "Xoá vùng ngôn ngữ",
+     true
+    ]
+   ]
+  ],
+  [
+   "Tạo marker vùng",
+   true
+  ],
+  [
+   "Xoá điểm In/Out",
+   true,
+   [
+    [
+     "Xoá điểm In",
+     true
+    ],
+    [
+     "Xoá điểm Out",
+     true
+    ],
+    [
+     "Xoá cả vùng In/Out  Ctrl+Shift+X",
+     true
     ]
    ]
   ]

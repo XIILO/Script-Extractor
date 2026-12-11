@@ -707,6 +707,15 @@ QMenu::separator {
     margin: 3px 4px;
 }
 
+/* Nhãn nhỏ đầu nhóm trong menu chuột phải: cho biết các lệnh bên dưới thuộc đối tượng nào */
+QMenu QLabel#MenuSectionLabel {
+    color: @{text_muted};
+    font-size: 10px;
+    font-weight: 700;
+    padding: 4px 10px 3px 12px;
+    background: transparent;
+}
+
 /* --- 11.0 TOOLTIP ĐƠN SẮC --- */
 QToolTip {
     background-color: @{surface};

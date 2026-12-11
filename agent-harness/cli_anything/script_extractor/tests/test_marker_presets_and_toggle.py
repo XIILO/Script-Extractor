@@ -170,11 +170,59 @@ def test_timeline_central_menu_lists_every_group_and_greys_missing_targets():
         texts = [a.text() for a in menu.actions() if not a.isSeparator()]
         disabled = [a.text() for a in menu.actions() if not a.isSeparator() and not a.isEnabled()]
 
-        assert "Vùng In/Out" in texts                       # nhóm In/Out luôn có mặt
+        def _all_texts(m):
+            out = []
+            for a in m.actions():
+                sub = a.menu()
+                if sub is not None:
+                    out.extend(_all_texts(sub))
+                else:
+                    out.append(a.text())
+            return out
+
+        # Không cascade đối tượng: nhãn nhóm chỉ là dòng chữ (không phải menu con), lệnh nằm phẳng cấp 1
+        assert any(a.text() == "Vùng In/Out" and a.menu() is None for a in menu.actions()), texts
+        assert any(a.text() == "Dải Marker" and a.menu() is None for a in menu.actions()), texts
+        assert any(t.startswith("Xuất (") for t in texts), texts  # Xuất có nhiều option -> được cascade
         # Tương tác SAI đối tượng -> ẩn hẳn, không hiện mục xám "cần trỏ..."
         assert not any("cần trỏ" in t for t in texts), texts
         assert not any(t.startswith("Track") for t in texts), texts
         assert not any(t.startswith("Clip") for t in texts), texts
         assert not any(t.startswith("Phụ đề (") for t in texts), texts
+        # AI sửa phụ đề không còn trong bất kỳ menu chuột phải nào
+        assert not any("AI sửa phụ đề" in t for t in _all_texts(menu)), _all_texts(menu)
+    finally:
+        canvas.close()
+
+
+def test_timeline_menu_marker_chi_co_lenh_marker():
+    """Chuột phải marker: chỉ lệnh của Marker — không In/Out, không Xuất (clips/media), không Dải Marker, không AI."""
+    from PySide6.QtWidgets import QMenu
+
+    from src.core.sequence import Sequence
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+
+    app = QApplication.instance() or QApplication([])
+    canvas = VisualTimelineCanvas()
+    try:
+        canvas.resize(1000, 360)
+        canvas.set_sequence(Sequence("T"))
+        canvas.show()
+        app.processEvents()
+
+        marker = {"start": 1000, "end": 2000, "name": "M", "note": "", "color": ""}
+        menu = QMenu()
+        canvas._populate_central_menu(
+            menu, x=10, y=10, click_ms=1500, track=None, hit=None,
+            block_idx=-1, hit_marker=(marker, None, 1000, 2000, "body"), in_active_io=False,
+        )
+        texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+
+        assert "Sửa marker..." in texts, texts                      # lệnh marker nằm phẳng, không có menu con tên "Marker"
+        assert not any("In/Out" in t for t in texts), texts        # không có lệnh vùng In/Out
+        assert not any(t.startswith("Xuất") for t in texts), texts  # không xuất clips/media
+        # "Dải Marker" trong menu Marker là điều khiển của chính dải marker (bật/tắt/khoá/sync) — hợp lệ.
+        assert not any("AI sửa phụ đề" in t for t in texts), texts
+        assert not any(t.startswith("Clip") for t in texts), texts
     finally:
         canvas.close()
