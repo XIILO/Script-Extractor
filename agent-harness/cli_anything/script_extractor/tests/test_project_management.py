@@ -451,6 +451,91 @@ def test_recent_projects_and_badge_show_ai_activity(tmp_path, monkeypatch):
     assert _ai_badge_text({}) == ""                    # dự án thường: không có badge
 
 
+def test_settings_group_controls_share_one_width():
+    """Trong cùng một khối, mọi điều khiển (segmented/ô số/nút) phải cùng bề rộng để thẳng cột."""
+    from PySide6.QtWidgets import QPushButton, QSpinBox
+
+    from src.ui.components.segmented_control import SegmentedControl
+    from src.ui.components.system_settings_dialog import SystemSettingsDialog
+
+    _app = _get_app()
+    dlg = SystemSettingsDialog(None, ai_panel=None, start_page=0)
+    try:
+        seg = SegmentedControl(["Một", "Hai", "Ba"])
+        rows = [
+            dlg._row("Nhóm chọn", "", seg),
+            dlg._row("Ô số", "", QSpinBox()),
+            dlg._row("Nút", "", QPushButton("Cập nhật")),
+        ]
+        dlg._unify_control_widths(rows)
+        widths = {row.layout().itemAt(row.layout().count() - 1).widget().width() for row in rows}
+        assert len(widths) == 1, widths
+        assert widths.pop() >= 200
+    finally:
+        dlg.close()
+
+
+def test_delete_active_project_stops_autosave_and_removes_folder(tmp_path, monkeypatch):
+    """Xoá dự án đang mở: không treo, không tự lưu lại vào thư mục vừa xoá, thư mục bị xoá thật."""
+    from src.services import project_service
+    from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+    from src.ui.main_window import AppWindow
+
+    app = _get_app()
+    folder = tmp_path / "Du an xoa"
+    folder.mkdir()
+    project = folder / "Du an xoa.sesproj"
+    project_service.save_project(str(project), [], {}, Sequence("Du an xoa"))
+
+    win = AppWindow()
+    try:
+        win.resize(1280, 800)
+        win.show()
+        win._apply_opened_project(str(project), project_service.load_project(str(project)))
+        app.processEvents()
+        assert win.project_path
+
+        monkeypatch.setattr(ThemedConfirmDialog, "ask_confirm", staticmethod(lambda *a, **k: True))
+        # Giả lập dự án nằm trong thư mục quản lý (đúng tình huống người dùng: mở dự án trong folder rồi xóa)
+        monkeypatch.setattr(project_service, "is_managed_project_folder", lambda p: True)
+        win._delete_project(str(project))
+        # Hoãn sang event-loop để không huỷ thẻ đang phát signal (nguyên nhân treo trước đây)
+        app.processEvents()
+        app.processEvents()
+
+        assert not folder.exists(), "thư mục dự án chưa bị xoá"
+        assert win.project_path is None
+        assert not win._autosave_timer.isActive()
+        # Sau khi thư mục mất, không được lên lịch tự lưu nữa
+        win._schedule_autosave()
+        assert not win._autosave_timer.isActive()
+    finally:
+        win.close()
+
+
+def test_dashboard_defaults_to_block_layout(monkeypatch):
+    """Trang chủ mặc định bố cục KHỐI; chỉ đổi khi người dùng chủ động chọn (cờ user_set)."""
+    import src.core.system_settings as settings_mod
+    from src.ui.components.welcome_dashboard import WelcomeDashboard
+
+    calls: list[str] = []
+
+    class _Settings:
+        dashboard_layout = "list"       # giá trị cũ còn sót
+        dashboard_layout_user_set = False
+
+    class _Manager:
+        def __init__(self):
+            self.settings = _Settings()
+
+        def save(self):
+            calls.append("save")
+
+    monkeypatch.setattr(settings_mod, "SystemSettingsManager", _Manager)
+    assert WelcomeDashboard._load_saved_view_mode() == "block"
+    assert calls, "phải ghi lại lựa chọn mặc định một lần"
+
+
 def test_system_page_drops_offline_patch_and_splits_update_group():
     """Cập nhật ngoại tuyến đã bị xoá hẳn; các mục cập nhật nằm ở nhóm riêng có nhãn 'Cập nhật'."""
     from PySide6.QtWidgets import QLabel

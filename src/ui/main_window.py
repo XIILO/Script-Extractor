@@ -905,8 +905,12 @@ class AppWindow(QMainWindow):
 
     def _schedule_autosave(self, *_args):
         # Như Premiere: dự án đã có file thì tự lưu sau mỗi thay đổi (gom các thay đổi liên tiếp, lưu 1 lần)
-        if self.project_path and not getattr(self, "_loading_project", False):
-            self._autosave_timer.start()
+        if getattr(self, "_loading_project", False) or not self.project_path:
+            return
+        # Thư mục dự án vừa bị xoá/đổi tên ngoài app: đừng cố lưu (trước đây bắn "Không lưu được dự án" liên tục)
+        if not os.path.isdir(os.path.dirname(os.path.abspath(self.project_path))):
+            return
+        self._autosave_timer.start()
 
     def _forget_recent_project(self, path: str):
         from src.services import project_service
@@ -968,6 +972,11 @@ class AppWindow(QMainWindow):
             event_bus.notify.emit("success", f"Đã đổi tên dự án thành '{final_name}'.", 2500)
 
     def _delete_project(self, path: str):
+        # Hoãn sang nhịp event-loop kế tiếp: nếu xoá ngay trong signal của thẻ dự án thì bước
+        # dựng lại danh sách sẽ huỷ chính thẻ đang phát signal -> Qt treo/không tắt được app.
+        QTimer.singleShot(0, lambda: self._delete_project_now(path))
+
+    def _delete_project_now(self, path: str):
         from src.services import project_service
         from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
 
@@ -1005,9 +1014,10 @@ class AppWindow(QMainWindow):
 
         was_active = self._is_active_project_path(path)
         if was_active:
+            # Dừng tự lưu và bỏ đường dẫn TRƯỚC khi dọn workspace: tránh mọi lượt lưu rơi vào thư mục sắp xoá
             self._autosave_timer.stop()
-            self._reset_workspace()
             self.project_path = None
+            self._reset_workspace()
             self._update_window_title()
             self._sync_primary_action_state()
 
@@ -3887,6 +3897,9 @@ class AppWindow(QMainWindow):
 
     def _check_updates_on_startup(self):
         """Kiểm tra bản cập nhật mới từ GitHub Releases ở luồng nền khi mở app (lỗi mạng bỏ qua im lặng)."""
+        # Test/headless: không gọi mạng (thread SSL sống dài dễ đụng lúc teardown -> crash heap trên Windows)
+        if os.environ.get("STT_NO_UPDATE_CHECK"):
+            return
         from src.ui.components.update_controller import UpdateController
         UpdateController().check_updates(self, silent=True)
 

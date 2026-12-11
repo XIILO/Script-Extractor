@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
+import os
+
 import pytest
 from PySide6.QtWidgets import QApplication
+
+# Cấm mọi lời gọi mạng trong bộ test: thread SSL của bộ kiểm tra cập nhật sống dài và đụng lúc
+# teardown -> heap corruption (0xC0000374) trên Windows, làm cả bộ test chết ngẫu nhiên.
+os.environ.setdefault("STT_NO_UPDATE_CHECK", "1")
 
 
 @pytest.fixture(scope="session", autouse=True)

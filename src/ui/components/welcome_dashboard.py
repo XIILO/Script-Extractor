@@ -966,9 +966,21 @@ class WelcomeDashboard(QWidget):
 
     @staticmethod
     def _load_saved_view_mode() -> str:
+        """Bố cục mặc định của trang chủ là KHỐI.
+
+        Bản cũ có thể đã lưu sẵn "list" mà người dùng không chủ động chọn, nên lần đầu chạy bản này
+        ta đưa về "block" một lần (cờ `dashboard_layout_user_set`) rồi mới tôn trọng lựa chọn của người dùng.
+        """
         try:
             from src.core.system_settings import SystemSettingsManager
-            mode = getattr(SystemSettingsManager().settings, "dashboard_layout", "block")
+            manager = SystemSettingsManager()
+            settings = manager.settings
+            if not getattr(settings, "dashboard_layout_user_set", False):
+                settings.dashboard_layout = "block"
+                settings.dashboard_layout_user_set = True
+                manager.save()
+                return "block"
+            mode = getattr(settings, "dashboard_layout", "block")
             return mode if mode in ("list", "block") else "block"
         except Exception:
             return "block"
@@ -1191,6 +1203,7 @@ class WelcomeDashboard(QWidget):
                 from src.core.system_settings import SystemSettingsManager
                 mgr = SystemSettingsManager()
                 mgr.settings.dashboard_layout = nxt
+                mgr.settings.dashboard_layout_user_set = True   # đánh dấu người dùng chủ động chọn
                 mgr.save()
             except Exception:
                 pass

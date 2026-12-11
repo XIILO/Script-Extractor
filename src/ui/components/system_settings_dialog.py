@@ -526,6 +526,7 @@ class SystemSettingsDialog(QDialog):
         luôn nằm liền nhau, không bị tách rời bởi ô số hay nút bấm.
         """
         rows = self._sort_rows_by_control(rows)
+        self._unify_control_widths(rows)
         lbl = None
         if title:
             lbl = QLabel(title)
@@ -579,6 +580,24 @@ class SystemSettingsDialog(QDialog):
     def _sort_rows_by_control(cls, rows: list[QWidget]) -> list[QWidget]:
         """Sắp xếp ổn định các dòng theo loại điều khiển (cùng loại giữ nguyên thứ tự khai báo)."""
         return sorted(rows, key=cls._row_rank)
+
+    #: Các điều khiển được chuẩn hoá cùng bề rộng trong một khối (công tắc giữ nguyên cỡ nhỏ).
+    WIDENABLE_CONTROLS = (SegmentedControl, QSpinBox, QComboBox, QLineEdit, QKeySequenceEdit, QPushButton)
+
+    @classmethod
+    def _unify_control_widths(cls, rows: list[QWidget]) -> None:
+        """Chuẩn hoá điều khiển trong cùng khối: lấy control RỘNG NHẤT làm mốc.
+
+        Trước đây mỗi loại một cỡ (segmented ~230px, ô số 200px) nên cột điều khiển so le,
+        không thẳng hàng. Nay mọi control cùng khối cùng bề rộng và cùng chiều cao chuẩn.
+        """
+        controls = [c for c in (cls._row_control(row) for row in rows)
+                    if isinstance(c, cls.WIDENABLE_CONTROLS)]
+        if len(controls) < 2:
+            return
+        target = max(CONTROL_W, min(max(c.sizeHint().width() for c in controls), 360))
+        for control in controls:
+            control.setFixedSize(target, CONTROL_H)
 
     @staticmethod
     def _row(title: str, desc: str, control: QWidget) -> QWidget:
