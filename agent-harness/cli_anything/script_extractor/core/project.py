@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from typing import Any
 
 from cli_anything.script_extractor.core.session import Session
@@ -111,12 +112,165 @@ def attach_captions(session: Session, subtitle_path: str, track_name: str | None
     track.subtitle_blocks = list(session.subtitle_blocks)
     seq.set_active_caption_track(track)
     session.dirty = True
+    try:
+        from src.services import ai_activity
+
+        ai_activity.record(session.project_path, "attach captions", {
+            "track": track.name,
+            "blocks": len(track.subtitle_blocks),
+            "file": os.path.basename(abs_p),
+        })
+    except Exception:
+        pass
     return {
         "attached": True,
         "subtitle_path": abs_p,
         "track": track.name,
         "blocks": int(info.get("count", 0)),
         "project_path": session.project_path,
+    }
+
+
+def create_project_from_transcription(session: Session, media_path: str, subtitle_path: str,
+                                      name: str | None = None) -> dict[str, Any]:
+    """Tạo dự án thật từ 1 lần transcribe: media lên V1/A1, phụ đề vào C1, lưu + recent list.
+
+    Dùng khi AI chạy CLI không truyền `--project`: kết quả không còn "mồ côi" — mở app là thấy dự án.
+    """
+    media_abs = os.path.abspath(media_path)
+    stem = os.path.splitext(os.path.basename(media_abs))[0] or "Dự án mới"
+    proj_name = (name or stem).strip() or stem
+    target = project_service.create_project_folder(proj_name)
+    # SRT nằm luôn trong thư mục dự án: đường dẫn không trỏ vào temp (tránh bị dọn mất).
+    ext = os.path.splitext(subtitle_path)[1].lower() or ".srt"
+    local_sub = os.path.join(os.path.dirname(target), os.path.splitext(os.path.basename(target))[0] + ext)
+    src_sub = os.path.abspath(subtitle_path)
+    if os.path.isfile(src_sub) and os.path.normcase(src_sub) != os.path.normcase(os.path.abspath(local_sub)):
+        try:
+            shutil.copy2(src_sub, local_sub)
+            subtitle_path = local_sub
+        except OSError:
+            subtitle_path = src_sub
+
+    session.push_undo()
+    session.pool_state = []
+    session.overrides = {}
+    session.subtitle_path = None
+    session.subtitle_blocks = []
+    session.sequence = Sequence(proj_name)
+    session.project_path = target
+    session.dirty = True
+
+    if os.path.isfile(media_abs):
+        pool_add(session, [media_abs])
+        try:
+            from cli_anything.script_extractor.core import timeline as tl_core
+
+            tl_core.clip_add(session, media_abs, at_ms=0)
+        except Exception:
+            # Media lạ/không probe được vẫn giữ dự án + phụ đề; clip có thể thêm sau bằng timeline clip-add
+            pass
+
+    attach_captions(session, subtitle_path)
+    save_project(session, target)
+    return {
+        "project_path": target,
+        "name": proj_name,
+        "media": media_abs if os.path.isfile(media_abs) else "",
+        "caption_source": os.path.abspath(subtitle_path),
+    }
+
+
+def project_context(session: Session, *, include_captions: bool = True,
+                    caption_limit: int = 300) -> dict[str, Any]:
+    """Toàn bộ ngữ cảnh dự án cho AI: media, timeline, phụ đề (chữ), marker + ghi chú, nhật ký AI.
+
+    Đây là "trạm chung chuyển": người sửa (marker note, câu phụ đề, timeline) máy đọc được;
+    máy sửa (nhật ký thao tác AI) người xem được trên trang chủ.
+    """
+    from cli_anything.script_extractor.core import subtitle as sub_core
+
+    seq = session.sequence
+    tracks: list[dict[str, Any]] = []
+    for t in seq.tracks:
+        item: dict[str, Any] = {
+            "name": t.name,
+            "kind": t.kind,
+            "clips": [
+                {
+                    "path": c.get("path", ""),
+                    "name": c.get("name", ""),
+                    "start_ms": int(c.get("start_ms", 0)),
+                    "end_ms": int(c.get("end_ms", 0)),
+                    "in_ms": int(c.get("in_ms", 0)),
+                    "speed": float(c.get("speed", 1.0) or 1.0),
+                }
+                for c in t.clips
+            ],
+        }
+        if t.kind == "caption":
+            src = str(getattr(t, "caption_source", "") or "")
+            blocks = list(getattr(t, "subtitle_blocks", []) or [])
+            if not blocks and src and os.path.isfile(src):
+                try:
+                    blocks = sub_core._parse_file_to_blocks(src)
+                except Exception:
+                    blocks = []
+            active = [b for b in blocks if not getattr(b, "is_metadata", False)]
+            item["caption_source"] = src
+            item["caption_count"] = len(active)
+            if include_captions:
+                item["captions"] = [
+                    {"start": round(b.start_ms / 1000.0, 3), "end": round(b.end_ms / 1000.0, 3), "text": b.text}
+                    for b in active[:max(0, int(caption_limit))]
+                ]
+        tracks.append(item)
+
+    markers: list[dict[str, Any]] = []
+    for m in seq.markers:
+        markers.append({
+            "scope": "sequence",
+            "start_ms": int(m.get("start", 0)),
+            "end_ms": int(m.get("end", 0)),
+            "name": m.get("name", ""),
+            "note": m.get("note", ""),
+            "color": m.get("color", ""),
+            "locked": bool(m.get("locked", False)),
+        })
+    for clip in seq.all_clips():
+        for m in clip.get("markers", []) or []:
+            markers.append({
+                "scope": f"clip:{clip.get('name', '')}",
+                "start_ms": int(m.get("start", 0)),
+                "end_ms": int(m.get("end", 0)),
+                "name": m.get("name", ""),
+                "note": m.get("note", ""),
+                "color": m.get("color", ""),
+                "locked": bool(m.get("locked", False)),
+            })
+    markers.sort(key=lambda x: x["start_ms"])
+
+    try:
+        media_paths = project_service._iter_pool_paths(session.pool_state)
+        media_pool = [{"path": p, "name": os.path.basename(p)} for p in media_paths]
+    except Exception:
+        media_pool = []
+
+    try:
+        from src.services import ai_activity
+
+        activity = ai_activity.summary(session.project_path)
+    except Exception:
+        activity = {}
+
+    return {
+        "project_path": session.project_path,
+        "name": seq.name,
+        "duration_ms": seq.end_ms() if hasattr(seq, "end_ms") else 0,
+        "media_pool": media_pool,
+        "tracks": tracks,
+        "markers": markers,
+        "ai_activity": activity,
     }
 
 

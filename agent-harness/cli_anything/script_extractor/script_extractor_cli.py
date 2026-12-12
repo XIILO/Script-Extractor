@@ -618,6 +618,8 @@ def transcribe_grp() -> None:
               help="Dời điểm kết thúc mỗi khối (ms; mặc định theo Cài đặt → Rechunk). Dương = giữ lâu hơn.")
 @click.option("--auto-rechunk/--no-auto-rechunk", "auto_rechunk", default=None,
               help="Tự chia lại câu + snap theo Cài đặt → Rechunk sau khi nhận dạng (như GUI). Mặc định theo Cài đặt.")
+@click.option("--auto-project/--no-auto-project", "auto_project", default=True,
+              help="Tự tạo/ghi dự án .sesproj và gắn phụ đề vào track (mặc định bật: mở app là thấy dự án).")
 @click.pass_context
 @_guard
 def transcribe_run_cmd(
@@ -644,6 +646,7 @@ def transcribe_run_cmd(
     offset_start_ms: int | None,
     offset_end_ms: int | None,
     auto_rechunk: bool | None,
+    auto_project: bool,
 ) -> None:
     """Transcribe audio/video with Whisper and emit the result JSON."""
     # Tham số không truyền tay -> lấy theo Cài đặt của app (user đổi settings là CLI đổi theo).
@@ -709,6 +712,32 @@ def transcribe_run_cmd(
             "applied": bool(rechunk_res.get("changed")),
             "method": rechunk_res.get("method"),
         }
+    # Dự án là "trạm chung chuyển": mặc định luôn để lại .sesproj + phụ đề trong track C1.
+    if auto_project and res.get("output_path") and output_format in ("srt", "vtt"):
+        try:
+            sess = ctx.obj["session"]
+            if sess.project_path:
+                proj_core.attach_captions(sess, res["output_path"])
+            else:
+                res["project"] = proj_core.create_project_from_transcription(
+                    sess, audio_path, res["output_path"],
+                    name=os.path.splitext(os.path.basename(audio_path))[0],
+                )
+            _autosave_if_needed(ctx)
+            res["project_path"] = sess.project_path
+            try:
+                from src.services import ai_activity
+
+                ai_activity.record(sess.project_path, "transcribe", {
+                    "model": res.get("model"),
+                    "language": res.get("language"),
+                    "blocks": res.get("chunk_count"),
+                    "file": os.path.basename(res["output_path"]),
+                })
+            except Exception:
+                pass
+        except Exception as exc:
+            res["project_warning"] = f"Không lưu được dự án: {exc}"
     _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Transcribed {res['chunk_count']} chunks in {res['elapsed_sec']}s -> {res['output_path'] or '(stdout)'}"))
 
 
@@ -823,6 +852,24 @@ def project_info_cmd(ctx: click.Context) -> None:
     """Show the current project name, tracks and pool size."""
     res = proj_core.project_info(ctx.obj["session"])
     _emit(ctx, res, lambda: ctx.obj["skin"].status(res["name"], f"tracks={len(res['tracks'])}, duration={res['duration_ms']}ms, pool={res['pool_items']}"))
+
+
+@project_grp.command("context")
+@click.option("--no-captions", is_flag=True, help="Bỏ danh sách câu (chỉ trả số lượng) để output gọn.")
+@click.option("--caption-limit", type=int, default=300, show_default=True, help="Số câu phụ đề tối đa trả về mỗi track.")
+@click.pass_context
+@_guard
+def project_context_cmd(ctx: click.Context, no_captions: bool, caption_limit: int) -> None:
+    """Toàn bộ ngữ cảnh dự án cho AI: media, timeline, phụ đề, marker + ghi chú, nhật ký AI."""
+    res = proj_core.project_context(
+        ctx.obj["session"], include_captions=not no_captions, caption_limit=caption_limit
+    )
+    _emit(ctx, res, lambda: ctx.obj["skin"].status(
+        "Project",
+        f"{res['name']}: {len(res['media_pool'])} media, "
+        f"{sum(t['caption_count'] for t in res['tracks'] if t['kind'] == 'caption')} câu, "
+        f"{len(res['markers'])} marker",
+    ))
 
 
 @project_grp.command("save")

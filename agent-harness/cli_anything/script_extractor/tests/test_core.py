@@ -1525,6 +1525,7 @@ def test_transcribe_auto_rechunk_applies_and_rewrites_output(tmp_path, monkeypat
     out = tmp_path / "out.srt"
 
     def fake_transcribe(audio_path, **kw):
+        out.write_text("1\n00:00:00,100 --> 00:00:01,150\nĐây là ví dụ.\n", encoding="utf-8")
         return {
             "audio_path": audio_path, "range_ms": None, "model": "fake", "device": "cpu",
             "language": "vi", "format": kw.get("output_format"), "output_path": str(out),
@@ -1542,6 +1543,10 @@ def test_transcribe_auto_rechunk_applies_and_rewrites_output(tmp_path, monkeypat
         }
 
     (tmp_path / "a.wav").write_bytes(b"RIFF")
+    from src.services import project_service as _ps
+
+    monkeypatch.setattr(_ps, "projects_root", lambda: str(tmp_path / "projects"))
+    monkeypatch.setattr(_ps, "remember_recent", lambda p: None)
     monkeypatch.setattr(backend_mod, "transcribe_media", fake_transcribe)
     monkeypatch.setattr(defaults, "auto_rechunk_enabled", lambda: True)
     monkeypatch.setattr(
@@ -1558,3 +1563,64 @@ def test_transcribe_auto_rechunk_applies_and_rewrites_output(tmp_path, monkeypat
     assert res["auto_rechunk"]["method"] == "text"
     assert res["chunk_count"] >= 3
     assert out.exists() and "-->" in out.read_text(encoding="utf-8")
+    # Mặc định tự để lại dự án: .sesproj tồn tại + SRT nằm trong thư mục dự án
+    assert res.get("project_path") and os.path.isfile(res["project_path"])
+    assert res["project"]["caption_source"].startswith(str(tmp_path / "projects"))
+
+
+def test_project_context_exposes_media_captions_and_human_markers(tmp_path, monkeypatch):
+    """Dự án là trạm chung: AI đọc được media, câu phụ đề và ghi chú marker do người nhập."""
+    from cli_anything.script_extractor.core import project as proj_core
+    from cli_anything.script_extractor.core.session import Session
+    from src.core.sequence import Sequence
+    from src.services import project_service
+
+    # Không đụng recent list thật của app khi test
+    monkeypatch.setattr(project_service, "remember_recent", lambda p: None)
+
+    srt = tmp_path / "p.srt"
+    srt.write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\nXin chào\n\n"
+        "2\n00:00:02,000 --> 00:00:03,000\nCác bạn\n",
+        encoding="utf-8",
+    )
+    proj = tmp_path / "p.sesproj"
+    sess = Session()
+    sess.sequence = Sequence("P")
+    assert proj_core.save_project(sess, str(proj))["saved"]
+    sess.sequence.markers.append({"start": 1000, "end": 3000, "name": "Mở đầu", "note": "người dặn dò"})
+    proj_core.attach_captions(sess, str(srt))
+    proj_core.save_project(sess, str(proj))
+
+    reopened = Session()
+    proj_core.open_project(reopened, str(proj))
+    ctx = proj_core.project_context(reopened)
+    assert ctx["markers"][0]["note"] == "người dặn dò"
+    cap = [t for t in ctx["tracks"] if t["kind"] == "caption"][0]
+    assert cap["caption_count"] == 2
+    assert [c["text"] for c in cap["captions"]] == ["Xin chào", "Các bạn"]
+
+
+def test_create_project_from_transcription_self_contains_srt(tmp_path, monkeypatch):
+    """transcribe không có --project: tự tạo .sesproj, copy SRT vào thư mục dự án, đăng ký recent."""
+    from cli_anything.script_extractor.core import project as proj_core
+    from cli_anything.script_extractor.core.session import Session
+    from src.services import project_service
+
+    root = tmp_path / "projects"
+    monkeypatch.setattr(project_service, "projects_root", lambda: str(root))
+    remembered = []
+    monkeypatch.setattr(project_service, "remember_recent", lambda p: remembered.append(p))
+
+    media = tmp_path / "m.MOV"
+    media.write_bytes(b"not-a-real-video")
+    srt = tmp_path / "sub.srt"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nXin chào\n", encoding="utf-8")
+
+    sess = Session()
+    res = proj_core.create_project_from_transcription(sess, str(media), str(srt), name="Auto")
+
+    assert os.path.isfile(res["project_path"])
+    assert os.path.dirname(res["caption_source"]) == os.path.dirname(res["project_path"])
+    assert os.path.isfile(res["caption_source"])
+    assert remembered and remembered[-1] == res["project_path"]
