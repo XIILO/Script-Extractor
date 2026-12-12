@@ -224,8 +224,8 @@ def test_skeleton_preserves_opaque_scroll_children_and_list_rows():
         app.processEvents()
 
 
-def test_side_panel_morphs_instead_of_jumping():
-    """Bấm activity bar: panel bên trượt ra/vào mượt thay vì ẩn/hiện tức thì làm bố cục giật cục."""
+def test_side_panel_springs_instead_of_jumping():
+    """Bấm activity bar: panel bên trượt bằng lò xo (không bật ra tức thì) và không để lại lớp phủ "bóng ma"."""
     app = _get_app()
     win = AppWindow()
     try:
@@ -233,52 +233,68 @@ def test_side_panel_morphs_instead_of_jumping():
         win.show()
         win.show_workspace()
         win._fx.flush()
-        win._fx_wrap = lambda: False   # bỏ lớp phủ để đo riêng hiệu ứng trượt panel
         app.processEvents()
 
-        win.SIDE_MORPH_MS = 400   # kéo dài để bắt được trạng thái giữa đường
+        def wait_veil_gone(limit: int = 400) -> None:
+            """Chờ lớp chuyển cảnh của lần mở workspace tan hết trước khi đo hiệu ứng panel."""
+            for _ in range(limit):
+                if not win._fx.isVisible():
+                    return
+                QTest.qWait(10)
 
-        def collect_frames(limit: int = 150) -> list[int]:
-            """Gom bề rộng panel theo từng khung hình cho tới khi hết trượt (tối đa ~3s)."""
+        wait_veil_gone()
+        assert not win._fx.isVisible()
+
+        # Lò xo mềm hơn để bắt được khung hình trung gian (k=150, c=2*sqrt(k) ~ tới hạn)
+        win.SIDE_SPRING_STIFFNESS = 150.0
+        win.SIDE_SPRING_DAMPING = 24.5
+
+        def collect_frames(limit: int = 250) -> list[int]:
+            """Gom bề rộng panel theo từng khung hình cho tới khi lò xo đứng yên (tối đa ~2.5s)."""
             frames = []
             for _ in range(limit):
                 if not win._side_morph_running():
                     break
                 frames.append(win.side_panel.width())
-                QTest.qWait(20)
+                QTest.qWait(10)
             return frames
 
         # 1. Mở panel: hiện ngay ở bề rộng 0 rồi nới dần, không bung nguyên khối một nhịp
-        win._show_page(0)
+        win._handle_nav_toggle(1)
         assert win.side_panel.isVisible()
         assert win._side_morph_running()
+        # Không có lớp chuyển cảnh nào được phủ lên (trước đây lớp skeleton còn đè lên video = "bóng ma")
+        assert not win._fx.isVisible()
         frames = collect_frames()
         assert any(0 < w < win.SIDE_PANEL_MIN_W for w in frames), frames
 
-        # 2. Tới đích: rộng đúng nấc đã nhớ và trả lại min-width thật của panel
-        QTest.qWait(400)
+        # 2. Tới đích: rộng đúng nấc đã nhớ, trả lại min/max thật của panel và vẫn không có lớp phủ
+        QTest.qWait(200)
         assert not win._side_morph_running()
+        assert not win._fx.isVisible()
         assert win.side_panel.width() >= win.SIDE_PANEL_MIN_W
         assert win.side_panel.minimumWidth() == win.SIDE_PANEL_MIN_W
         assert win.side_panel.maximumWidth() == win.MAX_WIDGET_W
 
         # 3. Thu gọn: panel vẫn hiện trong lúc trượt (trước đây gọi hide() ngay => nội dung nhảy một nhịp)
         open_w = win.side_panel.width()
-        win._show_page(None)
+        win._handle_nav_toggle(1)
         assert win.side_panel.isVisible()
         assert win._side_morph_running()
+        assert not win._fx.isVisible()
         frames = collect_frames()
         assert any(0 < w < open_w for w in frames), frames
 
-        QTest.qWait(400)
+        QTest.qWait(200)
         assert not win.side_panel.isVisible()
+        assert not win._fx.isVisible()
         assert win.side_panel.maximumWidth() == win.MAX_WIDGET_W
 
         # 4. Bấm dồn dập (mở -> thu -> mở) vẫn chốt đúng trạng thái cuối, không kẹt nửa đường
         win._show_page(0)
         win._show_page(None)
         win._show_page(1)
-        QTest.qWait(900)
+        collect_frames()
         assert not win._side_morph_running()
         assert win.side_panel.isVisible()
         assert win.side_stack.currentIndex() == 1
