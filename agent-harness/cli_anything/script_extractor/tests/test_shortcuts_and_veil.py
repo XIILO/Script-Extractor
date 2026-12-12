@@ -2,7 +2,7 @@
 """Kiểm thử hồi quy cho phím tắt chỉnh sửa khối (Ctrl+B / Ctrl+J) và bố cục skeleton lớp phủ."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QEasingCurve, QRect, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QListWidget, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
@@ -245,12 +245,8 @@ def test_side_panel_springs_instead_of_jumping():
         wait_veil_gone()
         assert not win._fx.isVisible()
 
-        # Lò xo mềm hơn để bắt được khung hình trung gian (k=150, c=2*sqrt(k) ~ tới hạn)
-        win.SIDE_SPRING_STIFFNESS = 150.0
-        win.SIDE_SPRING_DAMPING = 24.5
-
         def collect_frames(limit: int = 250) -> list[int]:
-            """Gom bề rộng panel theo từng khung hình cho tới khi lò xo đứng yên (tối đa ~2.5s)."""
+            """Gom bề rộng panel theo từng khung hình cho tới khi animation đứng yên (tối đa ~2.5s)."""
             frames = []
             for _ in range(limit):
                 if not win._side_morph_running():
@@ -259,10 +255,20 @@ def test_side_panel_springs_instead_of_jumping():
                 QTest.qWait(10)
             return frames
 
+        def assert_ease_in_out_no_overshoot() -> None:
+            """Panel trượt bằng easing in/out: đi một chiều, không vọt quá đích như lò xo cũ."""
+            curve = win._side_anim.easingCurve()
+            assert curve.type() == QEasingCurve.InOutCubic
+            samples = [curve.valueForProgress(p / 20.0) for p in range(21)]
+            assert samples[0] == 0.0 and abs(samples[-1] - 1.0) < 1e-9
+            assert all(0.0 <= v <= 1.0 for v in samples), samples
+            assert all(a <= b for a, b in zip(samples, samples[1:])), samples
+
         # 1. Mở panel: hiện ngay ở bề rộng 0 rồi nới dần, không bung nguyên khối một nhịp
         win._handle_nav_toggle(1)
         assert win.side_panel.isVisible()
         assert win._side_morph_running()
+        assert_ease_in_out_no_overshoot()
         # Không có lớp chuyển cảnh nào được phủ lên (trước đây lớp skeleton còn đè lên video = "bóng ma")
         assert not win._fx.isVisible()
         frames = collect_frames()

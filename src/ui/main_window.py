@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QStackedWidget,
     QApplication, QLineEdit, QTextEdit, QPlainTextEdit, QSizePolicy
 )
-from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination
+from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QAbstractAnimation, QEasingCurve, QVariantAnimation
 from src.ui.components.transition_veil import SnapshotTransition, THEME_MS, PAGE_MS, PANEL_MS, SETTINGS_MS
 from src.ui.theme_manager import theme
 from PySide6.QtGui import QAction, QKeySequence
@@ -45,13 +45,8 @@ APP_TITLE = "Script Extractor Studio"
 class AppWindow(QMainWindow):
     SIDE_PANEL_MIN_W = 320   # Nấc hẹp nhất của panel bên (Media / Kịch bản): đủ đọc tên clip + cột thời lượng
     MEDIA_MIN_W = 400        # Bề rộng tối thiểu của vùng preview/timeline khi panel bên trượt ra
-    # Lò xo cho chuyển động mở/thu panel bên (mass = 1): độ cứng + hệ số cản.
-    # Cản ~0.75 lần tới hạn (2*sqrt(k)) -> bật ra nhanh, nhún rất nhẹ rồi đứng, đúng cảm giác spring.
-    SIDE_SPRING_STIFFNESS = 700.0
-    SIDE_SPRING_DAMPING = 38.0
-    SIDE_SPRING_SUBSTEP = 1.0 / 240.0   # Tích phân nhiều bước nhỏ: ổn định dù khung hình 60-144Hz
-    SIDE_SPRING_EPS_PX = 0.5     # Lệch dưới mức này coi như đã tới đích
-    SIDE_SPRING_EPS_VEL = 60.0   # Vận tốc dưới mức này (px/s ~ 0.5px mỗi khung) coi như đã đứng yên
+    # Panel bên trượt ra/vào bằng easing in/out (không lò xo, không nhún quá đích).
+    SIDE_MORPH_MS = 220
     MAX_WIDGET_W = 16777215  # QWIDGETSIZE_MAX (PySide6 không xuất hằng này ra QtWidgets)
 
     # Hiệu ứng lò xo chỉ đổi KÍCH THƯỚC panel: không thêm màu/chữ/style mới nên Light & Dark giữ nguyên,
@@ -73,10 +68,7 @@ class AppWindow(QMainWindow):
         self.is_script_committed = False
         self._current_selected_paths = []
         self._last_side_width = self.SIDE_PANEL_MIN_W   # Mở lên ở nấc nhỏ nhất, đủ nhìn; người dùng kéo rộng thì nhớ trong phiên
-        self._side_spring_timer: QTimer | None = None
-        self._side_pos = 0.0
-        self._side_vel = 0.0
-        self._side_last_tick = 0.0
+        self._side_anim: QVariantAnimation | None = None
         self._side_morph_target = 0
         self._active_page: int | None = None
 
@@ -1079,8 +1071,8 @@ class AppWindow(QMainWindow):
     SIDE_MIN_OPEN_PX = 40   # Panel bên hẹp hơn mức này coi như đã thu gọn
 
     def _side_morph_running(self) -> bool:
-        timer = self._side_spring_timer
-        return timer is not None and timer.isActive()
+        anim = self._side_anim
+        return anim is not None and anim.state() == QAbstractAnimation.Running
 
     def _apply_side_width(self, width_px: int):
         """Đặt bề rộng panel bên và chia lại splitter trong cùng một khung hình (lúc chạy lò xo lẫn lúc chốt)."""
@@ -1105,96 +1097,67 @@ class AppWindow(QMainWindow):
         self.side_panel.setMaximumWidth(self.MAX_WIDGET_W)
         self._sync_splitter_sizes()
 
-    def _on_side_spring_tick(self):
-        """Một bước tích phân lò xo (mass = 1): a = k*(đích - vị trí) - c*vận tốc."""
-        now = time.perf_counter()
-        dt = min(0.032, max(0.004, now - self._side_last_tick))   # chặn dt khi UI khựng để lò xo không nổ
-        self._side_last_tick = now
-        target = float(self._side_morph_target)
-        # Chia dt thành bước 1/240s: cùng một quỹ đạo lò xo ở mọi tần số khung hình
-        remaining = dt
-        while remaining > 1e-6:
-            h = min(self.SIDE_SPRING_SUBSTEP, remaining)
-            remaining -= h
-            accel = (self.SIDE_SPRING_STIFFNESS * (target - self._side_pos)
-                     - self.SIDE_SPRING_DAMPING * self._side_vel)
-            self._side_vel += accel * h
-            self._side_pos += self._side_vel * h
-            if self._side_pos < 0.0:
-                self._side_pos = 0.0
-                self._side_vel = 0.0
-                break
-        if (abs(target - self._side_pos) <= self.SIDE_SPRING_EPS_PX
-                and abs(self._side_vel) <= self.SIDE_SPRING_EPS_VEL):
-            self._side_pos = target
-            self._side_vel = 0.0
-            self._apply_side_width(int(round(target)))
-            self._stop_side_morph()
-            self._finish_side_morph()
-            return
-        self._apply_side_width(int(round(self._side_pos)))
+    def _on_side_morph_value(self, value):
+        """Một khung hình của animation: chỉnh bề rộng panel theo giá trị easing."""
+        self._apply_side_width(int(round(float(value))))
 
     def _morph_side_width(self, target_px: int):
-        """Panel bên trượt ra/vào bằng lò xo thay vì ẩn/hiện tức thì (bấm activity bar không còn giật cục)."""
+        """Panel bên trượt ra/vào bằng easing in/out thay vì ẩn/hiện tức thì (bấm activity bar không còn giật cục)."""
         target = max(0, int(target_px))
         self._side_morph_target = target
-        running = self._side_morph_running()
-        if not running:
-            if target > 0 and not self.side_panel.isVisible():
-                # Hiện panel ở bề rộng 0 rồi mới nới ra: không lộ nguyên khối panel bật ra một nhịp
-                self.side_panel.setMinimumWidth(0)
-                self.side_panel.setMaximumWidth(0)
-                self.side_panel.show()
-            self._side_pos = float(self.side_panel.width()) if self.side_panel.isVisible() else 0.0
-            self._side_vel = 0.0
-        if not self.isVisible():
-            self._stop_side_morph()
+        current = float(self.side_panel.width()) if self.side_panel.isVisible() else 0.0
+        if target > 0 and not self.side_panel.isVisible():
+            # Hiện panel ở bề rộng 0 rồi mới nới ra: không lộ nguyên khối panel bật ra một nhịp
+            self.side_panel.setMinimumWidth(0)
+            self.side_panel.setMaximumWidth(0)
+            self.side_panel.show()
+            current = 0.0
+        anim = self._side_anim
+        if anim is not None:
+            anim.stop()
+        if not self.isVisible() or abs(current - target) <= 0.5:
             self._apply_side_width(target)
             self._finish_side_morph()
             return
-        if running:
-            return   # đổi đích giữa đường: giữ nguyên vị trí/vận tốc để lò xo tự chuyển hướng (không giật)
-        if abs(self._side_pos - target) <= self.SIDE_SPRING_EPS_PX:
-            self._apply_side_width(target)
-            self._finish_side_morph()
-            return
-        timer = self._side_spring_timer
-        if timer is None:
-            timer = QTimer(self.side_panel)   # Cha là panel: Qt hủy panel là timer chết theo, không còn callback lạc
-            timer.setTimerType(Qt.PreciseTimer)
-            timer.timeout.connect(self._on_side_spring_tick)
-            self._side_spring_timer = timer
-        self._side_last_tick = time.perf_counter()
-        timer.start(8)   # ~125 Hz: đủ mượt cho lò xo mà không ép bố cục panel quá nặng
+        if anim is None:
+            anim = QVariantAnimation(self.side_panel)   # Cha là panel: Qt hủy panel là animation chết theo
+            anim.setEasingCurve(QEasingCurve(QEasingCurve.InOutCubic))
+            anim.valueChanged.connect(self._on_side_morph_value)
+            anim.finished.connect(self._finish_side_morph)
+            self._side_anim = anim
+        # Đổi đích giữa đường (bấm dồn dập): chạy lại từ bề rộng hiện tại, không nhảy về 0
+        anim.setDuration(self.SIDE_MORPH_MS)
+        anim.setStartValue(current)
+        anim.setEndValue(float(target))
+        anim.start()
 
     def _stop_side_morph(self):
-        """Dừng lò xo (khi tới đích hoặc khi cửa sổ đóng): không để tick chạm widget sắp hủy."""
-        timer = self._side_spring_timer
-        if timer is not None:
-            timer.stop()
+        """Dừng animation (khi tới đích hoặc khi cửa sổ đóng): không để callback chạm widget sắp hủy."""
+        anim = self._side_anim
+        if anim is not None:
+            anim.stop()
 
     def _snap_side_morph(self):
         """Chốt ngay về trạng thái đích khi cửa sổ bị ẩn giữa lúc trượt (không để panel kẹt nửa đường)."""
         if not self._side_morph_running():
             return
-        self._side_pos = float(self._side_morph_target)
-        self._side_vel = 0.0
         self._stop_side_morph()
         self._apply_side_width(self._side_morph_target)
         self._finish_side_morph()
 
-    def _dispose_side_spring(self):
-        """Đóng cửa sổ thật sự: dừng timer, tháo slot và trả timer cho Qt hủy (không còn callback sau đó)."""
-        timer = self._side_spring_timer
-        if timer is None:
+    def _dispose_side_morph(self):
+        """Đóng cửa sổ thật sự: dừng animation, tháo slot và trả animation cho Qt hủy (không còn callback sau đó)."""
+        anim = self._side_anim
+        if anim is None:
             return
-        timer.stop()
+        anim.stop()
         try:
-            timer.timeout.disconnect(self._on_side_spring_tick)
+            anim.valueChanged.disconnect(self._on_side_morph_value)
+            anim.finished.disconnect(self._finish_side_morph)
         except (RuntimeError, TypeError):
             pass
-        self._side_spring_timer = None
-        timer.deleteLater()
+        self._side_anim = None
+        anim.deleteLater()
 
     def _side_collapsed(self) -> bool:
         return not self.side_panel.isVisible() or self.side_panel.width() < self.SIDE_MIN_OPEN_PX
@@ -4088,5 +4051,5 @@ class AppWindow(QMainWindow):
         QApplication.instance().removeEventFilter(self)
         self.task_manager.clear_memory()
         self._snap_side_morph()        # Đóng giữa lúc trượt: chốt trạng thái đích trước
-        self._dispose_side_spring()    # Rồi dừng + tháo slot lò xo trước khi hủy widget
+        self._dispose_side_morph()    # Rồi dừng + tháo slot animation trước khi hủy widget
         event.accept()
