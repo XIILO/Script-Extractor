@@ -1,6 +1,8 @@
 # --- Python ---
 __pycache__/
 *.py[cod]
+# Ngoại lệ: port Rust đã build sẵn, đi theo gói patch cập nhật (xem tools/build/build_native.py)
+!src/_native/*.pyd
 .venv/
 venv/
 *.egg-info/

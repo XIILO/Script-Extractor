@@ -8,7 +8,8 @@ block_cipher = None
 # 1. CHỈ thu thập assets nội bộ của faster_whisper và src/fonts
 # (Tuyệt đối KHÔNG đưa 'assets' và 'templates' vào đây vì Bước 3 sẽ copy ra ngoài dist, tránh nhân đôi 287MB!)
 datas = collect_data_files('faster_whisper')
-for static_dir in ['src/fonts']:
+# src/_native: port Rust (bản cập nhật patch cũng chở thư viện này trong src/, xem tools/build/build_native.py)
+for static_dir in ['src/fonts', 'src/_native']:
     dir_path = os.path.join(os.path.abspath(SPECPATH), os.path.normpath(static_dir))
     if os.path.exists(dir_path):
         datas.append((dir_path, static_dir))

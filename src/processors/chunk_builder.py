@@ -767,14 +767,23 @@ def _fast_anything_load():
     import os, sys
     if os.environ.get("FAST_ANYTHING_DISABLE"):
         return None
-    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.fast/lib"))
-    if lib not in sys.path:
+    here = os.path.dirname(os.path.abspath(__file__))
+    # src/_native: bản chạy từ source, overlay app/src của gói cập nhật patch, và _MEIPASS của bản đóng gói.
+    # .fast/lib: nơi fast-anything dựng thư viện trên máy dev.
+    candidates = [os.path.normpath(os.path.join(here, "..", "_native"))]
+    if getattr(sys, "_MEIPASS", ""):
+        candidates.append(os.path.join(sys._MEIPASS, "src", "_native"))
+    candidates.append(os.path.normpath(os.path.join(here, "../../.fast/lib")))
+    for lib in candidates:
+        if lib in sys.path or not os.path.isdir(lib):
+            continue
         sys.path.append(lib)
-    try:
-        from fa_src_processors_chunk_builder_chunkbuilder__optimal_partition_dag import _optimal_partition_dag
-    except ImportError:
-        return None
-    return _optimal_partition_dag
+        try:
+            from fa_src_processors_chunk_builder_chunkbuilder__optimal_partition_dag import _optimal_partition_dag
+        except ImportError:
+            continue
+        return _optimal_partition_dag
+    return None
 _FAST_ANYTHING_RUST = _fast_anything_load()
 del _fast_anything_load
 if _FAST_ANYTHING_RUST is not None:
