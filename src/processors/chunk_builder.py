@@ -759,3 +759,34 @@ class ChunkBuilder:
         for chunk in final_chunks:
             chunk.pop(_COMPACT_KEY, None)
             yield chunk
+
+# >>> fast-anything: src.processors.chunk_builder.ChunkBuilder._optimal_partition_dag >>>
+# Uses the verified Rust port. FAST_ANYTHING_DISABLE=1 runs the Python above instead.
+# Undo with:  fast-anything disable src.processors.chunk_builder.ChunkBuilder._optimal_partition_dag
+def _fast_anything_load():
+    import os, sys
+    if os.environ.get("FAST_ANYTHING_DISABLE"):
+        return None
+    lib = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../.fast/lib"))
+    if lib not in sys.path:
+        sys.path.append(lib)
+    try:
+        from fa_src_processors_chunk_builder_chunkbuilder__optimal_partition_dag import _optimal_partition_dag
+    except ImportError:
+        return None
+    return _optimal_partition_dag
+_FAST_ANYTHING_RUST = _fast_anything_load()
+del _fast_anything_load
+if _FAST_ANYTHING_RUST is not None:
+    # Bản Rust chỉ phủ nhánh envelope=None; nhánh acoustic (đo thung lũng RMS bằng numpy) giữ ở Python.
+    ChunkBuilder._optimal_partition_dag_py = staticmethod(ChunkBuilder._optimal_partition_dag)
+
+    def _fast_anything_dispatch(*args, **kwargs):
+        envelope = kwargs.get("envelope", args[3] if len(args) > 3 else None)
+        if envelope is None:
+            return _FAST_ANYTHING_RUST(*args, **kwargs)
+        return ChunkBuilder._optimal_partition_dag_py(*args, **kwargs)
+
+    ChunkBuilder._optimal_partition_dag = staticmethod(_fast_anything_dispatch)
+    del _fast_anything_dispatch
+# <<< fast-anything: src.processors.chunk_builder.ChunkBuilder._optimal_partition_dag <<<

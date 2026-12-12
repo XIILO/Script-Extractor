@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import inspect
 
+import pytest
+
 from src.core.types import Word
 from src.processors.chunk_builder import ChunkBuilder
 
@@ -62,3 +64,39 @@ def test_optimal_partition_still_callable_through_instance():
         use_punctuation=True,
     )
     assert [w for chunk in via_instance for w in chunk] == words
+
+
+def test_rust_dispatch_only_takes_envelope_none(monkeypatch):
+    """Bản Rust chỉ phủ envelope=None; có envelope (nhánh acoustic numpy) phải rơi về Python."""
+    from src.processors import chunk_builder as cb
+
+    if getattr(cb, "_FAST_ANYTHING_RUST", None) is None:
+        pytest.skip("chưa có bản Rust trong môi trường này (chạy `fast-anything enable`)")
+
+    words = _words("Một câu ngắn để kiểm tra dispatch.")
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs.get("envelope", args[3] if len(args) > 3 else None))
+        return "rust"
+
+    monkeypatch.setattr(cb, "_FAST_ANYTHING_RUST", spy)
+
+    assert ChunkBuilder._optimal_partition_dag(
+        words=words, max_words=4, acoustic_pause_indices=set(), envelope=None, use_punctuation=True
+    ) == "rust"
+    assert calls == [None], "envelope=None phải đi vào Rust"
+
+    class _FakeEnvelope:
+        """Đủ thuộc tính để nhánh acoustic của bản Python chạy (rms ngắn nên tỷ lệ trả 1.0)."""
+
+        rms = [0.5, 0.4, 0.6, 0.5]
+        hop_sec = 0.01
+        noise_floor = 0.1
+
+    via_python = ChunkBuilder._optimal_partition_dag(
+        words=words, max_words=4, acoustic_pause_indices=set(), envelope=_FakeEnvelope(), use_punctuation=True
+    )
+    assert via_python != "rust", "có envelope thì không được gọi Rust"
+    assert len(calls) == 1
+    assert [w for chunk in via_python for w in chunk] == words
