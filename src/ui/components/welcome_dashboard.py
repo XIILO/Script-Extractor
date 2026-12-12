@@ -1132,6 +1132,10 @@ class WelcomeDashboard(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # Màn hình chính không hiện thanh lăn: lưới dự án vẫn cuộn bằng con lăn chuột / phím trang,
+        # chỉ bỏ thanh kéo-thả vì nó che mép thẻ và lệch tông nền. Không thêm màu/style mới:
+        # nền lưới vẫn lấy từ QSS theme.py nên Light & Dark giữ nguyên.
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll.viewport().installEventFilter(self)
         self.cards_host = QWidget(self.scroll)
         self.cards_host.setObjectName("dashboardCardsHost")

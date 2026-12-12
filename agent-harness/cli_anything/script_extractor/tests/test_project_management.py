@@ -303,6 +303,7 @@ def test_project_preview_thumbnail_and_list_block_switch(tmp_path):
 
 def test_minimal_welcome_dashboard_and_themed_dialogs(tmp_path):
     _app = _get_app()
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QFrame
     from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog, ThemedProgressDialog
     from src.ui.components.welcome_dashboard import WelcomeDashboard
@@ -316,6 +317,9 @@ def test_minimal_welcome_dashboard_and_themed_dialogs(tmp_path):
     # App chỉ còn MỘT theme: không còn nút chuyển Sáng/Tối trên dashboard
     assert not hasattr(dash, "btn_theme")
     assert dash.btn_settings is not None
+    # Lưới dự án không hiện thanh lăn dọc: bỏ thanh kéo-thả che mép thẻ, chỉ giữ cuộn bằng con lăn
+    assert dash.scroll.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOff
+    assert not dash.scroll.verticalScrollBar().isVisible()
     dash.show()
     _app.processEvents()
     assert not dash.grab().isNull()
