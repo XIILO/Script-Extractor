@@ -222,3 +222,65 @@ def test_skeleton_preserves_opaque_scroll_children_and_list_rows():
         host.close()
         host.deleteLater()
         app.processEvents()
+
+
+def test_side_panel_morphs_instead_of_jumping():
+    """Bấm activity bar: panel bên trượt ra/vào mượt thay vì ẩn/hiện tức thì làm bố cục giật cục."""
+    app = _get_app()
+    win = AppWindow()
+    try:
+        win.resize(1280, 800)
+        win.show()
+        win.show_workspace()
+        win._fx.flush()
+        win._fx_wrap = lambda: False   # bỏ lớp phủ để đo riêng hiệu ứng trượt panel
+        app.processEvents()
+
+        win.SIDE_MORPH_MS = 400   # kéo dài để bắt được trạng thái giữa đường
+
+        def collect_frames(limit: int = 150) -> list[int]:
+            """Gom bề rộng panel theo từng khung hình cho tới khi hết trượt (tối đa ~3s)."""
+            frames = []
+            for _ in range(limit):
+                if not win._side_morph_running():
+                    break
+                frames.append(win.side_panel.width())
+                QTest.qWait(20)
+            return frames
+
+        # 1. Mở panel: hiện ngay ở bề rộng 0 rồi nới dần, không bung nguyên khối một nhịp
+        win._show_page(0)
+        assert win.side_panel.isVisible()
+        assert win._side_morph_running()
+        frames = collect_frames()
+        assert any(0 < w < win.SIDE_PANEL_MIN_W for w in frames), frames
+
+        # 2. Tới đích: rộng đúng nấc đã nhớ và trả lại min-width thật của panel
+        QTest.qWait(400)
+        assert not win._side_morph_running()
+        assert win.side_panel.width() >= win.SIDE_PANEL_MIN_W
+        assert win.side_panel.minimumWidth() == win.SIDE_PANEL_MIN_W
+        assert win.side_panel.maximumWidth() == win.MAX_WIDGET_W
+
+        # 3. Thu gọn: panel vẫn hiện trong lúc trượt (trước đây gọi hide() ngay => nội dung nhảy một nhịp)
+        open_w = win.side_panel.width()
+        win._show_page(None)
+        assert win.side_panel.isVisible()
+        assert win._side_morph_running()
+        frames = collect_frames()
+        assert any(0 < w < open_w for w in frames), frames
+
+        QTest.qWait(400)
+        assert not win.side_panel.isVisible()
+        assert win.side_panel.maximumWidth() == win.MAX_WIDGET_W
+
+        # 4. Bấm dồn dập (mở -> thu -> mở) vẫn chốt đúng trạng thái cuối, không kẹt nửa đường
+        win._show_page(0)
+        win._show_page(None)
+        win._show_page(1)
+        QTest.qWait(900)
+        assert not win._side_morph_running()
+        assert win.side_panel.isVisible()
+        assert win.side_stack.currentIndex() == 1
+    finally:
+        win.close()
