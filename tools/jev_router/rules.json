@@ -124,7 +124,8 @@
       ],
       "tests": [
         "agent-harness/cli_anything/script_extractor/tests/test_rechunk_performance.py",
-        "agent-harness/cli_anything/script_extractor/tests/test_mms_smart_pacing.py"
+        "agent-harness/cli_anything/script_extractor/tests/test_mms_smart_pacing.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_chunk_builder_static.py"
       ]
     },
     "services_storage": {

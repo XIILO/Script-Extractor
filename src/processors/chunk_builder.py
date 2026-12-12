@@ -250,8 +250,8 @@ class ChunkBuilder:
     def _is_true_sentence_end(word: Word) -> bool:
         return is_sentence_end_token(word.word)
 
+    @staticmethod
     def _calculate_chunk_loss(
-        self,
         words: List[Word],
         i: int,
         j: int,
@@ -405,8 +405,8 @@ class ChunkBuilder:
 
         return total_cost
 
+    @staticmethod
     def _optimal_partition_dag(
-        self,
         words: List[Word],
         max_words: int,
         acoustic_pause_indices: set[int],
@@ -428,7 +428,7 @@ class ChunkBuilder:
             return []
 
         # Tính sẵn thuộc tính từng từ 1 lần: DP gọi hàm chi phí O(N·max_words) lần
-        sent_end_flags = [self._is_true_sentence_end(w) for w in words]
+        sent_end_flags = [ChunkBuilder._is_true_sentence_end(w) for w in words]
         clause_flags = [is_clause_break_token(w.word) for w in words]
 
         # Vẫn chạy DP khi khối ngắn hơn max_words nếu bên trong có điểm ngắt âm học hoặc dấu câu,
@@ -458,7 +458,7 @@ class ChunkBuilder:
         for j in range(1, num_words + 1):
             min_i = max(0, j - max_window)
             for i in range(j - 1, min_i - 1, -1):
-                cost = self._calculate_chunk_loss(
+                cost = ChunkBuilder._calculate_chunk_loss(
                     words=words,
                     i=i,
                     j=j,
