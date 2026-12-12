@@ -9,8 +9,9 @@ venv/
 .pytest_cache/
 .mypy_cache/
 
-# --- Build (PyInstaller / tools/build/build_pipeline.py) ---
-build/
+# --- Build (PyInstaller) ---
+# Chỉ output build ở gốc repo; để "build/" (không slash đầu) sẽ nuốt luôn tools/build/ và chặn release.py
+/build/
 dist/
 
 # --- Runtime output & logs ---
