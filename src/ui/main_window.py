@@ -1174,6 +1174,17 @@ class AppWindow(QMainWindow):
         value = self._side_from + (self._side_morph_target - self._side_from) * eased
         self._apply_side_width(int(round(value)))
 
+    def _side_tick_interval_ms(self) -> int:
+        """Nhịp vẽ khớp tần số quét màn hình: 100Hz -> 10ms, 120Hz -> 8ms, 240Hz -> 4ms.
+
+        Vẽ nhanh hơn tần số quét là công vô ích (VSync gộp khung lại); chậm hơn thì mắt thấy giật.
+        """
+        screen = self.screen()
+        rate = float(screen.refreshRate() or 0.0) if screen is not None else 0.0
+        if rate <= 0:
+            return self.SIDE_MORPH_TICK_MS
+        return max(4, min(16, int(round(1000.0 / rate))))
+
     def _morph_side_width(self, target_px: int):
         """Panel bên trượt ra/vào bằng easing in/out thay vì ẩn/hiện tức thì (bấm activity bar không còn giật cục)."""
         target = max(0, int(target_px))
@@ -1213,7 +1224,7 @@ class AppWindow(QMainWindow):
         self._side_from = current
         self._side_duration_ms = self.SIDE_MORPH_MS
         self._side_started_at = time.perf_counter()
-        timer.start(self.SIDE_MORPH_TICK_MS)
+        timer.start(self._side_tick_interval_ms())
 
     def _stop_side_morph(self):
         """Dừng lượt trượt (khi tới đích hoặc khi cửa sổ đóng): không để callback chạm widget sắp hủy."""
