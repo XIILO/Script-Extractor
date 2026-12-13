@@ -452,3 +452,52 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         assert w._stack.currentIndex() == 1
     finally:
         w.close()
+
+
+def test_resize_veil_controller_reusable_module_api():
+    """ResizeVeilController + ResizeVeilStyle + fit_to hoạt động độc lập cho mọi cặp (host, target)."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QWidget
+    from src.ui.components.resize_veil import ResizeVeilController, ResizeVeilStyle
+
+    app = _get_app()
+    host = QWidget()
+    host.resize(600, 400)
+    target = QWidget(host)
+    target.setGeometry(40, 30, 420, 240)
+    host.show()
+    app.processEvents()
+
+    events: list[str] = []
+    img = QImage(320, 180, QImage.Format_RGB32)
+    img.fill(QColor(20, 90, 180))
+
+    style = ResizeVeilStyle(fade_in_ms=30, fade_out_ms=30, settle_ms=50)
+    ctrl = ResizeVeilController(
+        host,
+        target,
+        capture_fn=lambda: img,
+        on_suspend=lambda: events.append("suspend"),
+        on_resume=lambda: events.append("resume"),
+        style=style,
+    )
+    try:
+        ctrl.trigger()
+        assert ctrl.is_active is True
+        assert ctrl.veil.geometry() == QRect(40, 30, 420, 240)
+        assert events == ["suspend"]
+
+        # Gọi lại trigger khi đang kéo không gọi suspend lặp lại
+        ctrl.trigger()
+        assert events == ["suspend"]
+
+        QTest.qWait(150)
+        app.processEvents()
+        assert ctrl.is_active is False
+        assert not ctrl.veil.isVisible()
+        assert events == ["suspend", "resume"]
+    finally:
+        ctrl.dispose()
+        host.close()

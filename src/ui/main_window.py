@@ -1138,10 +1138,8 @@ class AppWindow(QMainWindow):
         preview = getattr(getattr(self, "media_studio", None), "video_preview", None)
         if veil is None or preview is None:
             return
-        # mapTo từ gốc (0, 0) của preview sang media_studio để lớp phủ khớp 100% kích thước media view
-        top_left = preview.mapTo(self.media_studio, QPoint(0, 0))
-        rect = QRect(top_left, preview.size())
-        veil.setGeometry(rect.intersected(self.media_studio.rect()))
+        # Căn lớp phủ khớp 100% pixel-for-pixel theo kích thước video_preview qua API thư viện ResizeVeil.fit_to
+        veil.fit_to(preview, self.media_studio)
         preview.begin_resize_suspend()
         preview.sync_transition_opacity(0.35)   # phụ đề mờ nhẹ để lớp phủ hiện rõ, không chớp hình
         veil.fade_in()
