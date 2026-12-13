@@ -18,6 +18,7 @@ from src.ui.components.caption_menu import populate_caption_edit_menu
 from src.ui.components.system_settings_dialog import (
     RECHUNK_PAGE_INDEX,
     SETTINGS_PAGES,
+    SHORTCUTS_PAGE_INDEX,
     SYSTEM_PAGE_INDEX,
     SystemSettingsDialog,
 )
@@ -1074,6 +1075,84 @@ def test_abstract_model_labels_and_hover_execution_plan():
     assert [s.status for s in plan.steps] == ["done", "done", "done", "active", "pending"]
     footer.clear_activity()
     assert footer._plan is None
+
+
+def test_settings_dialog_without_parent_teardown_does_not_corrupt_heap():
+    """Hồi quy 0xC0000374: hộp thoại không cha đã dựng trang Hệ thống/Phím tắt mà để Python GC hủy thì
+    hỏng heap 100% (tái hiện tất định: close() rồi gc.collect()). Đi qua destroy_leftover_settings_dialogs
+    trước GC thì tiến trình phải thoát sạch."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    here = Path(__file__).resolve()
+    repo = here.parents[4]  # tests -> script_extractor -> cli_anything -> agent-harness -> gốc repo
+    assert (repo / "src" / "ui").is_dir()
+    # Mỗi trang 1 tiến trình: điểm phát hiện hỏng heap phụ thuộc bố cục bộ nhớ, gộp chung dễ che lỗi.
+    # Đặt SE_SKIP_DIALOG_CLEANUP=1 để thấy bản đỏ (trang Phím tắt crash 0xC0000374 khi không dọn).
+    script = (
+        "import os, sys, gc, importlib.util\n"
+        f"sys.path.insert(0, {str(repo)!r})\n"
+        "from PySide6.QtWidgets import QApplication\n"
+        "app = QApplication([])\n"
+        f"spec = importlib.util.spec_from_file_location('_se_conftest', {str(here.with_name('conftest.py'))!r})\n"
+        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+        "mod.install_settings_dialog_tracking()\n"
+        "from src.ui.components.system_settings_dialog import SystemSettingsDialog\n"
+        "dlg = SystemSettingsDialog(start_page=int(sys.argv[1]))\n"
+        "dlg.close()\n"
+        "if os.environ.get('SE_SKIP_DIALOG_CLEANUP') != '1':\n"
+        "    assert mod.destroy_leftover_settings_dialogs(app) == 1\n"
+        "del dlg\n"
+        "gc.collect(); app.processEvents()\n"
+        "print('teardown-ok', flush=True)\n"
+    )
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
+    cfg = repo / "config" / "system_settings.json"
+    backup = cfg.read_bytes() if cfg.exists() else None
+    try:
+        for page in (SYSTEM_PAGE_INDEX, SHORTCUTS_PAGE_INDEX):
+            proc = subprocess.run(
+                [sys.executable, "-c", script, str(page)], cwd=str(repo), env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
+            )
+            assert proc.returncode == 0 and "teardown-ok" in proc.stdout, (
+                f"page={page} rc={proc.returncode}\n{proc.stdout[-800:]}\n{proc.stderr[-1500:]}"
+            )
+    finally:
+        # Mở hộp thoại ghi lại system_settings.json: trả về đúng trạng thái cũ (kể cả khi trước đó chưa có tệp)
+        if backup is not None:
+            cfg.write_bytes(backup)
+        elif cfg.exists():
+            cfg.unlink()
+
+
+def test_destroy_leftover_settings_dialogs_only_touches_parentless_dialogs():
+    from PySide6.QtWidgets import QWidget
+    import sys
+    from pathlib import Path
+    from src.ui.components.system_settings_dialog import SystemSettingsDialog, SYSTEM_PAGE_INDEX
+
+    # Dùng đúng module conftest pytest đã nạp (bộ theo dõi WeakSet nằm trong đó)
+    conftest_path = Path(__file__).with_name("conftest.py").resolve()
+    conftest_mod = next(
+        m for m in list(sys.modules.values())
+        if getattr(m, "__file__", None) and Path(m.__file__).resolve() == conftest_path
+    )
+    destroy_leftover_settings_dialogs = conftest_mod.destroy_leftover_settings_dialogs
+
+    app = QApplication.instance() or QApplication([])
+    host = QWidget()
+    owned = SystemSettingsDialog(host, start_page=0)
+    loose = SystemSettingsDialog(start_page=SYSTEM_PAGE_INDEX)
+    try:
+        assert destroy_leftover_settings_dialogs(app) == 1
+        assert owned.parent() is host                  # hộp thoại có cha (như trong app) không bị đụng tới
+        assert destroy_leftover_settings_dialogs(app) == 0
+    finally:
+        host.deleteLater()
+        app.processEvents()
+    del loose
 
 
 def test_shortcut_settings_live_key_combo_search():
