@@ -973,7 +973,12 @@ def test_transition_skeleton_matches_media_pool_and_settings_subelements(tmp_pat
         assert abs(dur_blocks[0].right() - dur_right) <= 10.0, f"Cột Thời lượng bị lệch trái: {dur_blocks[0]} vs right={dur_right}"
         fx2.close()
     finally:
+        # Hủy tất định: để Python GC phá vòng tham chiếu của host (AssetTreeWidget + SnapshotTransition)
+        # làm hỏng bộ nhớ native -> crash cả tiến trình pytest ở test sau (access violation / 0xC0000374).
+        from PySide6.QtCore import QCoreApplication, QEvent
         host.close()
+        host.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 def test_new_project_card_inline_creation(tmp_path):
     """Tạo dự án ngay trên thẻ trong lưới: bấm thẻ -> nhập tên tại chỗ -> Enter (không còn textbox rời)."""
