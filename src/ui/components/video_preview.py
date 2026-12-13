@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 from PySide6.QtWidgets import (
+    QApplication,
     QLabel,
     QStackedLayout,
     QWidget,
@@ -299,8 +300,12 @@ class VideoPreviewWidget(QWidget):
         return None
 
     def _on_auto_resize_settled(self):
-        if not self._resize_suspend_external:
-            self.end_resize_suspend()
+        if self._resize_suspend_external:
+            return
+        if bool(QApplication.mouseButtons() & Qt.LeftButton):
+            self._auto_resize_timer.start(self.AUTO_RESIZE_SETTLE_MS)
+            return
+        self.end_resize_suspend()
 
     def _enter_resize_suspend(self, external: bool):
         if external:

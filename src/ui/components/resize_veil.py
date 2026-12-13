@@ -15,6 +15,7 @@ from typing import Callable
 
 from PySide6.QtCore import (
     QEasingCurve,
+    QEvent,
     QObject,
     QPoint,
     QRect,
@@ -32,7 +33,7 @@ from PySide6.QtGui import (
     QPixmap,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QSplitter, QWidget
 
 try:
     from src.ui.theme_manager import theme as _app_theme
@@ -48,6 +49,7 @@ __all__ = [
     "ResizeVeil",
     "ResizeVeilController",
     "ResizeVeilStyle",
+    "SplitterHoldWatcher",
     "make_blurred_pixmap",
     "make_preview_pixmap",
 ]
@@ -436,6 +438,70 @@ class ResizeVeil(QWidget):
         painter.drawRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5))
 
 
+class SplitterHoldWatcher(QObject):
+    """Theo dõi trạng thái nhấn-giữ (press/hold) trên các tay kéo ``QSplitterHandle``.
+
+    Khi người dùng bấm giữ thanh kéo resize, gọi ``on_hold_start`` ngay lập tức và giữ trạng thái
+    ``is_held = True`` cho tới khi thả chuột (hoặc mất grab/cửa sổ ẩn) mới gọi ``on_hold_end``.
+    Giúp lớp phủ mờ ổn định tuyệt đối, không chập chờn khi kéo chậm hoặc dừng tay giữa chừng.
+    """
+
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        on_hold_start: Callable[[], None] | None = None,
+        on_hold_end: Callable[[], None] | None = None,
+    ):
+        super().__init__(parent)
+        self._on_hold_start = on_hold_start
+        self._on_hold_end = on_hold_end
+        self._handles: list[QWidget] = []
+        self._held = False
+
+    @property
+    def is_held(self) -> bool:
+        return self._held
+
+    def attach(self, splitter: QSplitter) -> None:
+        """Gắn bộ lọc sự kiện lên toàn bộ tay kéo (handle) của một ``QSplitter``."""
+        for idx in range(splitter.count()):
+            handle = splitter.handle(idx)
+            if handle is not None and handle not in self._handles:
+                handle.installEventFilter(self)
+                self._handles.append(handle)
+
+    def detach_all(self) -> None:
+        """Gỡ toàn bộ bộ lọc sự kiện an toàn khi đóng/hủy."""
+        for handle in self._handles:
+            try:
+                handle.removeEventFilter(self)
+            except RuntimeError:
+                pass
+        self._handles.clear()
+        self._held = False
+
+    def eventFilter(self, obj, event):  # noqa: N802 (API Qt)
+        if obj in self._handles:
+            et = event.type()
+            if et == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                if not self._held:
+                    self._held = True
+                    if self._on_hold_start is not None:
+                        self._on_hold_start()
+            elif et == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                if self._held:
+                    self._held = False
+                    if self._on_hold_end is not None:
+                        self._on_hold_end()
+            elif et in (QEvent.UngrabMouse, QEvent.Hide, QEvent.WindowDeactivate):
+                if self._held:
+                    self._held = False
+                    if self._on_hold_end is not None:
+                        self._on_hold_end()
+        return super().eventFilter(obj, event)
+
+
 class ResizeVeilController(QObject):
     """Bộ điều phối tái sử dụng cho mọi cặp ``(host, target)`` cần phủ mờ khi kéo giãn.
 
@@ -448,7 +514,7 @@ class ResizeVeilController(QObject):
             on_suspend=heavy_widget.pause_heavy_paint,
             on_resume=heavy_widget.resume_heavy_paint,
         )
-        splitter.splitterMoved.connect(lambda *_: ctrl.trigger())
+        ctrl.attach_splitter(splitter)  # tự động hold-to-veil + trigger khi kéo
     """
 
     def __init__(
@@ -469,15 +535,49 @@ class ResizeVeilController(QObject):
         self._on_resume = on_resume
         self._style = style or DEFAULT_STYLE
         self._active = False
+        self._held = False
 
         self.veil = ResizeVeil(host, style=self._style)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.settle)
+        self._hold_watcher = SplitterHoldWatcher(
+            self,
+            on_hold_start=self.begin_hold,
+            on_hold_end=self.end_hold,
+        )
+        self._splitters: list[QSplitter] = []
 
     @property
     def is_active(self) -> bool:
         return self._active
+
+    @property
+    def is_held(self) -> bool:
+        return self._held
+
+    def attach_splitter(self, splitter: QSplitter) -> None:
+        """Gắn một ``QSplitter``: giữ chuột là bật lớp phủ liên tục, nhả chuột mới fade-out."""
+        self._hold_watcher.attach(splitter)
+        if splitter not in self._splitters:
+            splitter.splitterMoved.connect(self._on_splitter_moved)
+            self._splitters.append(splitter)
+
+    def _on_splitter_moved(self, *_args) -> None:
+        self.trigger()
+
+    def begin_hold(self) -> None:
+        """Khóa lớp phủ ở trạng thái bật liên tục trong suốt lúc người dùng giữ tay kéo."""
+        self._held = True
+        self._timer.stop()
+        self.trigger()
+
+    def end_hold(self) -> None:
+        """Người dùng đã nhả tay kéo: thả khóa và bắt đầu fade-out mượt."""
+        if not self._held:
+            return
+        self._held = False
+        self.settle()
 
     def trigger(self) -> None:
         """Gọi mỗi khi splitter/cửa sổ đổi kích thước: tự căn khớp, chụp 1 lần và fade-in."""
@@ -489,12 +589,17 @@ class ResizeVeilController(QObject):
             if self._on_suspend is not None:
                 self._on_suspend()
         self.veil.fade_in()
-        self._timer.start(self._style.settle_ms)
+        if not self._held:
+            self._timer.start(self._style.settle_ms)
 
     def settle(self) -> None:
-        """Kết thúc kéo giãn: fade-out mượt rồi gọi ``on_resume`` đúng một lần."""
+        """Kết thúc kéo giãn: nếu vẫn đang nhấn giữ chuột thì tiếp tục giữ lớp phủ, nhả mới fade-out."""
         self._timer.stop()
         if not self._active:
+            return
+        if self._held or bool(QApplication.mouseButtons() & Qt.LeftButton):
+            if not self._held:
+                self._timer.start(self._style.settle_ms)
             return
         self.veil.fade_out(on_finished=self._finish_resume)
 
@@ -506,8 +611,16 @@ class ResizeVeilController(QObject):
             self._on_resume()
 
     def dispose(self) -> None:
-        """Dừng timer và giải phóng lớp phủ ngay lập tức."""
+        """Dừng timer, gỡ bộ lọc splitter và giải phóng lớp phủ ngay lập tức."""
         self._timer.stop()
+        self._held = False
         self._active = False
+        self._hold_watcher.detach_all()
+        for sp in self._splitters:
+            try:
+                sp.splitterMoved.disconnect(self._on_splitter_moved)
+            except (RuntimeError, TypeError):
+                pass
+        self._splitters.clear()
         self.veil.snap_hidden()
         self.veil.close()

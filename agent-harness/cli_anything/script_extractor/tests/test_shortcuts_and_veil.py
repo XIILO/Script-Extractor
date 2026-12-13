@@ -508,3 +508,66 @@ def test_resize_veil_controller_reusable_module_api():
     finally:
         ctrl.dispose()
         host.close()
+
+
+def test_splitter_hold_keeps_veil_locked_until_mouse_release():
+    """Nhấn-giữ thanh splitter phải giữ lớp phủ liên tục không chập chờn cho tới khi nhả chuột."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
+    from src.ui.components.resize_veil import ResizeVeilController, ResizeVeilStyle
+
+    app = _get_app()
+    host = QWidget()
+    host.resize(640, 360)
+    lay = QVBoxLayout(host)
+    lay.setContentsMargins(0, 0, 0, 0)
+    sp = QSplitter(Qt.Horizontal, host)
+    sp.setHandleWidth(6)
+    left = QWidget(sp)
+    right = QWidget(sp)
+    sp.addWidget(left)
+    sp.addWidget(right)
+    sp.setSizes([200, 440])
+    lay.addWidget(sp)
+    host.show()
+    app.processEvents()
+
+    events: list[str] = []
+    style = ResizeVeilStyle(fade_in_ms=25, fade_out_ms=30, settle_ms=45)
+    ctrl = ResizeVeilController(
+        host,
+        right,
+        on_suspend=lambda: events.append("suspend"),
+        on_resume=lambda: events.append("resume"),
+        style=style,
+    )
+    ctrl.attach_splitter(sp)
+    try:
+        handle = sp.handle(1)
+        # Bấm giữ thanh kéo: bật ngay lập tức và giữ nguyên dù đứng yên lâu hơn settle_ms rất nhiều
+        QTest.mousePress(handle, Qt.LeftButton)
+        app.processEvents()
+        assert ctrl.is_held is True
+        assert ctrl.is_active is True
+        assert ctrl.veil.isVisible()
+        assert events == ["suspend"]
+
+        QTest.qWait(180)
+        app.processEvents()
+        assert ctrl.is_held is True
+        assert ctrl.is_active is True
+        assert ctrl.veil.isVisible()
+        assert events == ["suspend"]
+
+        # Nhả chuột: mới bắt đầu fade-out và trả về trạng thái bình thường
+        QTest.mouseRelease(handle, Qt.LeftButton)
+        QTest.qWait(120)
+        app.processEvents()
+        assert ctrl.is_held is False
+        assert ctrl.is_active is False
+        assert not ctrl.veil.isVisible()
+        assert events == ["suspend", "resume"]
+    finally:
+        ctrl.dispose()
+        host.close()

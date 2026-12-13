@@ -9,7 +9,7 @@ from src.ui.input_focus import is_typing_in_text_input
 from src.ui.shortcut_engine import ShortcutBinding, ShortcutDispatcher, clean_modifiers, has_command_modifier
 from src.ui.geometry import StudioTokens
 from src.ui.components.media_studio_panel import MediaStudioPanel
-from src.ui.components.resize_veil import ResizeVeil
+from src.ui.components.resize_veil import ResizeVeil, SplitterHoldWatcher
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QSplitter,
     QMessageBox, QStackedWidget,
@@ -157,6 +157,8 @@ class AppWindow(QMainWindow):
         self._fx = SnapshotTransition(self)
         # Lớp phủ mờ khi kéo giãn preview (tạo ở đây chỉ để giữ chỗ; __init__ gắn vào media_studio sau)
         self._resize_veil: ResizeVeil | None = None
+        self._resize_veil_held: bool = False
+        self._splitter_hold_watcher: SplitterHoldWatcher | None = None
         self._resize_veil_timer = QTimer(self)
         self._resize_veil_timer.setSingleShot(True)
         self._resize_veil_timer.timeout.connect(self._end_preview_resize)
@@ -352,6 +354,15 @@ class AppWindow(QMainWindow):
         # Kéo panel bên hẹp hết cỡ rồi thả chuột = thu gọn thật (một trạng thái thu gọn duy nhất cho mọi kịch bản)
         self._side_handle = self.main_h_splitter.handle(1)
         self._side_handle.installEventFilter(self)
+        # Giữ chặt lớp phủ mờ trong suốt lúc người dùng bấm-giữ tay kéo splitter (không chập chờn khi kéo chậm)
+        self._splitter_hold_watcher = SplitterHoldWatcher(
+            self,
+            on_hold_start=self._on_splitter_hold_start,
+            on_hold_end=self._on_splitter_hold_end,
+        )
+        self._splitter_hold_watcher.attach(self.main_h_splitter)
+        for sp in self.media_studio.findChildren(QSplitter):
+            self._splitter_hold_watcher.attach(sp)
 
         from src.engines.base_engine import BaseCTranslate2Engine
         cuda_ok = BaseCTranslate2Engine.is_cuda_available()
@@ -1128,6 +1139,19 @@ class AppWindow(QMainWindow):
             self._last_side_width = target
             self._morph_side_width(target)
 
+    def _on_splitter_hold_start(self):
+        """Người dùng bấm giữ tay kéo resize: bật và khóa lớp phủ liên tục cho tới khi nhả chuột."""
+        self._resize_veil_held = True
+        self._resize_veil_timer.stop()
+        self._begin_preview_resize()
+
+    def _on_splitter_hold_end(self):
+        """Người dùng nhả tay kéo resize: thả khóa và fade-out lớp phủ mượt mà."""
+        if not self._resize_veil_held:
+            return
+        self._resize_veil_held = False
+        self._end_preview_resize()
+
     def _on_splitter_moved(self, *_args):
         """Người dùng kéo tay chia panel: che mờ preview như khi trượt panel."""
         self._begin_preview_resize()
@@ -1143,10 +1167,17 @@ class AppWindow(QMainWindow):
         preview.begin_resize_suspend()
         preview.sync_transition_opacity(0.35)   # phụ đề mờ nhẹ để lớp phủ hiện rõ, không chớp hình
         veil.fade_in()
-        self._resize_veil_timer.start(self.RESIZE_VEIL_SETTLE_MS)
+        if self._resize_veil_held:
+            self._resize_veil_timer.stop()
+        else:
+            self._resize_veil_timer.start(self.RESIZE_VEIL_SETTLE_MS)
 
     def _end_preview_resize(self):
         """Thả tay: fade-out lớp phủ mượt mà, trả độ sáng và khôi phục preview đúng một lần."""
+        if self._resize_veil_held or bool(QApplication.mouseButtons() & Qt.LeftButton):
+            if not self._resize_veil_held:
+                self._resize_veil_timer.start(self.RESIZE_VEIL_SETTLE_MS)
+            return
         veil = getattr(self, "_resize_veil", None)
         if veil is not None:
             veil.fade_out()
