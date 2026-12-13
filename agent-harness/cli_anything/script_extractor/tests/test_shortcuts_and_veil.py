@@ -321,5 +321,19 @@ def test_side_panel_springs_instead_of_jumping():
         budget = win.main_h_splitter.width() - win.MEDIA_MIN_W
         assert win.side_panel.width() <= max(budget, win.SIDE_PANEL_MIN_W) + 2, (
             win.side_panel.width(), budget)
+
+        # 6. Spam đúng một nút trong lúc trượt: bỏ qua (đảo trạng thái liên tục là vô nghĩa),
+        #    nhưng bấm sang nút khác thì vẫn nhận vì đó là đổi ý thật.
+        win._show_page(0)
+        collect_frames()
+        win._handle_nav_toggle(0)
+        assert win._side_morph_running()
+        win._handle_nav_toggle(0)                      # spam đúng nút vừa bấm
+        assert win._side_morph_target == 0, "bấm lặp cùng một nút phải bị bỏ qua"
+        win._handle_nav_toggle(1)                      # đổi sang nút khác
+        assert win._active_page == 1
+        collect_frames()
+        assert win.side_panel.isVisible()
+        assert win.side_panel.width() >= win.SIDE_PANEL_MIN_W
     finally:
         win.close()

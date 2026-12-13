@@ -72,6 +72,7 @@ class AppWindow(QMainWindow):
         self._side_morph_target = 0
         self._side_auto_collapsed = False   # panel bị tự thu vì cửa sổ hẹp (để mở lại khi rộng ra)
         self._side_previous_page: int | None = None
+        self._side_last_button: int | None = None   # nút activity bar vừa kích hoạt animation hiện tại
         self._active_page: int | None = None
 
         event_bus.notify.connect(self._on_notify)
@@ -1227,6 +1228,12 @@ class AppWindow(QMainWindow):
             self._fx.flush()   # _active_page phải là trạng thái thật trước khi quyết định thu hay mở
         if page_index in SidebarNav.DISABLED_PAGES:
             return
+        if self._side_morph_running() and page_index == self._side_last_button:
+            # Bấm lặp vào đúng nút vừa bấm: không có chức năng gì (chỉ đảo trạng thái liên tục) nên bỏ qua
+            # trong lúc animation còn chạy, để panel không nhấp nháy. Bấm sang nút KHÁC vẫn được nhận:
+            # đó là đổi ý thật, animation tự chuyển hướng (retarget) chứ không khởi động lại.
+            return
+        self._side_last_button = page_index
         if self._fx_wrap() and self._settings_open:
             # Đóng cài đặt + đổi trang trong cùng một lần crossfade
             return self._fx.run(lambda: self._handle_nav_toggle(page_index), PAGE_MS, scope=self.content_stack)
