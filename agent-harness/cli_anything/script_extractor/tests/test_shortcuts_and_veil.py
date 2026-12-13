@@ -398,6 +398,183 @@ def test_resize_veil_blur_snapshot_and_cleanup():
             veil.close()
 
 
+def _wait_until(predicate, timeout_ms: int = 1000) -> bool:
+    """Chờ theo điều kiện thay vì qWait cứng: timer Windows có thể trễ ~15ms mỗi nhịp."""
+    import time
+    deadline = time.perf_counter() + timeout_ms / 1000.0
+    while not predicate() and time.perf_counter() < deadline:
+        QTest.qWait(5)
+    return bool(predicate())
+
+
+def test_dwm_guard_release_never_drops_before_one_dwm_frame():
+    """Nhả nút activity bar: lớp chắn DWM không được gỡ tức thì (lộ 1 frame đen của HWND vừa ẩn)."""
+    from PySide6.QtGui import QPixmap
+    from src.ui.components.resize_veil import DWM_APPLY_DELAY_MS, DwmSurfaceGuard
+
+    app = _get_app()
+    owner = QWidget()
+    try:
+        owner.resize(320, 180)
+        owner.show()
+        app.processEvents()
+        guard = DwmSurfaceGuard(owner)
+        covered = []
+        guard.cover_then(QPixmap(32, 18), lambda: covered.append(True))
+        _wait_until(lambda: covered == [True], 1000)
+        app.processEvents()
+        assert covered == [True] and guard.isVisible()
+
+        # Caller xin gỡ ngay (hold=0, fade=0): vẫn phải giữ ít nhất 1 nhịp ghép DWM rồi mới ẩn
+        released = []
+        guard.hold_and_fade_out(hold_ms=0, fade_ms=0, on_finished=lambda: released.append(True))
+        app.processEvents()
+        assert guard.isVisible() and released == []
+        _wait_until(lambda: released == [True], 1000)
+        app.processEvents()
+        assert released == [True] and not guard.isVisible()
+
+        # Lớp chắn bám theo owner khi bố cục xê dịch (side panel trượt ra trong lúc chắn)
+        guard.cover_then(None, lambda: None)
+        owner.resize(260, 150)
+        owner.move(owner.pos().x() + 15, owner.pos().y() + 9)
+        app.processEvents()
+        assert guard.geometry() == QRect(owner.mapToGlobal(owner.rect().topLeft()), owner.size())
+        guard.cancel()
+        assert not guard.isVisible()
+
+        # Nhánh biên: đóng lớp chắn giữa lúc đang giữ -> ẩn ngay, gỡ event filter, không gọi lại callback cũ
+        late = []
+        reached = []
+        guard.cover_then(None, lambda: reached.append(True))
+        _wait_until(lambda: reached == [True], 1000)
+        guard.hold_and_fade_out(hold_ms=30, fade_ms=30, on_finished=lambda: late.append(True))
+        guard.close()
+        owner.resize(300, 170)
+        QTest.qWait(DWM_APPLY_DELAY_MS * 5)
+        app.processEvents()
+        assert late == [] and not guard.isVisible()
+
+        # Owner bị ẩn: cover_then gọi callback ngay, không hiện lớp chắn
+        owner.hide()
+        direct = []
+        guard2 = DwmSurfaceGuard(owner)
+        guard2.cover_then(None, lambda: direct.append(True))
+        assert direct == [True] and not guard2.isVisible()
+    finally:
+        owner.close()
+        owner.deleteLater()
+        app.processEvents()
+
+
+def test_video_preview_resume_guard_paints_snapshot_not_black(monkeypatch):
+    """Bằng chứng video: lúc trả lại QVideoWidget, lớp chắn tô đen kín ~80ms vì fade_out đã xóa ảnh nét
+    trước khi _begin_dwm_guarded_resume lấy nó. Lớp chắn phải nhận đúng ảnh nét của khung hình."""
+    from PySide6.QtGui import QColor, QImage
+    from src.ui.components.resize_veil import DwmSurfaceGuard
+    from src.ui.components.video_preview import VideoPreviewWidget
+
+    covers = []
+    original = DwmSurfaceGuard.cover_then
+
+    def spy(self, pixmap, on_covered, **kwargs):
+        covers.append(pixmap)
+        return original(self, pixmap, on_covered, **kwargs)
+
+    monkeypatch.setattr(DwmSurfaceGuard, "cover_then", spy)
+    app = _get_app()
+    w = VideoPreviewWidget()
+    try:
+        w.resize(640, 360)
+        w.set_has_video(True, "sample.mp4")
+        w.show()
+        app.processEvents()
+        frame = QImage(64, 36, QImage.Format_RGB32)
+        frame.fill(QColor(200, 120, 40))
+        monkeypatch.setattr(w, "_capture_freeze_snapshot", lambda: frame)
+
+        w.begin_resize_suspend()
+        assert _wait_until(lambda: w._stack.currentIndex() == 3)
+        w.resize(520, 360)
+        app.processEvents()
+        w.end_resize_suspend()
+        assert _wait_until(lambda: len(covers) >= 2, 2000), "pha resume phải che bằng DwmSurfaceGuard"
+        resume_pix = covers[-1]
+        assert resume_pix is not None and not resume_pix.isNull()
+        assert _wait_until(lambda: not w._resize_suspended, 2000)
+        # Kết thúc chuyển cảnh mới giải phóng snapshot
+        assert w._freeze_veil._sharp_pixmap is None
+    finally:
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
+def test_resize_veil_fade_out_keep_snapshot_until_callback():
+    """fade_out(keep_snapshot=True) giữ ảnh tới lúc callback chạy; mặc định vẫn giải phóng như cũ."""
+    from PySide6.QtGui import QColor, QImage
+    from src.ui.components.resize_veil import ResizeVeil
+
+    app = _get_app()
+    host = QWidget()
+    try:
+        host.resize(320, 180)
+        veil = ResizeVeil(host)
+        veil.set_opaque_backdrop(True)
+        img = QImage(32, 18, QImage.Format_RGB32)
+        img.fill(QColor(10, 200, 90))
+        host.show()
+        for keep, dur in ((True, 0), (True, 30), (False, 0), (False, 30)):
+            veil.set_snapshot(img)
+            veil.fade_in(duration_ms=0)
+            seen = []
+            veil.fade_out(on_finished=lambda: seen.append(veil._sharp_pixmap), duration_ms=dur, keep_snapshot=keep)
+            assert _wait_until(lambda: bool(seen), 1000)
+            assert (seen[0] is not None) is keep
+        veil.snap_hidden()
+        assert veil._sharp_pixmap is None and veil._blurred_pixmap is None
+    finally:
+        host.close()
+        host.deleteLater()
+        app.processEvents()
+
+
+def test_video_preview_suspend_fades_guard_instead_of_hard_drop(monkeypatch):
+    """Đường tạm dừng (bấm/nhả nút activity bar) phải fade lớp chắn, không gỡ cứng fade_ms=0."""
+    from src.ui.components.resize_veil import DWM_APPLY_DELAY_MS, DwmSurfaceGuard
+    from src.ui.components.video_preview import VideoPreviewWidget
+
+    calls = []
+    original = DwmSurfaceGuard.hold_and_fade_out
+
+    def spy(self, **kwargs):
+        calls.append(kwargs)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(DwmSurfaceGuard, "hold_and_fade_out", spy)
+    app = _get_app()
+    w = VideoPreviewWidget()
+    try:
+        w.resize(640, 360)
+        w.set_has_video(True, "sample.mp4")
+        w.show()
+        app.processEvents()
+        w.begin_resize_suspend()
+        _wait_until(lambda: bool(calls), 1000)
+        app.processEvents()
+        assert w._stack.currentIndex() == 3
+        assert calls, "lớp chắn phải được nhả qua hold_and_fade_out"
+        assert calls[0]["hold_ms"] >= DWM_APPLY_DELAY_MS
+        assert calls[0]["fade_ms"] > 0
+        w.end_resize_suspend()
+        QTest.qWait(260)
+        app.processEvents()
+    finally:
+        w.close()
+        w.deleteLater()
+        app.processEvents()
+
+
 def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
     """Khi kéo giãn, VideoPreviewWidget tạm ẩn QVideoWidget GPU sang lớp blur tĩnh rồi khôi phục 1 lần."""
     from PySide6.QtTest import QTest
@@ -417,7 +594,7 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         w.begin_resize_suspend()
         assert w._resize_suspended is True
         assert w._dwm_guard is not None and w._dwm_guard.isVisible()
-        QTest.qWait(45)
+        _wait_until(lambda: w._stack.currentIndex() == 3, 1000)
         app.processEvents()
         assert w._stack.currentIndex() == 3
         assert w._freeze_veil.size() == w.size()

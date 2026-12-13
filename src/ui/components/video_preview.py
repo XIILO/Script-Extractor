@@ -11,7 +11,12 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QRect, QRectF, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QTextOption
 from src.core.logger import logger
-from src.ui.components.resize_veil import DwmSurfaceGuard, ResizeVeil
+from src.ui.components.resize_veil import (
+    DWM_APPLY_DELAY_MS,
+    DWM_RELEASE_FADE_MS,
+    DwmSurfaceGuard,
+    ResizeVeil,
+)
 from src.ui.theme_manager import theme
 
 
@@ -356,7 +361,9 @@ class VideoPreviewWidget(QWidget):
         self._freeze_veil.fade_in()
         self._freeze_veil.repaint()
         if self._dwm_guard is not None:
-            self._dwm_guard.hold_and_fade_out(hold_ms=8, fade_ms=0)
+            # Gỡ cứng (fade 0) ngay sau 8ms lộ frame đen của HWND vừa ẩn khi nhả nút activity bar:
+            # giữ đủ 1 nhịp ghép DWM rồi tan mượt về _freeze_veil bên dưới.
+            self._dwm_guard.hold_and_fade_out(hold_ms=DWM_APPLY_DELAY_MS, fade_ms=DWM_RELEASE_FADE_MS)
 
     def _begin_dwm_guarded_resume(self):
         """_freeze_veil đã tan về ảnh nét tại kích thước cuối: che DWM rồi mới đánh thức QVideoWidget phía sau."""
@@ -468,7 +475,10 @@ class VideoPreviewWidget(QWidget):
             self._finalize_resize_resume()
             return
         if self.isVisible() and not self.window().isMinimized():
-            self._freeze_veil.fade_out(on_finished=self._begin_dwm_guarded_resume)
+            # keep_snapshot: giữ ảnh nét cho DwmSurfaceGuard ở pha đánh thức GPU; nếu bị xóa trước callback,
+            # lớp chắn tô nền đen kín khung hình ~80ms (đúng khung chớp đen trong video bằng chứng).
+            # _finalize_resize_resume() -> snap_hidden() mới giải phóng.
+            self._freeze_veil.fade_out(on_finished=self._begin_dwm_guarded_resume, keep_snapshot=True)
         else:
             self._finalize_resize_resume()
 

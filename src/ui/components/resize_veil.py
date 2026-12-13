@@ -67,6 +67,8 @@ DEFAULT_RESUME_HOLD_MS = 28
 DWM_MAX_OPACITY = 0.999
 DWM_REVEAL_DELAY_MS = 8
 DWM_APPLY_DELAY_MS = 16
+# Fade tối thiểu khi gỡ lớp chắn sau khi đã ẩn HWND GPU: gỡ cứng (0ms) lộ 1 frame đen nếu DWM chưa ghép xong frame mới
+DWM_RELEASE_FADE_MS = 40
 
 
 def disable_dwm_window_transitions(widget: QWidget) -> None:
@@ -208,6 +210,7 @@ class ResizeVeil(QWidget):
         self._veil_opacity: float = 0.0
         self._fading_out: bool = False
         self._fade_out_callback = None
+        self._keep_snapshot_on_fade_out = False
         self._theme_connected = False
         self._dwm_tweaked = False
 
@@ -284,7 +287,9 @@ class ResizeVeil(QWidget):
         self._fade_out_callback = None
         if self._top_level_overlay or not self._opaque_backdrop:
             self.hide()
-        self.clear_snapshot()
+        if not self._keep_snapshot_on_fade_out:
+            self.clear_snapshot()
+        self._keep_snapshot_on_fade_out = False
         if cb is not None:
             cb()
 
@@ -318,6 +323,7 @@ class ResizeVeil(QWidget):
         dur = self._style.fade_in_ms if duration_ms is None else int(duration_ms)
         self._fading_out = False
         self._fade_out_callback = None
+        self._keep_snapshot_on_fade_out = False
         if self._anim.state() == QVariantAnimation.Running:
             self._anim.stop()
 
@@ -349,8 +355,18 @@ class ResizeVeil(QWidget):
         self._anim.setEndValue(1.0)
         self._anim.start()
 
-    def fade_out(self, on_finished=None, duration_ms: int | None = None) -> None:
-        """Tắt lớp phủ mượt mà (InOutCubic) rồi mới ẩn/giải phóng snapshot."""
+    def fade_out(
+        self,
+        on_finished=None,
+        duration_ms: int | None = None,
+        *,
+        keep_snapshot: bool = False,
+    ) -> None:
+        """Tắt lớp phủ mượt mà (InOutCubic) rồi mới ẩn/giải phóng snapshot.
+
+        ``keep_snapshot=True``: giữ ảnh nét/ảnh mờ sau khi tan để ``on_finished`` còn dùng được
+        (vd làm ảnh cho ``DwmSurfaceGuard``); caller tự giải phóng bằng ``snap_hidden()``/``clear_snapshot()``.
+        """
         dur = self._style.fade_out_ms if duration_ms is None else int(duration_ms)
         if self._anim.state() == QVariantAnimation.Running:
             self._anim.stop()
@@ -358,17 +374,20 @@ class ResizeVeil(QWidget):
         if (not self.isVisible() and should_hide) or self._veil_opacity <= 0.01 or dur <= 0:
             self._fading_out = False
             self._fade_out_callback = None
+            self._keep_snapshot_on_fade_out = False
             self._veil_opacity = 0.0
             if self._top_level_overlay:
                 self.setWindowOpacity(0.0)
             if should_hide:
                 self.hide()
-            self.clear_snapshot()
+            if not keep_snapshot:
+                self.clear_snapshot()
             if on_finished is not None:
                 on_finished()
             return
         self._fading_out = True
         self._fade_out_callback = on_finished
+        self._keep_snapshot_on_fade_out = bool(keep_snapshot)
         self._anim.setDuration(dur)
         self._anim.setEasingCurve(QEasingCurve.InOutCubic)
         self._anim.setStartValue(self._veil_opacity)
@@ -381,6 +400,7 @@ class ResizeVeil(QWidget):
             self._anim.stop()
         self._fading_out = False
         self._fade_out_callback = None
+        self._keep_snapshot_on_fade_out = False
         self._veil_opacity = 0.0
         self.clear_snapshot()
 
@@ -695,7 +715,25 @@ class DwmSurfaceGuard(QWidget):
         self._fade = QVariantAnimation(self)
         self._fade.valueChanged.connect(self._on_fade_value)
         self._fade.finished.connect(self._on_fade_finished)
+        # Bám theo owner khi bố cục xê dịch trong lúc đang chắn (side panel trượt ra ngay sau khi nhả chuột)
+        owner.installEventFilter(self)
         self.hide()
+
+    def eventFilter(self, watched, event):  # noqa: N802 (API Qt)
+        if watched is self._owner and event.type() in (QEvent.Move, QEvent.Resize) and self.isVisible():
+            self._sync_to_owner()
+        return False
+
+    def _sync_to_owner(self) -> None:
+        rect = QRect(self._owner.mapToGlobal(QPoint(0, 0)), self._owner.size())
+        if rect.width() > 0 and rect.height() > 0 and rect != self.geometry():
+            self.setGeometry(rect)
+            self.update()
+
+    def closeEvent(self, event):  # noqa: N802 (API Qt)
+        self.cancel()
+        self._owner.removeEventFilter(self)
+        super().closeEvent(event)
 
     def cover_then(
         self,
@@ -754,7 +792,11 @@ class DwmSurfaceGuard(QWidget):
         fade_ms: int = 45,
         on_finished: Callable[[], None] | None = None,
     ) -> None:
-        """Giữ lớp chắn thêm ``hold_ms`` (để GPU bên dưới dựng xong) rồi fade-out mượt và ẩn."""
+        """Giữ lớp chắn thêm ``hold_ms`` (để GPU bên dưới dựng xong) rồi fade-out mượt và ẩn.
+
+        ``hold_ms`` luôn ≥ ``DWM_APPLY_DELAY_MS``: frame mới của cửa sổ chính (sau khi HWND GPU vừa ẩn/hiện)
+        cần ít nhất 1 nhịp ghép DWM mới lên màn hình; gỡ chắn sớm hơn sẽ lộ 1 frame đen.
+        """
         self._step_timer.stop()
         self._fade.stop()
         self._on_covered = None
@@ -763,11 +805,8 @@ class DwmSurfaceGuard(QWidget):
         if not self.isVisible():
             self._finish_release()
             return
-        if hold_ms <= 0:
-            self._start_release_fade()
-        else:
-            self._phase = 3
-            self._step_timer.start(int(hold_ms))
+        self._phase = 3
+        self._step_timer.start(max(DWM_APPLY_DELAY_MS, int(hold_ms)))
 
     def cancel(self) -> None:
         """Hủy mọi bộ đếm và ẩn lớp chắn ngay lập tức."""
