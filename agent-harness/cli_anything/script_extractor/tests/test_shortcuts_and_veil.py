@@ -413,31 +413,30 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         app.processEvents()
         assert w._stack.currentIndex() == 1
 
-        # 1. Tạm dừng từ ngoài (main_window / splitter ngang): giữ QVideoWidget sống, đóng băng _stack & phủ veil nổi
+        # 1. Tạm dừng từ ngoài: chuyển sang trang blur nội tuyến (index 3) phủ khít 100%, ẩn QVideoWidget GPU
         w.begin_resize_suspend()
         assert w._resize_suspended is True
-        assert w._stack.currentIndex() == 1
-        assert not w._stack.isEnabled()
-        assert w._freeze_veil.isVisible()
+        assert w._stack.currentIndex() == 3
+        assert w._freeze_veil.size() == w.size()
         assert not w._video_widget.updatesEnabled()
         assert not w._sub_overlay.isVisible()
         assert not w._subtitle_label.isVisible()
 
-        # Đổi trạng thái trong lúc đang kéo: hoãn lại, không đổi trang giữa chừng
+        # Đổi trạng thái trong lúc đang kéo: hoãn lại, không lật về QVideoWidget giữa chừng
         w.set_subtitle_text("Đổi phụ đề lúc đang kéo")
         w.set_video_blank(True)
-        assert w._stack.currentIndex() == 1
+        assert w._stack.currentIndex() == 3
         assert not w._subtitle_label.isVisible()
 
-        # Kết thúc kéo: mở lại layout/QVideoWidget ngay phía sau lớp phủ 100%, chờ hold + fade-out mượt
+        # Kết thúc kéo: che tĩnh 36ms bằng _release_veil khi cửa sổ đứng yên, mở lại QVideoWidget rồi fade-out
         w.end_resize_suspend()
-        assert w._stack.isEnabled()
         assert w._video_widget.updatesEnabled()
         assert w._stack.currentIndex() == 2
+        assert w._release_veil.isVisible()
         QTest.qWait(w.RESUME_HOLD_MS + 200)
         app.processEvents()
         assert w._resize_suspended is False
-        assert not w._freeze_veil.isVisible()
+        assert not w._release_veil.isVisible()
         assert w._freeze_veil._blurred_pixmap is None
 
         # 2. Kéo trực tiếp VideoPreviewWidget (ví dụ splitter dọc nội bộ): tự đóng băng rồi tự fade-out sau settle
@@ -446,16 +445,15 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         w.resize(760, 420)
         app.processEvents()
         assert w._resize_suspended is True
-        assert not w._stack.isEnabled()
-        assert w._freeze_veil.isVisible()
+        assert w._stack.currentIndex() == 3
+        assert w._freeze_veil.size() == w.size()
         assert not w._video_widget.updatesEnabled()
 
         QTest.qWait(w.AUTO_RESIZE_SETTLE_MS + w.RESUME_HOLD_MS + 220)
         app.processEvents()
         assert w._resize_suspended is False
-        assert w._stack.isEnabled()
         assert w._video_widget.updatesEnabled()
-        assert not w._freeze_veil.isVisible()
+        assert not w._release_veil.isVisible()
         assert w._stack.currentIndex() == 1
     finally:
         w.close()

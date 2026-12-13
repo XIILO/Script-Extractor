@@ -54,7 +54,7 @@ __all__ = [
     "make_preview_pixmap",
 ]
 
-MAX_BLUR_WIDTH = 110
+MAX_BLUR_WIDTH = 96
 MAX_PREVIEW_WIDTH = 640
 FADE_IN_MS = 45
 FADE_OUT_MS = 110
@@ -130,13 +130,13 @@ def make_blurred_pixmap(
 
     capped = max(32, min(int(target_width), MAX_BLUR_WIDTH))
     w1 = max(32, min(capped, img.width()))
-    small = img.scaledToWidth(w1, Qt.FastTransformation)
+    small = img.scaledToWidth(w1, Qt.SmoothTransformation)
     if small.isNull():
         return None
-    # 3 lượt tách trục (step 2 -> 4 -> 6) trên ảnh <=110px: Gaussian blur sâu, mịn và cực nhanh (<0.3ms)
-    blurred = _separable_gaussian_pass(small, step=2, fill_color=backdrop)
-    blurred = _separable_gaussian_pass(blurred, step=4, fill_color=backdrop)
-    blurred = _separable_gaussian_pass(blurred, step=6, fill_color=backdrop)
+    # Bước dày liên tiếp (1 -> 2 -> 3) trên ảnh <=96px: Gaussian blur sâu, mịn đều tuyệt đối, không bị sọc lưới
+    blurred = _separable_gaussian_pass(small, step=1, fill_color=backdrop)
+    blurred = _separable_gaussian_pass(blurred, step=2, fill_color=backdrop)
+    blurred = _separable_gaussian_pass(blurred, step=3, fill_color=backdrop)
     return QPixmap.fromImage(blurred)
 
 
