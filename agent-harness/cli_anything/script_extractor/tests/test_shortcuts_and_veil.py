@@ -257,7 +257,7 @@ def test_side_panel_springs_instead_of_jumping():
 
         def assert_ease_in_out_no_overshoot() -> None:
             """Panel trượt bằng easing in/out: đi một chiều, không vọt quá đích như lò xo cũ."""
-            curve = win._side_anim.easingCurve()
+            curve = win._side_ease
             assert curve.type() == QEasingCurve.InOutCubic
             samples = [curve.valueForProgress(p / 20.0) for p in range(21)]
             assert samples[0] == 0.0 and abs(samples[-1] - 1.0) < 1e-9
