@@ -269,6 +269,9 @@ def test_side_panel_springs_instead_of_jumping():
         assert win.side_panel.isVisible()
         assert win._side_morph_running()
         assert_ease_in_out_no_overshoot()
+        # Kéo giãn: lớp phủ mờ bật lên, preview tạm dừng layout overlay
+        assert win._resize_veil.isVisible()
+        assert win.media_studio.video_preview._resize_suspended is True
         # Không có lớp chuyển cảnh nào được phủ lên (trước đây lớp skeleton còn đè lên video = "bóng ma")
         assert not win._fx.isVisible()
         frames = collect_frames()
@@ -278,6 +281,9 @@ def test_side_panel_springs_instead_of_jumping():
         QTest.qWait(200)
         assert not win._side_morph_running()
         assert not win._fx.isVisible()
+        # Lớp phủ mờ và trạng thái tạm dừng phải được trả lại sau khi thả tay
+        assert not win._resize_veil.isVisible()
+        assert win.media_studio.video_preview._resize_suspended is False
         assert win.side_panel.width() >= win.SIDE_PANEL_MIN_W
         assert win.side_panel.minimumWidth() == win.SIDE_PANEL_MIN_W
         assert win.side_panel.maximumWidth() == win.MAX_WIDGET_W

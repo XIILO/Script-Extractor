@@ -263,6 +263,20 @@ class VideoPreviewWidget(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if getattr(self, "_resize_suspended", False):
+            return   # đang kéo giãn: không layout lại overlay từng khung, thả tay mới làm một lần
+        self._layout_overlays()
+        self._place_sub_overlay()
+
+    def begin_resize_suspend(self):
+        """Tạm dừng layout overlay khi preview đang bị kéo giãn (tránh vẽ/đặt lại vị trí mỗi khung)."""
+        self._resize_suspended = True
+
+    def end_resize_suspend(self):
+        """Kéo giãn xong: layout lại overlay đúng một lần."""
+        if not getattr(self, "_resize_suspended", False):
+            return
+        self._resize_suspended = False
         self._layout_overlays()
         self._place_sub_overlay()
 

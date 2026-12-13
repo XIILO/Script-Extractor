@@ -9,6 +9,7 @@ from src.ui.input_focus import is_typing_in_text_input
 from src.ui.shortcut_engine import ShortcutBinding, ShortcutDispatcher, clean_modifiers, has_command_modifier
 from src.ui.geometry import StudioTokens
 from src.ui.components.media_studio_panel import MediaStudioPanel
+from src.ui.components.resize_veil import ResizeVeil
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QSplitter,
     QMessageBox, QStackedWidget,
@@ -48,6 +49,7 @@ class AppWindow(QMainWindow):
     # Panel bên trượt ra/vào bằng easing in/out (không lò xo, không nhún quá đích).
     SIDE_MORPH_MS = 220          # tổng thời gian trượt
     SIDE_MORPH_TICK_MS = 8       # nhịp tự vẽ: 8ms ~ 125Hz, gấp đôi driver 16ms mặc định của Qt
+    RESIZE_VEIL_SETTLE_MS = 140  # thả tay/ngừng kéo bao lâu thì bỏ lớp phủ và vẽ lại đúng
     MAX_WIDGET_W = 16777215  # QWIDGETSIZE_MAX (PySide6 không xuất hằng này ra QtWidgets)
 
     # Hiệu ứng lò xo chỉ đổi KÍCH THƯỚC panel: không thêm màu/chữ/style mới nên Light & Dark giữ nguyên,
@@ -153,6 +155,11 @@ class AppWindow(QMainWindow):
         shell_layout.setSpacing(0)
 
         self._fx = SnapshotTransition(self)
+        # Lớp phủ mờ khi kéo giãn preview (tạo ở đây chỉ để giữ chỗ; __init__ gắn vào media_studio sau)
+        self._resize_veil: ResizeVeil | None = None
+        self._resize_veil_timer = QTimer(self)
+        self._resize_veil_timer.setSingleShot(True)
+        self._resize_veil_timer.timeout.connect(self._end_preview_resize)
         self._fx.add_snapshot_painter(self._paint_video_into_snapshot)
         self.sidebar_nav = SidebarNav(self.workspace_widget)
         self.sidebar_nav.page_toggle_requested.connect(self._handle_nav_toggle)
@@ -199,6 +206,7 @@ class AppWindow(QMainWindow):
         # --- PRE-INIT MEDIA STUDIO (PREVIEW TRUNG TÂM) ---
         self.media_studio = MediaStudioPanel(self.main_h_splitter)
         self._fx.add_overlay_sync(self.media_studio.video_preview.sync_transition_opacity)
+        self._resize_veil = ResizeVeil(self.media_studio)
         sp_center = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         sp_center.setHorizontalStretch(6)
         self.media_studio.setSizePolicy(sp_center)
@@ -339,6 +347,8 @@ class AppWindow(QMainWindow):
         self.main_h_splitter.setStretchFactor(0, 0)
         self.main_h_splitter.setStretchFactor(1, 1)
         self.main_h_splitter.setSizes([self.SIDE_PANEL_MIN_W, 1080])
+        # Kéo tay chia panel cũng phải đi qua lớp phủ mờ (không chỉ lúc trượt panel)
+        self.main_h_splitter.splitterMoved.connect(self._on_splitter_moved)
         # Kéo panel bên hẹp hết cỡ rồi thả chuột = thu gọn thật (một trạng thái thu gọn duy nhất cho mọi kịch bản)
         self._side_handle = self.main_h_splitter.handle(1)
         self._side_handle.installEventFilter(self)
@@ -1118,10 +1128,41 @@ class AppWindow(QMainWindow):
             self._last_side_width = target
             self._morph_side_width(target)
 
+    def _on_splitter_moved(self, *_args):
+        """Người dùng kéo tay chia panel: che mờ preview như khi trượt panel."""
+        self._begin_preview_resize()
+
+    def _begin_preview_resize(self):
+        """Đang kéo/đổi kích thước: phủ mờ preview và tạm dừng layout overlay, chờ thả tay mới vẽ lại."""
+        veil = getattr(self, "_resize_veil", None)
+        preview = getattr(getattr(self, "media_studio", None), "video_preview", None)
+        if veil is None or preview is None:
+            return
+        rect = preview.geometry()
+        rect.moveTopLeft(preview.mapTo(self.media_studio, rect.topLeft()))
+        veil.setGeometry(rect.intersected(self.media_studio.rect()))
+        if not veil.isVisible():
+            preview.begin_resize_suspend()
+            preview.sync_transition_opacity(0.35)   # video mờ đi để lớp phủ hiện rõ, không chớp hình
+        veil.raise_()
+        veil.show()
+        self._resize_veil_timer.start(self.RESIZE_VEIL_SETTLE_MS)
+
+    def _end_preview_resize(self):
+        """Thả tay: tắt lớp mờ, trả độ sáng và layout lại overlay đúng một lần."""
+        veil = getattr(self, "_resize_veil", None)
+        if veil is not None:
+            veil.hide()
+        preview = getattr(getattr(self, "media_studio", None), "video_preview", None)
+        if preview is not None:
+            preview.sync_transition_opacity(None)
+            preview.end_resize_suspend()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         # Bố cục thích ứng: cửa sổ hẹp thì panel bên hạ bề rộng hoặc tự thu, không đè lên preview
         self._apply_side_responsive()
+        self._begin_preview_resize()
 
     def _apply_side_width(self, width_px: int):
         """Đặt bề rộng panel bên và chia lại splitter trong cùng một khung hình (lúc chạy animation lẫn lúc chốt)."""
@@ -1172,6 +1213,7 @@ class AppWindow(QMainWindow):
             return
         eased = self._side_ease.valueForProgress(progress)
         value = self._side_from + (self._side_morph_target - self._side_from) * eased
+        self._begin_preview_resize()   # che mờ preview: nội dung đang đổi bề rộng không phải vẽ lại từng khung
         self._apply_side_width(int(round(value)))
 
     def _side_tick_interval_ms(self) -> int:
@@ -1224,6 +1266,7 @@ class AppWindow(QMainWindow):
         self._side_from = current
         self._side_duration_ms = self.SIDE_MORPH_MS
         self._side_started_at = time.perf_counter()
+        self._begin_preview_resize()   # phủ mờ ngay từ khung đầu, không chờ tick
         timer.start(self._side_tick_interval_ms())
 
     def _stop_side_morph(self):

@@ -149,7 +149,8 @@
       "files": [
         "src/ui/components/visual_timeline.py",
         "src/ui/components/audio_station_bar.py",
-        "src/ui/components/video_preview.py"
+        "src/ui/components/video_preview.py",
+        "src/ui/components/resize_veil.py"
       ],
       "tests": [
         "agent-harness/cli_anything/script_extractor/tests/test_caption_mark_in_out.py",
