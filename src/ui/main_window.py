@@ -73,6 +73,7 @@ class AppWindow(QMainWindow):
         self._side_auto_collapsed = False   # panel bị tự thu vì cửa sổ hẹp (để mở lại khi rộng ra)
         self._side_previous_page: int | None = None
         self._side_last_button: int | None = None   # nút activity bar vừa kích hoạt animation hiện tại
+        self._side_inner_frozen = False             # nội dung panel đang bị đóng băng ở bề rộng tối thiểu
         self._active_page: int | None = None
 
         event_bus.notify.connect(self._on_notify)
@@ -1123,6 +1124,18 @@ class AppWindow(QMainWindow):
         # Trong lúc trượt phải bỏ nấc tối thiểu 320px, nếu không splitter sẽ chặn không cho panel hẹp lại
         self.side_panel.setMinimumWidth(0 if w < self.SIDE_PANEL_MIN_W else self.SIDE_PANEL_MIN_W)
         self.side_panel.setMaximumWidth(w)
+        # Đóng băng nội dung ở đúng bề rộng tối thiểu khi panel đang hẹp hơn: layout bên trong (danh sách
+        # khối, timecode, toolbar) không phải chia lại mỗi khung hình — đây là thứ làm UI thread bận nên
+        # Qt bỏ khung hình, khiến preview nhảy cóc lúc thu. Phần dư bị panel cắt, không lộ ra ngoài.
+        # Chỉ đổi trạng thái một lần: gọi setFixedWidth mỗi khung hình vẫn ép layout lại (đốt đúng khung hình giữa đường).
+        frozen = w < self.SIDE_PANEL_MIN_W
+        if frozen != self._side_inner_frozen:
+            self._side_inner_frozen = frozen
+            if frozen:
+                self.side_splitter.setFixedWidth(self.SIDE_PANEL_MIN_W)
+            else:
+                self.side_splitter.setMinimumWidth(0)
+                self.side_splitter.setMaximumWidth(self.MAX_WIDGET_W)
         # Bỏ qua khung hình trùng bề rộng: mỗi lần setSizes là một lượt bố cục lại preview video (nguồn gốc chớp hình)
         if self.main_h_splitter.sizes()[:1] == [w]:
             return
