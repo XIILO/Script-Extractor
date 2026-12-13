@@ -8,25 +8,63 @@ khi thả tay mới layout + vẽ lại đúng một lần.
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QRect, QRectF, Qt, QVariantAnimation
-from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import QWidget
 
 from src.ui.theme_manager import theme
 
-MAX_BLUR_WIDTH = 96
+MAX_BLUR_WIDTH = 220
 MAX_PREVIEW_WIDTH = 640
 FADE_IN_MS = 95
 FADE_OUT_MS = 120
 
 
+def _separable_gaussian_pass(src: QImage, step: int) -> QImage:
+    """Một lượt lọc Gaussian tách trục ngang + dọc thuần QPainter (không dùng QGraphicsScene)."""
+    # Trọng số chuông Gaussian chuẩn hóa (0.12, 0.23, 0.30, 0.23, 0.12) => alpha cộng dồn chính xác
+    taps = (
+        (-2 * step, 1.00),
+        (-step, 0.657),
+        (0, 0.462),
+        (step, 0.261),
+        (2 * step, 0.120),
+    )
+    horiz = QImage(src.size(), QImage.Format_ARGB32_Premultiplied)
+    horiz.fill(Qt.black)
+    p = QPainter(horiz)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    for dx, alpha in taps:
+        p.setOpacity(alpha)
+        p.drawImage(dx, 0, src)
+    p.end()
+
+    out = QImage(src.size(), QImage.Format_ARGB32_Premultiplied)
+    out.fill(Qt.black)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    for dy, alpha in taps:
+        p.setOpacity(alpha)
+        p.drawImage(0, dy, horiz)
+    p.end()
+    return out
+
+
 def make_blurred_pixmap(
     source: QImage | QPixmap | None,
-    target_width: int = 72,
+    target_width: int = MAX_BLUR_WIDTH,
 ) -> QPixmap | None:
-    """Tạo bản thu nhỏ làm mờ cực nhẹ (<0.3ms, giới hạn <=96px ~20KB), không chặn luồng UI.
+    """Tạo đúng 1 bản Gaussian Blur tĩnh (chạy 1 lần lúc bắt đầu kéo, giới hạn <=220px).
 
-    Bước 1 hạ nhanh xuống kích thước nhỏ bằng FastTransformation (tránh lọc cả khung 4K trên UI thread);
-    bước 2 làm mềm trên ảnh tí hon (~2.800 pixel) bằng SmoothTransformation.
+    Thuần QImage + QPainter (tách trục ngang/dọc), không dùng QGraphicsScene/QGraphicsBlurEffect
+    nên an toàn tuyệt đối với GC PySide6 và đạt <1ms trên UI thread.
     """
     if source is None or source.isNull():
         return None
@@ -34,18 +72,14 @@ def make_blurred_pixmap(
     if img.isNull() or img.width() <= 0 or img.height() <= 0:
         return None
 
-    capped = max(16, min(int(target_width), MAX_BLUR_WIDTH))
-    w1 = max(16, min(capped, img.width()))
+    capped = max(32, min(int(target_width), MAX_BLUR_WIDTH))
+    w1 = max(32, min(capped, img.width()))
     small = img.scaledToWidth(w1, Qt.FastTransformation)
     if small.isNull():
         return None
-    # Nhịp làm mềm trên ảnh tí hon (<100px): tạo hiệu ứng kính mờ mượt mà không tốn CPU
-    w2 = max(12, w1 // 2)
-    if small.width() > w2:
-        soft = small.scaledToWidth(w2, Qt.SmoothTransformation)
-        if not soft.isNull():
-            small = soft.scaled(small.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-    return QPixmap.fromImage(small)
+    blurred = _separable_gaussian_pass(small, step=2)
+    blurred = _separable_gaussian_pass(blurred, step=4)
+    return QPixmap.fromImage(blurred)
 
 
 def make_preview_pixmap(
@@ -213,8 +247,8 @@ class ResizeVeil(QWidget):
         op = self._veil_opacity
 
         if self._opaque_backdrop:
-            # Nền khớp 100% khung media view, lấy màu theo theme hiện hành
-            painter.fillRect(rect, theme.qcolor("background"))
+            # Nền đen chuẩn bề mặt video (khớp 100% với QVideoWidget ở cả Light & Dark, không chớp trắng)
+            painter.fillRect(rect, Qt.black)
             if op < 0.99 and self._sharp_pixmap is not None and not self._sharp_pixmap.isNull():
                 painter.drawPixmap(self._fit_pixmap_rect(rect, self._sharp_pixmap), self._sharp_pixmap)
             if op > 0.01 and self._blurred_pixmap is not None and not self._blurred_pixmap.isNull():
@@ -222,19 +256,21 @@ class ResizeVeil(QWidget):
                 painter.setOpacity(op)
                 painter.drawPixmap(self._fit_pixmap_rect(rect, self._blurred_pixmap), self._blurred_pixmap)
                 painter.restore()
-            # Lớp kính mờ dịu mắt phủ khít mép media view, đậm/nhạt theo tiến độ fade
+            # Lớp gradient tối cinema dịu mắt (giữ nguyên tông màu video, hòa mượt vào viền đen letterbox)
             if op > 0.01:
-                painter.setPen(Qt.NoPen)
-                painter.setBrush(theme.qcolor("background", int(112 * op)))
-                painter.drawRect(rect)
-                painter.setBrush(theme.qcolor("surface", int(24 * op)))
-                painter.drawRect(rect)
-                painter.setPen(QPen(theme.qcolor("outline_variant", int(95 * op)), 1))
+                cx, cy = rect.width() * 0.5, rect.height() * 0.5
+                radius = max(1.0, max(rect.width(), rect.height()) * 0.72)
+                vignette = QRadialGradient(cx, cy, radius)
+                vignette.setColorAt(0.0, QColor(0, 0, 0, int(18 * op)))
+                vignette.setColorAt(0.65, QColor(0, 0, 0, int(42 * op)))
+                vignette.setColorAt(1.0, QColor(0, 0, 0, int(92 * op)))
+                painter.fillRect(rect, vignette)
+                painter.setPen(QPen(theme.qcolor("outline_variant", int(70 * op)), 1))
                 painter.setBrush(Qt.NoBrush)
                 painter.drawRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5))
             return
 
-        # Chế độ lớp phủ trong suốt đặt trên media_studio: phủ khít 100% kích thước video_preview
+        # Chế độ lớp phủ trong suốt đặt trên media_studio: gradient tối cinema rất nhẹ, KHÔNG phủ trắng đục
         if op <= 0.01:
             return
         if self._blurred_pixmap is not None and not self._blurred_pixmap.isNull():
@@ -243,9 +279,11 @@ class ResizeVeil(QWidget):
             painter.drawPixmap(self._fit_pixmap_rect(rect, self._blurred_pixmap), self._blurred_pixmap)
             painter.restore()
 
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(theme.qcolor("background", int(58 * op)))
-        painter.drawRect(rect)
-        painter.setPen(QPen(theme.qcolor("outline_variant", int(95 * op)), 1))
+        grad = QLinearGradient(0.0, 0.0, 0.0, float(rect.height()))
+        grad.setColorAt(0.0, QColor(0, 0, 0, int(36 * op)))
+        grad.setColorAt(0.5, QColor(0, 0, 0, int(12 * op)))
+        grad.setColorAt(1.0, QColor(0, 0, 0, int(42 * op)))
+        painter.fillRect(rect, grad)
+        painter.setPen(QPen(theme.qcolor("outline_variant", int(75 * op)), 1))
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5))

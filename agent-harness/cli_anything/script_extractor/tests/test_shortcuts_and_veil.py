@@ -363,9 +363,9 @@ def test_resize_veil_blur_snapshot_and_cleanup():
 
     img = QImage(640, 360, QImage.Format_RGB32)
     img.fill(QColor(30, 120, 210))
-    blurred = make_blurred_pixmap(img, target_width=72)
+    blurred = make_blurred_pixmap(img, target_width=180)
     assert blurred is not None and not blurred.isNull()
-    assert blurred.width() <= 72
+    assert blurred.width() <= 180
     assert abs((blurred.width() / blurred.height()) - (640 / 360)) < 0.15
 
     for opaque in (False, True):
@@ -373,7 +373,7 @@ def test_resize_veil_blur_snapshot_and_cleanup():
         if opaque:
             veil.set_opaque_backdrop(True)
         try:
-            veil.resize(480, 270)
+            veil.resize(480, 360)
             veil.set_snapshot(img)
             assert veil._blurred_pixmap is not None
             veil.fade_in(duration_ms=40)
@@ -384,6 +384,10 @@ def test_resize_veil_blur_snapshot_and_cleanup():
             assert veil._veil_opacity >= 0.95
             shot = veil.grab()
             assert not shot.isNull()
+            if opaque:
+                # Viền letterbox trên/dưới phải luôn đen khớp bề mặt video, không chớp trắng ở Light mode
+                top_bar = shot.toImage().pixelColor(240, 4)
+                assert top_bar.red() < 20 and top_bar.green() < 20 and top_bar.blue() < 20
             done_flag = []
             veil.fade_out(on_finished=lambda: done_flag.append(True), duration_ms=40)
             QTest.qWait(80)
