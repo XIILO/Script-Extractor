@@ -9,7 +9,7 @@ from src.ui.input_focus import is_typing_in_text_input
 from src.ui.shortcut_engine import ShortcutBinding, ShortcutDispatcher, clean_modifiers, has_command_modifier
 from src.ui.geometry import StudioTokens
 from src.ui.components.media_studio_panel import MediaStudioPanel
-from src.ui.components.resize_veil import ResizeVeil, SplitterHoldWatcher
+from src.ui.components.resize_veil import ResizeVeil, ResizeVeilStyle, SplitterHoldWatcher
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QSplitter,
     QMessageBox, QStackedWidget,
@@ -208,7 +208,16 @@ class AppWindow(QMainWindow):
         # --- PRE-INIT MEDIA STUDIO (PREVIEW TRUNG TÂM) ---
         self.media_studio = MediaStudioPanel(self.main_h_splitter)
         self._fx.add_overlay_sync(self.media_studio.video_preview.sync_transition_opacity)
-        self._resize_veil = ResizeVeil(self.media_studio)
+        # Lớp phủ điều phối trong media_studio để trong suốt (VideoPreviewWidget._freeze_veil vẽ duy nhất 1 lớp
+        # blur nội tuyến => tránh chồng 2 lớp tối / chớp hand-off khi ẩn-hiện).
+        from PySide6.QtGui import QColor
+        self._resize_veil = ResizeVeil(
+            self.media_studio,
+            style=ResizeVeilStyle(
+                border_color=QColor(0, 0, 0, 0),
+                overlay_gradient_alphas=(0, 0, 0),
+            ),
+        )
         sp_center = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         sp_center.setHorizontalStretch(6)
         self.media_studio.setSizePolicy(sp_center)
