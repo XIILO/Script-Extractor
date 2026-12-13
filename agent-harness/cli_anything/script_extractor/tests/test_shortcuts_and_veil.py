@@ -296,13 +296,17 @@ def test_side_panel_springs_instead_of_jumping():
         assert not win._fx.isVisible()
         assert win.side_panel.maximumWidth() == win.MAX_WIDGET_W
 
-        # 4. Bấm dồn dập (mở -> thu -> mở) vẫn chốt đúng trạng thái cuối, không kẹt nửa đường
-        win._show_page(0)
-        win._show_page(None)
+        # 4. Bấm dồn dập liên tục (mở -> thu -> mở ...) vẫn chốt đúng trạng thái cuối, không kẹt nửa đường
+        for _ in range(6):
+            win._show_page(0)
+            win._show_page(None)
         win._show_page(1)
         collect_frames()
         assert not win._side_morph_running()
         assert win.side_panel.isVisible()
         assert win.side_stack.currentIndex() == 1
+        # Không bị kẹt ở bề rộng trung gian (ảnh chụp lỗi: panel co còn ~65px, nội dung bị cắt xén)
+        assert win.side_panel.width() >= win.SIDE_PANEL_MIN_W
+        assert win.side_panel.maximumWidth() == win.MAX_WIDGET_W
     finally:
         win.close()

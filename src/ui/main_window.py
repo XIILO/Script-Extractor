@@ -626,6 +626,10 @@ class AppWindow(QMainWindow):
             return None
         if page_index is None:
             return False
+        if self._side_morph_running():
+            # Đang trượt bề rộng: phủ thêm lớp snapshot lên panel đang co giãn = chớp/nháy và xé hình.
+            # Chính animation bề rộng đã là hiệu ứng chuyển cảnh.
+            return False
         if not self._side_collapsed():
             return self.side_panel
         # Mở lại panel đang thu gọn: chính lò xo lo phần trượt ra. Trước đây phủ thêm lớp skeleton ~1s
@@ -1075,11 +1079,14 @@ class AppWindow(QMainWindow):
         return anim is not None and anim.state() == QAbstractAnimation.Running
 
     def _apply_side_width(self, width_px: int):
-        """Đặt bề rộng panel bên và chia lại splitter trong cùng một khung hình (lúc chạy lò xo lẫn lúc chốt)."""
+        """Đặt bề rộng panel bên và chia lại splitter trong cùng một khung hình (lúc chạy animation lẫn lúc chốt)."""
         w = max(0, int(width_px))
         # Trong lúc trượt phải bỏ nấc tối thiểu 320px, nếu không splitter sẽ chặn không cho panel hẹp lại
         self.side_panel.setMinimumWidth(0 if w < self.SIDE_PANEL_MIN_W else self.SIDE_PANEL_MIN_W)
         self.side_panel.setMaximumWidth(w)
+        # Bỏ qua khung hình trùng bề rộng: mỗi lần setSizes là một lượt bố cục lại preview video (nguồn gốc chớp hình)
+        if self.main_h_splitter.sizes()[:1] == [w]:
+            return
         # Cửa sổ chưa bố cục xong (splitter còn rộng ~0) thì lấy bề rộng cửa sổ làm mốc, tránh chia sai tỉ lệ
         total = max(self.MEDIA_MIN_W, self.main_h_splitter.width() or self.width() or 1440)
         self.main_h_splitter.setSizes([w, max(self.MEDIA_MIN_W, total - w)])
@@ -1105,6 +1112,13 @@ class AppWindow(QMainWindow):
         """Panel bên trượt ra/vào bằng easing in/out thay vì ẩn/hiện tức thì (bấm activity bar không còn giật cục)."""
         target = max(0, int(target_px))
         self._side_morph_target = target
+        anim = self._side_anim
+        if self._side_morph_running():
+            # Bấm dồn dập: chỉ đổi đích, KHÔNG dừng/chạy lại animation (mỗi lần restart là một cú giật + nháy).
+            # QVariantAnimation tự đi tiếp từ vị trí hiện tại tới đích mới.
+            if abs(anim.endValue() - target) >= 1.0:
+                anim.setEndValue(float(target))
+            return
         current = float(self.side_panel.width()) if self.side_panel.isVisible() else 0.0
         if target > 0 and not self.side_panel.isVisible():
             # Hiện panel ở bề rộng 0 rồi mới nới ra: không lộ nguyên khối panel bật ra một nhịp
@@ -1112,9 +1126,6 @@ class AppWindow(QMainWindow):
             self.side_panel.setMaximumWidth(0)
             self.side_panel.show()
             current = 0.0
-        anim = self._side_anim
-        if anim is not None:
-            anim.stop()
         if not self.isVisible() or abs(current - target) <= 0.5:
             self._apply_side_width(target)
             self._finish_side_morph()
@@ -1125,7 +1136,6 @@ class AppWindow(QMainWindow):
             anim.valueChanged.connect(self._on_side_morph_value)
             anim.finished.connect(self._finish_side_morph)
             self._side_anim = anim
-        # Đổi đích giữa đường (bấm dồn dập): chạy lại từ bề rộng hiện tại, không nhảy về 0
         anim.setDuration(self.SIDE_MORPH_MS)
         anim.setStartValue(current)
         anim.setEndValue(float(target))
