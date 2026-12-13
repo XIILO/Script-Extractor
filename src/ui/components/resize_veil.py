@@ -42,6 +42,8 @@ except Exception:  # pragma: no cover — cho phép dùng độc lập ngoài d�
 
 __all__ = [
     "DEFAULT_STYLE",
+    "DWM_MAX_OPACITY",
+    "DwmSurfaceGuard",
     "FADE_IN_MS",
     "FADE_OUT_MS",
     "MAX_BLUR_WIDTH",
@@ -50,6 +52,7 @@ __all__ = [
     "ResizeVeilController",
     "ResizeVeilStyle",
     "SplitterHoldWatcher",
+    "disable_dwm_window_transitions",
     "make_blurred_pixmap",
     "make_preview_pixmap",
 ]
@@ -57,9 +60,27 @@ __all__ = [
 MAX_BLUR_WIDTH = 96
 MAX_PREVIEW_WIDTH = 640
 FADE_IN_MS = 45
-FADE_OUT_MS = 110
+FADE_OUT_MS = 65
 DEFAULT_SETTLE_MS = 90
-DEFAULT_RESUME_HOLD_MS = 36
+DEFAULT_RESUME_HOLD_MS = 28
+# < 1.0 để Windows luôn giữ WS_EX_LAYERED cố định, không bật/tắt style cửa sổ gây chớp 1 frame
+DWM_MAX_OPACITY = 0.999
+DWM_REVEAL_DELAY_MS = 8
+DWM_APPLY_DELAY_MS = 16
+
+
+def disable_dwm_window_transitions(widget: QWidget) -> None:
+    """Tắt hiệu ứng pop/fade mặc định của Windows DWM trên cửa sổ nổi để không chồng chéo gây chớp."""
+    try:
+        import ctypes
+
+        val = ctypes.c_int(1)
+        # DWMWA_TRANSITIONS_FORCEDISABLED = 3
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            int(widget.winId()), 3, ctypes.byref(val), ctypes.sizeof(val)
+        )
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True)
@@ -188,6 +209,7 @@ class ResizeVeil(QWidget):
         self._fading_out: bool = False
         self._fade_out_callback = None
         self._theme_connected = False
+        self._dwm_tweaked = False
 
         # Không nhận chuột: mọi cú kéo vẫn tới splitter/preview bên dưới
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -250,7 +272,7 @@ class ResizeVeil(QWidget):
     def _on_anim_value(self, value) -> None:
         self._veil_opacity = max(0.0, min(1.0, float(value)))
         if self._top_level_overlay:
-            self.setWindowOpacity(self._veil_opacity)
+            self.setWindowOpacity(min(DWM_MAX_OPACITY, self._veil_opacity))
         else:
             self.update()
 
@@ -302,10 +324,14 @@ class ResizeVeil(QWidget):
         start_op = max(self._veil_opacity, max(0.0, min(1.0, float(self._style.fade_in_start))))
         if self._top_level_overlay:
             self._veil_opacity = 1.0 if dur <= 0 else start_op
-            self.setWindowOpacity(self._veil_opacity)
             if not self.isVisible():
+                self.setWindowOpacity(0.0)
                 self.show()
-            self.update()
+                if not self._dwm_tweaked:
+                    self._dwm_tweaked = True
+                    disable_dwm_window_transitions(self)
+            self.repaint()
+            self.setWindowOpacity(min(DWM_MAX_OPACITY, self._veil_opacity))
         elif not self._opaque_backdrop:
             self.raise_()
             self.show()
@@ -313,7 +339,7 @@ class ResizeVeil(QWidget):
         if self._veil_opacity >= 0.99 or dur <= 0:
             self._veil_opacity = 1.0
             if self._top_level_overlay:
-                self.setWindowOpacity(1.0)
+                self.setWindowOpacity(DWM_MAX_OPACITY)
             self.update()
             return
         self._veil_opacity = start_op
@@ -624,3 +650,185 @@ class ResizeVeilController(QObject):
         self._splitters.clear()
         self.veil.snap_hidden()
         self.veil.close()
+
+
+class DwmSurfaceGuard(QWidget):
+    """Lớp chắn DWM chống chớp 1 frame cho bề mặt GPU native (``QVideoWidget`` D3D11/OpenGL/WebEngine).
+
+    Trên Windows, ẩn/hiện một ``HWND`` con native (``SW_HIDE`` / ``SW_SHOW``) được DWM áp ngay lập tức
+    trước khi backing store của Qt kịp vẽ widget thường => lộ 1 frame đen hoặc lệch vị trí cũ.
+    ``DwmSurfaceGuard`` giải quyết triệt để theo đúng quy trình 2 nhịp DWM:
+    1. Hiện cửa sổ ``Qt.Tool`` ở ``windowOpacity = 0.0`` + tắt DWM transition + ``repaint()`` ảnh mới
+       (tránh Windows hiện lại buffer cũ của lần trước gây chớp lệch vị trí).
+    2. Chờ ``8ms`` rồi nâng ``windowOpacity = 0.999`` (giữ ``WS_EX_LAYERED``, không lên ``1.0``).
+    3. Chờ thêm ``16ms`` cho DWM chắc chắn đã ghép lớp chắn lên màn hình rồi mới gọi ``on_covered``
+       (ẩn/hiện ``QVideoWidget`` hoàn toàn vô hình phía sau lớp chắn).
+    """
+
+    def __init__(self, owner: QWidget):
+        flags = (
+            Qt.Tool
+            | Qt.FramelessWindowHint
+            | Qt.WindowTransparentForInput
+            | Qt.WindowDoesNotAcceptFocus
+            | Qt.NoDropShadowWindowHint
+        )
+        super().__init__(owner, flags)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
+
+        self._owner = owner
+        self._pixmap: QPixmap | None = None
+        self._backdrop: QColor | Qt.GlobalColor = Qt.black
+        self._dwm_tweaked = False
+        self._on_covered: Callable[[], None] | None = None
+        self._on_released: Callable[[], None] | None = None
+
+        self._step_timer = QTimer(self)
+        self._step_timer.setTimerType(Qt.PreciseTimer)
+        self._step_timer.setSingleShot(True)
+        self._step_timer.timeout.connect(self._on_step)
+        self._phase = 0  # 0=idle, 1=wait_raise, 2=wait_covered, 3=wait_release_fade
+
+        self._fade = QVariantAnimation(self)
+        self._fade.valueChanged.connect(self._on_fade_value)
+        self._fade.finished.connect(self._on_fade_finished)
+        self.hide()
+
+    def cover_then(
+        self,
+        pixmap: QPixmap | None,
+        on_covered: Callable[[], None],
+        *,
+        backdrop: QColor | Qt.GlobalColor = Qt.black,
+    ) -> None:
+        """Phủ kín ``owner`` trên DWM không chớp rồi mới gọi ``on_covered()``."""
+        self._fade.stop()
+        self._step_timer.stop()
+        self._on_released = None
+        self._pixmap = pixmap
+        self._backdrop = backdrop
+        self._on_covered = on_covered
+
+        if not self._owner.isVisible() or self._owner.window().isMinimized():
+            self._phase = 0
+            cb = self._on_covered
+            self._on_covered = None
+            cb()
+            return
+
+        rect = QRect(self._owner.mapToGlobal(QPoint(0, 0)), self._owner.size())
+        if rect.width() <= 0 or rect.height() <= 0:
+            self._phase = 0
+            cb = self._on_covered
+            self._on_covered = None
+            cb()
+            return
+
+        self.setGeometry(rect)
+        if not self.isVisible() or self.windowOpacity() < 0.5:
+            # Hiện ở opacity 0.0 + repaint() ảnh mới trước để xóa sạch buffer cũ của Windows DWM
+            self.setWindowOpacity(0.0)
+            if not self.isVisible():
+                self.show()
+                if not self._dwm_tweaked:
+                    self._dwm_tweaked = True
+                    disable_dwm_window_transitions(self)
+            self.raise_()
+            self.repaint()
+            self._phase = 1
+            self._step_timer.start(DWM_REVEAL_DELAY_MS)
+        else:
+            self.raise_()
+            self.repaint()
+            self.setWindowOpacity(DWM_MAX_OPACITY)
+            self._phase = 2
+            self._step_timer.start(DWM_APPLY_DELAY_MS)
+
+    def hold_and_fade_out(
+        self,
+        *,
+        hold_ms: int = 36,
+        fade_ms: int = 45,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
+        """Giữ lớp chắn thêm ``hold_ms`` (để GPU bên dưới dựng xong) rồi fade-out mượt và ẩn."""
+        self._step_timer.stop()
+        self._fade.stop()
+        self._on_covered = None
+        self._on_released = on_finished
+        self._fade_ms = max(0, int(fade_ms))
+        if not self.isVisible():
+            self._finish_release()
+            return
+        if hold_ms <= 0:
+            self._start_release_fade()
+        else:
+            self._phase = 3
+            self._step_timer.start(int(hold_ms))
+
+    def cancel(self) -> None:
+        """Hủy mọi bộ đếm và ẩn lớp chắn ngay lập tức."""
+        self._step_timer.stop()
+        self._fade.stop()
+        self._phase = 0
+        self._on_covered = None
+        self._on_released = None
+        self._pixmap = None
+        if self.isVisible():
+            self.setWindowOpacity(0.0)
+            self.hide()
+
+    def _on_step(self) -> None:
+        if self._phase == 1:
+            self.setWindowOpacity(DWM_MAX_OPACITY)
+            self._phase = 2
+            self._step_timer.start(DWM_APPLY_DELAY_MS)
+        elif self._phase == 2:
+            self._phase = 0
+            cb = self._on_covered
+            self._on_covered = None
+            if cb is not None:
+                cb()
+        elif self._phase == 3:
+            self._start_release_fade()
+
+    def _start_release_fade(self) -> None:
+        self._phase = 0
+        if not self.isVisible() or self._fade_ms <= 0:
+            self._finish_release()
+            return
+        self._fade.setDuration(self._fade_ms)
+        self._fade.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade.setStartValue(min(DWM_MAX_OPACITY, self.windowOpacity()))
+        self._fade.setEndValue(0.0)
+        self._fade.start()
+
+    def _on_fade_value(self, value) -> None:
+        self.setWindowOpacity(max(0.0, min(DWM_MAX_OPACITY, float(value))))
+
+    def _on_fade_finished(self) -> None:
+        self._finish_release()
+
+    def _finish_release(self) -> None:
+        self._pixmap = None
+        if self.isVisible():
+            self.setWindowOpacity(0.0)
+            self.hide()
+        cb = self._on_released
+        self._on_released = None
+        if cb is not None:
+            cb()
+
+    def paintEvent(self, event):  # noqa: N802 (API Qt)
+        rect = self.rect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.fillRect(rect, self._backdrop)
+        if self._pixmap is not None and not self._pixmap.isNull():
+            target = ResizeVeil._fit_pixmap_rect(rect, self._pixmap)
+            painter.drawPixmap(target, self._pixmap)

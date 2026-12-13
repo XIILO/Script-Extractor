@@ -48,6 +48,7 @@ class AppWindow(QMainWindow):
     MEDIA_MIN_W = 400        # Bề rộng tối thiểu của vùng preview/timeline khi panel bên trượt ra
     # Panel bên trượt ra/vào bằng easing in/out (không lò xo, không nhún quá đích).
     SIDE_MORPH_MS = 220          # tổng thời gian trượt
+    SIDE_MORPH_LEAD_IN_S = 0.028 # 28ms đầu giữ nguyên bề rộng cho DwmSurfaceGuard che kín QVideoWidget trước khi xê dịch
     SIDE_MORPH_TICK_MS = 8       # nhịp tự vẽ: 8ms ~ 125Hz, gấp đôi driver 16ms mặc định của Qt
     RESIZE_VEIL_SETTLE_MS = 100  # thả tay/ngừng kéo bao lâu thì fade-out lớp phủ và vẽ lại đúng một lần
     MAX_WIDGET_W = 16777215  # QWIDGETSIZE_MAX (PySide6 không xuất hằng này ra QtWidgets)
@@ -1204,6 +1205,10 @@ class AppWindow(QMainWindow):
     def _apply_side_width(self, width_px: int):
         """Đặt bề rộng panel bên và chia lại splitter trong cùng một khung hình (lúc chạy animation lẫn lúc chốt)."""
         w = max(0, int(width_px))
+        # Khi bề rộng = 0 (nhịp lead-in 28ms đầu), ẩn luôn 1px handle để media_studio không nhích dù chỉ 1px
+        want_handle = 0 if w == 0 else 1
+        if self.main_h_splitter.handleWidth() != want_handle:
+            self.main_h_splitter.setHandleWidth(want_handle)
         # Trong lúc trượt phải bỏ nấc tối thiểu 320px, nếu không splitter sẽ chặn không cho panel hẹp lại
         self.side_panel.setMinimumWidth(0 if w < self.SIDE_PANEL_MIN_W else self.SIDE_PANEL_MIN_W)
         self.side_panel.setMaximumWidth(w)
@@ -1228,6 +1233,8 @@ class AppWindow(QMainWindow):
 
     def _finish_side_morph(self):
         """Chốt trạng thái sau khi trượt: về 0 thì ẩn panel, ngược lại trả panel về đúng nấc tối thiểu."""
+        if self.main_h_splitter.handleWidth() != 1:
+            self.main_h_splitter.setHandleWidth(1)
         if int(self._side_morph_target) <= 0:
             self.side_panel.hide()
             self.side_panel.setMinimumWidth(self.SIDE_PANEL_MIN_W)
@@ -1242,15 +1249,18 @@ class AppWindow(QMainWindow):
     def _on_side_morph_tick(self):
         """Một nhịp tự vẽ: nội suy bề rộng theo thời gian thực với đường cong easing (không phụ thuộc driver Qt)."""
         elapsed = time.perf_counter() - self._side_started_at
+        if elapsed <= 0.0:
+            # Đang trong 28ms lead-in: chờ DwmSurfaceGuard phủ xong trên DWM trước khi dịch chuyển 1 pixel đầu tiên
+            return
         progress = elapsed / (self._side_duration_ms / 1000.0)
         if progress >= 1.0:
             self._stop_side_morph()
             self._begin_preview_resize()
             self._apply_side_width(self._side_morph_target)
             self._finish_side_morph()
-            # Chốt xong bố cục cuối cùng: giữ veil thêm ~40ms cho khung cuối ổn định rồi fade-out 1 lần
+            # Chốt xong bố cục cuối cùng: giữ veil thêm ~12ms cho khung cuối ổn định rồi fade-out 1 lần
             if not self._resize_veil_held:
-                self._resize_veil_timer.start(40)
+                self._resize_veil_timer.start(12)
             return
         eased = self._side_ease.valueForProgress(progress)
         value = self._side_from + (self._side_morph_target - self._side_from) * eased
@@ -1296,16 +1306,19 @@ class AppWindow(QMainWindow):
             self._apply_side_width(target)
             self._finish_side_morph()
             return
-        # Bật lớp phủ blur TRƯỚC khi side_panel.show() làm xê dịch splitter (loại bỏ flash 1 frame khi bấm activity bar)
+        # Bật lớp phủ blur + DwmSurfaceGuard TRƯỚC khi side_panel.show() làm xê dịch splitter
         self._begin_preview_resize()
         if target > 0 and not self.side_panel.isVisible():
-            # Đóng băng nội dung panel và hiện ở bề rộng 0 trước khi nới ra: không bật nguyên khối 320px 1 nhịp
+            # Đóng băng nội dung panel và hiện ở bề rộng 0 + handleWidth=0 (0.0px xê dịch trong 28ms lead-in!)
             if not self._side_inner_frozen:
                 self._side_inner_frozen = True
                 self.side_splitter.setFixedWidth(self.SIDE_PANEL_MIN_W)
+            self.main_h_splitter.setHandleWidth(0)
             self.side_panel.setMinimumWidth(0)
             self.side_panel.setMaximumWidth(0)
             self.side_panel.show()
+            total = max(self.MEDIA_MIN_W, self.main_h_splitter.width() or self.width() or 1440)
+            self.main_h_splitter.setSizes([0, max(self.MEDIA_MIN_W, total)])
             current = 0.0
         timer = self._side_timer
         if timer is None:
@@ -1315,7 +1328,7 @@ class AppWindow(QMainWindow):
             self._side_timer = timer
         self._side_from = current
         self._side_duration_ms = self.SIDE_MORPH_MS
-        self._side_started_at = time.perf_counter()
+        self._side_started_at = time.perf_counter() + self.SIDE_MORPH_LEAD_IN_S
         timer.start(self._side_tick_interval_ms())
 
     def _stop_side_morph(self):

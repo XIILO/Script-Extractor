@@ -413,9 +413,12 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         app.processEvents()
         assert w._stack.currentIndex() == 1
 
-        # 1. Tạm dừng từ ngoài: chuyển sang trang blur nội tuyến (index 3) phủ khít 100%, ẩn QVideoWidget GPU
+        # 1. Tạm dừng từ ngoài: DwmSurfaceGuard che trước ~24ms rồi mới ẩn QVideoWidget sang trang blur nội tuyến (3)
         w.begin_resize_suspend()
         assert w._resize_suspended is True
+        assert w._dwm_guard is not None and w._dwm_guard.isVisible()
+        QTest.qWait(45)
+        app.processEvents()
         assert w._stack.currentIndex() == 3
         assert w._freeze_veil.size() == w.size()
         assert not w._video_widget.updatesEnabled()
@@ -428,16 +431,16 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         assert w._stack.currentIndex() == 3
         assert not w._subtitle_label.isVisible()
 
-        # Kết thúc kéo: cross-fade mượt trên đúng _freeze_veil nội tuyến rồi trả QVideoWidget 1 lần
+        # Kết thúc kéo: cross-fade mượt rồi trả về đúng trạng thái đích (trang 2 = blank)
         w.end_resize_suspend()
-        QTest.qWait(200)
+        QTest.qWait(220)
         app.processEvents()
         assert w._resize_suspended is False
         assert w._video_widget.updatesEnabled()
         assert w._freeze_veil._blurred_pixmap is None
         assert w._stack.currentIndex() == 2
 
-        # 2. Kéo trực tiếp VideoPreviewWidget (ví dụ splitter dọc nội bộ): tự đóng băng rồi tự fade-out sau settle
+        # 2. Kéo trực tiếp VideoPreviewWidget: tự đóng băng rồi qua DwmSurfaceGuard đánh thức QVideoWidget không chớp
         w.set_video_blank(False)
         assert w._stack.currentIndex() == 1
         w.resize(760, 420)
@@ -447,10 +450,11 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         assert w._freeze_veil.size() == w.size()
         assert not w._video_widget.updatesEnabled()
 
-        QTest.qWait(w.AUTO_RESIZE_SETTLE_MS + 220)
+        QTest.qWait(w.AUTO_RESIZE_SETTLE_MS + 320)
         app.processEvents()
         assert w._resize_suspended is False
         assert w._video_widget.updatesEnabled()
+        assert not w._dwm_guard.isVisible()
         assert w._stack.currentIndex() == 1
     finally:
         w.close()

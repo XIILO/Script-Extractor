@@ -11,7 +11,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QRect, QRectF, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QTextOption
 from src.core.logger import logger
-from src.ui.components.resize_veil import ResizeVeil
+from src.ui.components.resize_veil import DwmSurfaceGuard, ResizeVeil
 from src.ui.theme_manager import theme
 
 
@@ -173,9 +173,11 @@ class VideoPreviewWidget(QWidget):
         self._freeze_veil.set_opaque_backdrop(True)
         self._stack.addWidget(self._freeze_veil)
         self._stack.setCurrentIndex(0)
+        self._dwm_guard: DwmSurfaceGuard | None = None
 
         self._resize_suspended = False
         self._resize_suspend_external = False
+        self._suspend_pending_cover = False
         self._auto_resize_timer = QTimer(self)
         self._auto_resize_timer.setSingleShot(True)
         self._auto_resize_timer.timeout.connect(self._on_auto_resize_settled)
@@ -304,31 +306,94 @@ class VideoPreviewWidget(QWidget):
             return
         self.end_resize_suspend()
 
+    def _ensure_dwm_guard(self) -> DwmSurfaceGuard:
+        if self._dwm_guard is None:
+            self._dwm_guard = DwmSurfaceGuard(self)
+        return self._dwm_guard
+
     def _enter_resize_suspend(self, external: bool):
         if external:
             self._resize_suspend_external = True
             self._auto_resize_timer.stop()
         if self._resize_suspended:
-            # Đang kéo tiếp (hoặc đảo chiều giữa lúc fade-out): giữ trang blur nội tuyến khớp 100%
-            self._video_widget.setUpdatesEnabled(False)
-            self._stack.setCurrentIndex(3)
-            self._freeze_veil.fade_in()
+            # Nếu đang ở giai đoạn fade-out hoặc hồi phục mà người dùng kéo/bấm tiếp: hủy hồi phục, giữ trang blur
+            if self._dwm_guard is not None and not self._suspend_pending_cover:
+                self._dwm_guard.cancel()
+            if not self._suspend_pending_cover:
+                self._video_widget.setUpdatesEnabled(False)
+                self._stack.setCurrentIndex(3)
+                self._freeze_veil.fade_in()
             return
+
         snapshot = self._capture_freeze_snapshot()
         self._freeze_veil.set_snapshot(snapshot)
         self._resize_suspended = True
         self._sub_overlay.hide()
         self._subtitle_label.hide()
-        # Chuyển sang trang blur nội tuyến (StackOne ẩn QVideoWidget => không resize D3D11, không hở mép)
+
+        # Nếu QVideoWidget native (trang 1) đang hiện trên màn hình thật: che DWM trước 24ms rồi mới ẩn HWND
+        # để Windows không lộ 1 frame trống của backing store trước khi _freeze_veil kịp vẽ.
+        if self.isVisible() and not self.window().isMinimized() and self._stack.currentIndex() == 1:
+            self._suspend_pending_cover = True
+            guard = self._ensure_dwm_guard()
+            guard.cover_then(self._freeze_veil._sharp_pixmap, self._on_dwm_covered_for_suspend)
+            return
+
+        self._suspend_pending_cover = False
         self._video_widget.setUpdatesEnabled(False)
         self._stack.setCurrentIndex(3)
         self._freeze_veil.fade_in()
 
-    def _finish_resize_resume(self):
-        """Hoàn tất fade-out: khôi phục QVideoWidget và layout overlay đúng một lần tại vị trí cuối."""
+    def _on_dwm_covered_for_suspend(self):
+        """Lớp chắn DWM đã lên màn hình: ẩn QVideoWidget vô hình phía sau, ép _freeze_veil vẽ ngay rồi bỏ chắn."""
+        self._suspend_pending_cover = False
+        if not self._resize_suspended:
+            if self._dwm_guard is not None:
+                self._dwm_guard.cancel()
+            return
+        self._video_widget.setUpdatesEnabled(False)
+        self._stack.setCurrentIndex(3)
+        self._freeze_veil.fade_in()
+        self._freeze_veil.repaint()
+        if self._dwm_guard is not None:
+            self._dwm_guard.hold_and_fade_out(hold_ms=8, fade_ms=0)
+
+    def _begin_dwm_guarded_resume(self):
+        """_freeze_veil đã tan về ảnh nét tại kích thước cuối: che DWM rồi mới đánh thức QVideoWidget phía sau."""
+        if not self._resize_suspended:
+            return
+        target_idx = self._target_stack_index()
+        if self.isVisible() and not self.window().isMinimized() and target_idx == 1:
+            guard = self._ensure_dwm_guard()
+            guard.cover_then(self._freeze_veil._sharp_pixmap, self._wake_gpu_behind_guard)
+            return
+        self._finalize_resize_resume()
+
+    def _wake_gpu_behind_guard(self):
+        """Đánh thức QVideoWidget D3D11 phía sau lớp chắn DWM (mọi chớp đen/nhảy góc của swapchain đều bị che kín)."""
+        if not self._resize_suspended:
+            if self._dwm_guard is not None:
+                self._dwm_guard.cancel()
+            return
+        self._video_widget.setUpdatesEnabled(True)
+        self._stack.setCurrentIndex(self._target_stack_index())
+        self._video_widget.setGeometry(self.rect())
+        self._video_widget.update()
+        if self._dwm_guard is not None:
+            self._dwm_guard.hold_and_fade_out(
+                hold_ms=28,
+                fade_ms=32,
+                on_finished=self._finalize_resize_resume,
+            )
+        else:
+            self._finalize_resize_resume()
+
+    def _finalize_resize_resume(self):
+        """Hoàn tất toàn bộ chuyển cảnh: giải phóng snapshot và hiện lại phụ đề/overlay đúng vị trí cuối."""
         if not self._resize_suspended:
             return
         self._resize_suspended = False
+        self._suspend_pending_cover = False
         self._freeze_veil.snap_hidden()
         self._video_widget.setUpdatesEnabled(True)
         self._stack.setCurrentIndex(self._target_stack_index())
@@ -338,8 +403,11 @@ class VideoPreviewWidget(QWidget):
         self._place_sub_overlay()
 
     def _cleanup_resize_suspend(self):
-        """Giải phóng timer, ảnh mờ và khôi phục trạng thái QVideoWidget an toàn khi ẩn/đóng."""
+        """Giải phóng timer, lớp chắn DWM, ảnh mờ và khôi phục trạng thái QVideoWidget an toàn khi ẩn/đóng."""
         self._auto_resize_timer.stop()
+        self._suspend_pending_cover = False
+        if self._dwm_guard is not None:
+            self._dwm_guard.cancel()
         self._freeze_veil.snap_hidden()
         if self._resize_suspended:
             self._resize_suspended = False
@@ -350,6 +418,14 @@ class VideoPreviewWidget(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self._resize_suspended:
+            if self._suspend_pending_cover:
+                # Kích thước đã đổi thật (ví dụ giật mạnh viền cửa sổ OS): chuyển ngay sang _freeze_veil để QVideoWidget không bị resize
+                self._suspend_pending_cover = False
+                if self._dwm_guard is not None:
+                    self._dwm_guard.cancel()
+                self._video_widget.setUpdatesEnabled(False)
+                self._stack.setCurrentIndex(3)
+                self._freeze_veil.fade_in()
             if not self._resize_suspend_external:
                 self._auto_resize_timer.start(self.AUTO_RESIZE_SETTLE_MS)
             return   # đang kéo giãn: trang blur nội tuyến tự khớp 100% geometry của _stack, 0 lag DWM
@@ -361,7 +437,15 @@ class VideoPreviewWidget(QWidget):
             and old_size != event.size()
         ):
             # Kéo trực tiếp splitter nội bộ (dọc/ngang) mà main_window chưa kịp gọi begin_resize_suspend
-            self._enter_resize_suspend(external=False)
+            self._resize_suspended = True
+            self._suspend_pending_cover = False
+            snapshot = self._capture_freeze_snapshot()
+            self._freeze_veil.set_snapshot(snapshot)
+            self._sub_overlay.hide()
+            self._subtitle_label.hide()
+            self._video_widget.setUpdatesEnabled(False)
+            self._stack.setCurrentIndex(3)
+            self._freeze_veil.fade_in()
             self._auto_resize_timer.start(self.AUTO_RESIZE_SETTLE_MS)
             return
         self._layout_overlays()
@@ -372,15 +456,21 @@ class VideoPreviewWidget(QWidget):
         self._enter_resize_suspend(external=True)
 
     def end_resize_suspend(self):
-        """Kéo giãn xong: cross-fade mượt từ blur về khung hình nét trên đúng _freeze_veil rồi trả QVideoWidget."""
+        """Kéo giãn xong: cross-fade mượt về ảnh nét rồi dùng DwmSurfaceGuard đánh thức QVideoWidget không chớp."""
         self._auto_resize_timer.stop()
         self._resize_suspend_external = False
         if not self._resize_suspended:
             return
+        if self._suspend_pending_cover:
+            self._suspend_pending_cover = False
+            if self._dwm_guard is not None:
+                self._dwm_guard.cancel()
+            self._finalize_resize_resume()
+            return
         if self.isVisible() and not self.window().isMinimized():
-            self._freeze_veil.fade_out(on_finished=self._finish_resize_resume)
+            self._freeze_veil.fade_out(on_finished=self._begin_dwm_guarded_resume)
         else:
-            self._finish_resize_resume()
+            self._finalize_resize_resume()
 
     def moveEvent(self, event):
         super().moveEvent(event)
@@ -407,6 +497,9 @@ class VideoPreviewWidget(QWidget):
             except RuntimeError:
                 pass
             self._watched_window = None
+        if self._dwm_guard is not None:
+            self._dwm_guard.close()
+            self._dwm_guard = None
         self._freeze_veil.close()
         self._sub_overlay.hide()
         super().closeEvent(event)
