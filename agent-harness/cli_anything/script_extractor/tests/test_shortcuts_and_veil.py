@@ -308,5 +308,18 @@ def test_side_panel_springs_instead_of_jumping():
         # Không bị kẹt ở bề rộng trung gian (ảnh chụp lỗi: panel co còn ~65px, nội dung bị cắt xén)
         assert win.side_panel.width() >= win.SIDE_PANEL_MIN_W
         assert win.side_panel.maximumWidth() == win.MAX_WIDGET_W
+
+        # 5. Bố cục thích ứng: thu cửa sổ về mức tối thiểu thì panel không được đè lên vùng preview/timeline
+        win._last_side_width = 900        # giả lập đã kéo panel rộng ở cửa sổ lớn
+        win.resize(win.minimumWidth(), win.height())
+        app.processEvents()
+        win._apply_side_responsive()
+        for _ in range(60):
+            if not win._side_morph_running():
+                break
+            QTest.qWait(10)
+        budget = win.main_h_splitter.width() - win.MEDIA_MIN_W
+        assert win.side_panel.width() <= max(budget, win.SIDE_PANEL_MIN_W) + 2, (
+            win.side_panel.width(), budget)
     finally:
         win.close()

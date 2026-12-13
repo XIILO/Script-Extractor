@@ -70,6 +70,8 @@ class AppWindow(QMainWindow):
         self._last_side_width = self.SIDE_PANEL_MIN_W   # Mở lên ở nấc nhỏ nhất, đủ nhìn; người dùng kéo rộng thì nhớ trong phiên
         self._side_anim: QVariantAnimation | None = None
         self._side_morph_target = 0
+        self._side_auto_collapsed = False   # panel bị tự thu vì cửa sổ hẹp (để mở lại khi rộng ra)
+        self._side_previous_page: int | None = None
         self._active_page: int | None = None
 
         event_bus.notify.connect(self._on_notify)
@@ -1070,6 +1072,9 @@ class AppWindow(QMainWindow):
             return   # Đang trượt: từng khung hình tự đặt kích thước, không giật về đích giữa chừng
         total_w = self.main_h_splitter.width() or self.width() or 1440
         side_w = self._last_side_width if self.side_panel.isVisible() else 0
+        if side_w:
+            # Cửa sổ hẹp: panel không được chiếm quá phần còn lại sau khi chừa vùng preview/timeline
+            side_w = min(side_w, max(self.SIDE_PANEL_MIN_W, total_w - self.MEDIA_MIN_W))
         self.main_h_splitter.setSizes([side_w, max(self.MEDIA_MIN_W, total_w - side_w)])
 
     SIDE_MIN_OPEN_PX = 40   # Panel bên hẹp hơn mức này coi như đã thu gọn
@@ -1077,6 +1082,39 @@ class AppWindow(QMainWindow):
     def _side_morph_running(self) -> bool:
         anim = self._side_anim
         return anim is not None and anim.state() == QAbstractAnimation.Running
+
+    def _side_width_budget(self) -> int:
+        """Bề rộng tối đa panel bên được phép chiếm, luôn chừa MEDIA_MIN_W cho preview/timeline (0 = chưa bố cục)."""
+        total = self.main_h_splitter.width() or self.width() or 0
+        return max(0, total - self.MEDIA_MIN_W)
+
+    def _apply_side_responsive(self):
+        """Cửa sổ hẹp thì panel bên nhường chỗ: hạ bề rộng, không đủ chỗ thì tự thu (mở lại khi rộng ra)."""
+        if not self.isVisible() or self.stack.currentIndex() != 1:
+            return
+        budget = self._side_width_budget()
+        if 0 < budget < self.SIDE_PANEL_MIN_W:
+            if self._active_page is not None:
+                self._side_previous_page = self._active_page
+                self._side_auto_collapsed = True
+                self._show_page(None)
+            return
+        if self._active_page is None:
+            if self._side_auto_collapsed and self._side_previous_page is not None:
+                page = self._side_previous_page
+                self._side_auto_collapsed = False
+                self._side_previous_page = None
+                self._show_page(page)
+            return
+        target = min(self._last_side_width, budget)
+        if target != self._last_side_width:
+            self._last_side_width = target
+            self._morph_side_width(target)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Bố cục thích ứng: cửa sổ hẹp thì panel bên hạ bề rộng hoặc tự thu, không đè lên preview
+        self._apply_side_responsive()
 
     def _apply_side_width(self, width_px: int):
         """Đặt bề rộng panel bên và chia lại splitter trong cùng một khung hình (lúc chạy animation lẫn lúc chốt)."""
@@ -1111,6 +1149,11 @@ class AppWindow(QMainWindow):
     def _morph_side_width(self, target_px: int):
         """Panel bên trượt ra/vào bằng easing in/out thay vì ẩn/hiện tức thì (bấm activity bar không còn giật cục)."""
         target = max(0, int(target_px))
+        budget = self._side_width_budget()
+        if target > 0 and budget >= self.SIDE_PANEL_MIN_W:
+            # Không mở rộng quá chỗ còn lại sau khi chừa vùng preview/timeline
+            target = min(target, budget)
+            self._last_side_width = target
         self._side_morph_target = target
         anim = self._side_anim
         if self._side_morph_running():
