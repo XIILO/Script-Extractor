@@ -1148,33 +1148,17 @@ class AppWindow(QMainWindow):
             self._last_side_width = target
             self._morph_side_width(target)
 
-    def _set_heavy_panes_frozen(self, frozen: bool):
-        """Tạm ngừng vẽ lại panel bên (danh sách khối chữ) và timeline waveform khi đang kéo splitter."""
-        enabled = not frozen
-        side = getattr(self, "side_panel", None)
-        if side is not None and side.updatesEnabled() != enabled:
-            side.setUpdatesEnabled(enabled)
-            if enabled:
-                side.update()
-        audio_station = getattr(getattr(self, "media_studio", None), "audio_station", None)
-        if audio_station is not None and audio_station.updatesEnabled() != enabled:
-            audio_station.setUpdatesEnabled(enabled)
-            if enabled:
-                audio_station.update()
-
     def _on_splitter_hold_start(self):
-        """Người dùng bấm giữ tay kéo resize: bật và khóa lớp phủ liên tục, đóng băng panel nặng cho mượt."""
+        """Người dùng bấm giữ tay kéo resize: bật và khóa lớp phủ liên tục cho tới khi nhả chuột."""
         self._resize_veil_held = True
         self._resize_veil_timer.stop()
-        self._set_heavy_panes_frozen(True)
         self._begin_preview_resize()
 
     def _on_splitter_hold_end(self):
-        """Người dùng nhả tay kéo resize: mở lại panel nặng 1 lần và fade-out lớp phủ mượt mà."""
+        """Người dùng nhả tay kéo resize: thả khóa và fade-out lớp phủ mượt mà."""
         if not self._resize_veil_held:
             return
         self._resize_veil_held = False
-        self._set_heavy_panes_frozen(False)
         self._end_preview_resize()
 
     def _on_splitter_moved(self, *_args):
@@ -1203,7 +1187,6 @@ class AppWindow(QMainWindow):
             if not self._resize_veil_held:
                 self._resize_veil_timer.start(self.RESIZE_VEIL_SETTLE_MS)
             return
-        self._set_heavy_panes_frozen(False)
         veil = getattr(self, "_resize_veil", None)
         if veil is not None:
             veil.fade_out()
