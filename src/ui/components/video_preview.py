@@ -273,7 +273,7 @@ class VideoPreviewWidget(QWidget):
             self._subtitle_label.setGeometry(bx, by, bw, bh)
             self._subtitle_label.raise_()
 
-    AUTO_RESIZE_SETTLE_MS = 140
+    AUTO_RESIZE_SETTLE_MS = 100
 
     def _target_stack_index(self) -> int:
         if not self._has_video:
@@ -303,6 +303,8 @@ class VideoPreviewWidget(QWidget):
             self._resize_suspend_external = True
             self._auto_resize_timer.stop()
         if self._resize_suspended:
+            # Nếu đang fade-out dở mà người dùng kéo tiếp: đảo chiều fade-in êm ái, không chớp khung
+            self._freeze_veil.fade_in()
             return
         snapshot = self._capture_freeze_snapshot()
         self._freeze_veil.set_snapshot(snapshot)
@@ -312,14 +314,27 @@ class VideoPreviewWidget(QWidget):
         # Tắt cập nhật & chuyển khỏi trang QVideoWidget (StackOne sẽ ẩn nó => không resize swapchain D3D11 từng khung)
         self._video_widget.setUpdatesEnabled(False)
         self._stack.setCurrentIndex(3)
+        self._freeze_veil.fade_in()
+
+    def _finish_resize_resume(self):
+        """Hoàn tất fade-out: khôi phục QVideoWidget và layout overlay đúng một lần."""
+        if not self._resize_suspended:
+            return
+        self._resize_suspended = False
+        self._freeze_veil.clear_snapshot()
+        self._video_widget.setUpdatesEnabled(True)
+        self._stack.setCurrentIndex(self._target_stack_index())
+        self._apply_subtitle()
+        self._layout_overlays()
+        self._place_sub_overlay()
 
     def _cleanup_resize_suspend(self):
         """Giải phóng timer, ảnh mờ và khôi phục trạng thái QVideoWidget an toàn khi ẩn/đóng."""
         self._auto_resize_timer.stop()
+        self._freeze_veil.snap_hidden()
         if self._resize_suspended:
             self._resize_suspended = False
             self._resize_suspend_external = False
-            self._freeze_veil.clear_snapshot()
             self._video_widget.setUpdatesEnabled(True)
             self._stack.setCurrentIndex(self._target_stack_index())
 
@@ -348,18 +363,15 @@ class VideoPreviewWidget(QWidget):
         self._enter_resize_suspend(external=True)
 
     def end_resize_suspend(self):
-        """Kéo giãn xong: khôi phục QVideoWidget và layout overlay đúng một lần."""
+        """Kéo giãn xong: fade-out lớp kính mờ rồi khôi phục QVideoWidget và layout overlay một lần."""
         self._auto_resize_timer.stop()
         self._resize_suspend_external = False
         if not self._resize_suspended:
             return
-        self._resize_suspended = False
-        self._freeze_veil.clear_snapshot()
-        self._video_widget.setUpdatesEnabled(True)
-        self._stack.setCurrentIndex(self._target_stack_index())
-        self._apply_subtitle()
-        self._layout_overlays()
-        self._place_sub_overlay()
+        if self.isVisible():
+            self._freeze_veil.fade_out(on_finished=self._finish_resize_resume)
+        else:
+            self._finish_resize_resume()
 
     def moveEvent(self, event):
         super().moveEvent(event)

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QStackedWidget,
     QApplication, QLineEdit, QTextEdit, QPlainTextEdit, QSizePolicy
 )
-from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QEasingCurve
+from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QEasingCurve, QPoint, QRect
 from src.ui.components.transition_veil import SnapshotTransition, THEME_MS, PAGE_MS, PANEL_MS, SETTINGS_MS
 from src.ui.theme_manager import theme
 from PySide6.QtGui import QAction, QKeySequence
@@ -49,7 +49,7 @@ class AppWindow(QMainWindow):
     # Panel bên trượt ra/vào bằng easing in/out (không lò xo, không nhún quá đích).
     SIDE_MORPH_MS = 220          # tổng thời gian trượt
     SIDE_MORPH_TICK_MS = 8       # nhịp tự vẽ: 8ms ~ 125Hz, gấp đôi driver 16ms mặc định của Qt
-    RESIZE_VEIL_SETTLE_MS = 140  # thả tay/ngừng kéo bao lâu thì bỏ lớp phủ và vẽ lại đúng
+    RESIZE_VEIL_SETTLE_MS = 100  # thả tay/ngừng kéo bao lâu thì fade-out lớp phủ và vẽ lại đúng một lần
     MAX_WIDGET_W = 16777215  # QWIDGETSIZE_MAX (PySide6 không xuất hằng này ra QtWidgets)
 
     # Hiệu ứng lò xo chỉ đổi KÍCH THƯỚC panel: không thêm màu/chữ/style mới nên Light & Dark giữ nguyên,
@@ -1133,26 +1133,25 @@ class AppWindow(QMainWindow):
         self._begin_preview_resize()
 
     def _begin_preview_resize(self):
-        """Đang kéo/đổi kích thước: phủ mờ preview và tạm dừng layout overlay, chờ thả tay mới vẽ lại."""
+        """Đang kéo/đổi kích thước: phủ mờ khít preview, fade-in êm và tạm ẩn GPU, chờ thả tay mới vẽ lại."""
         veil = getattr(self, "_resize_veil", None)
         preview = getattr(getattr(self, "media_studio", None), "video_preview", None)
         if veil is None or preview is None:
             return
-        rect = preview.geometry()
-        rect.moveTopLeft(preview.mapTo(self.media_studio, rect.topLeft()))
+        # mapTo từ gốc (0, 0) của preview sang media_studio để lớp phủ khớp 100% kích thước media view
+        top_left = preview.mapTo(self.media_studio, QPoint(0, 0))
+        rect = QRect(top_left, preview.size())
         veil.setGeometry(rect.intersected(self.media_studio.rect()))
-        if not veil.isVisible():
-            preview.begin_resize_suspend()
-            preview.sync_transition_opacity(0.35)   # video mờ đi để lớp phủ hiện rõ, không chớp hình
-        veil.raise_()
-        veil.show()
+        preview.begin_resize_suspend()
+        preview.sync_transition_opacity(0.35)   # phụ đề mờ nhẹ để lớp phủ hiện rõ, không chớp hình
+        veil.fade_in()
         self._resize_veil_timer.start(self.RESIZE_VEIL_SETTLE_MS)
 
     def _end_preview_resize(self):
-        """Thả tay: tắt lớp mờ, trả độ sáng và layout lại overlay đúng một lần."""
+        """Thả tay: fade-out lớp phủ mượt mà, trả độ sáng và khôi phục preview đúng một lần."""
         veil = getattr(self, "_resize_veil", None)
         if veil is not None:
-            veil.hide()
+            veil.fade_out()
         preview = getattr(getattr(self, "media_studio", None), "video_preview", None)
         if preview is not None:
             preview.sync_transition_opacity(None)

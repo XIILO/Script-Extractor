@@ -269,16 +269,22 @@ def test_side_panel_springs_instead_of_jumping():
         assert win.side_panel.isVisible()
         assert win._side_morph_running()
         assert_ease_in_out_no_overshoot()
-        # Kéo giãn: lớp phủ mờ bật lên, preview tạm dừng layout overlay
+        # Kéo giãn: lớp phủ mờ bật lên, khớp khít kích thước video_preview, preview tạm ẩn GPU
         assert win._resize_veil.isVisible()
         assert win.media_studio.video_preview._resize_suspended is True
+        from PySide6.QtCore import QPoint, QRect
+        pv = win.media_studio.video_preview
+        expected_veil = QRect(pv.mapTo(win.media_studio, QPoint(0, 0)), pv.size()).intersected(
+            win.media_studio.rect()
+        )
+        assert win._resize_veil.geometry() == expected_veil
         # Không có lớp chuyển cảnh nào được phủ lên (trước đây lớp skeleton còn đè lên video = "bóng ma")
         assert not win._fx.isVisible()
         frames = collect_frames()
         assert any(0 < w < win.SIDE_PANEL_MIN_W for w in frames), frames
 
-        # 2. Tới đích: rộng đúng nấc đã nhớ, trả lại min/max thật của panel và vẫn không có lớp phủ
-        QTest.qWait(200)
+        # 2. Tới đích: rộng đúng nấc đã nhớ, chờ settle + fade-out mượt rồi kiểm tra lớp phủ đã ẩn
+        QTest.qWait(320)
         assert not win._side_morph_running()
         assert not win._fx.isVisible()
         # Lớp phủ mờ và trạng thái tạm dừng phải được trả lại sau khi thả tay
@@ -370,10 +376,19 @@ def test_resize_veil_blur_snapshot_and_cleanup():
             veil.resize(480, 270)
             veil.set_snapshot(img)
             assert veil._blurred_pixmap is not None
-            veil.show()
+            veil.fade_in(duration_ms=40)
+            if opaque:
+                veil.show()
+            from PySide6.QtTest import QTest
+            QTest.qWait(70)
+            assert veil._veil_opacity >= 0.95
             shot = veil.grab()
             assert not shot.isNull()
-            veil.hide()
+            done_flag = []
+            veil.fade_out(on_finished=lambda: done_flag.append(True), duration_ms=40)
+            QTest.qWait(80)
+            assert done_flag == [True]
+            assert veil._veil_opacity <= 0.05
             assert veil._blurred_pixmap is None
         finally:
             veil.close()
@@ -408,14 +423,16 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         assert w._stack.currentIndex() == 3
         assert not w._subtitle_label.isVisible()
 
-        # Kết thúc kéo: mở lại updates, xóa snapshot và áp dụng đúng trạng thái đích (trang 2 = blank)
+        # Kết thúc kéo: fade-out mượt rồi mở lại updates, xóa snapshot và áp dụng đúng trạng thái đích (trang 2 = blank)
         w.end_resize_suspend()
+        QTest.qWait(200)
+        app.processEvents()
         assert w._resize_suspended is False
         assert w._video_widget.updatesEnabled()
         assert w._freeze_veil._blurred_pixmap is None
         assert w._stack.currentIndex() == 2
 
-        # 2. Kéo trực tiếp VideoPreviewWidget (ví dụ splitter dọc nội bộ): tự đóng băng rồi tự hồi sau settle
+        # 2. Kéo trực tiếp VideoPreviewWidget (ví dụ splitter dọc nội bộ): tự đóng băng rồi tự fade-out sau settle
         w.set_video_blank(False)
         assert w._stack.currentIndex() == 1
         w.resize(760, 420)
@@ -424,7 +441,7 @@ def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
         assert w._stack.currentIndex() == 3
         assert not w._video_widget.updatesEnabled()
 
-        QTest.qWait(w.AUTO_RESIZE_SETTLE_MS + 80)
+        QTest.qWait(w.AUTO_RESIZE_SETTLE_MS + 220)
         app.processEvents()
         assert w._resize_suspended is False
         assert w._video_widget.updatesEnabled()
