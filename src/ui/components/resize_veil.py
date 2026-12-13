@@ -52,11 +52,12 @@ __all__ = [
     "make_preview_pixmap",
 ]
 
-MAX_BLUR_WIDTH = 220
+MAX_BLUR_WIDTH = 110
 MAX_PREVIEW_WIDTH = 640
-FADE_IN_MS = 95
-FADE_OUT_MS = 120
-DEFAULT_SETTLE_MS = 100
+FADE_IN_MS = 45
+FADE_OUT_MS = 110
+DEFAULT_SETTLE_MS = 90
+DEFAULT_RESUME_HOLD_MS = 36
 
 
 @dataclass(frozen=True)
@@ -69,9 +70,11 @@ class ResizeVeilStyle:
     preview_width: int = MAX_PREVIEW_WIDTH
     fade_in_ms: int = FADE_IN_MS
     fade_out_ms: int = FADE_OUT_MS
+    fade_in_start: float = 0.45
     settle_ms: int = DEFAULT_SETTLE_MS
-    vignette_alphas: tuple[int, int, int] = (18, 42, 92)
-    overlay_gradient_alphas: tuple[int, int, int] = (36, 12, 42)
+    resume_hold_ms: int = DEFAULT_RESUME_HOLD_MS
+    vignette_alphas: tuple[int, int, int] = (24, 54, 112)
+    overlay_gradient_alphas: tuple[int, int, int] = (32, 10, 38)
 
 
 DEFAULT_STYLE = ResizeVeilStyle()
@@ -128,8 +131,10 @@ def make_blurred_pixmap(
     small = img.scaledToWidth(w1, Qt.FastTransformation)
     if small.isNull():
         return None
+    # 3 lượt tách trục (step 2 -> 4 -> 6) trên ảnh <=110px: Gaussian blur sâu, mịn và cực nhanh (<0.3ms)
     blurred = _separable_gaussian_pass(small, step=2, fill_color=backdrop)
     blurred = _separable_gaussian_pass(blurred, step=4, fill_color=backdrop)
+    blurred = _separable_gaussian_pass(blurred, step=6, fill_color=backdrop)
     return QPixmap.fromImage(blurred)
 
 
@@ -149,10 +154,32 @@ def make_preview_pixmap(
 
 
 class ResizeVeil(QWidget):
-    def __init__(self, parent: QWidget | None = None, *, style: ResizeVeilStyle | None = None):
-        super().__init__(parent)
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        style: ResizeVeilStyle | None = None,
+        top_level_overlay: bool = False,
+    ):
+        self._top_level_overlay = bool(top_level_overlay)
+        if self._top_level_overlay:
+            flags = (
+                Qt.Tool
+                | Qt.FramelessWindowHint
+                | Qt.WindowTransparentForInput
+                | Qt.WindowDoesNotAcceptFocus
+                | Qt.NoDropShadowWindowHint
+            )
+            super().__init__(parent, flags)
+            self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+            self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        else:
+            super().__init__(parent)
+            self.setAttribute(Qt.WA_NoSystemBackground, True)
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+
         self._style: ResizeVeilStyle = style or DEFAULT_STYLE
-        self._opaque_backdrop = False
+        self._opaque_backdrop = self._top_level_overlay
         self._sharp_pixmap: QPixmap | None = None
         self._blurred_pixmap: QPixmap | None = None
         self._veil_opacity: float = 0.0
@@ -162,17 +189,16 @@ class ResizeVeil(QWidget):
 
         # Không nhận chuột: mọi cú kéo vẫn tới splitter/preview bên dưới
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WA_NoSystemBackground, True)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
 
         self._anim = QVariantAnimation(self)
         self._anim.valueChanged.connect(self._on_anim_value)
         self._anim.finished.connect(self._on_anim_finished)
+        self.hide()
 
-        if _app_theme is not None:
+    def _connect_theme(self) -> None:
+        if not self._theme_connected and _app_theme is not None:
             _app_theme.theme_changed.connect(self._on_theme_changed)
             self._theme_connected = True
-        self.hide()
 
     def set_style(self, style: ResizeVeilStyle) -> None:
         """Cập nhật cấu hình màu sắc/blur/fade cho lớp phủ."""
@@ -193,7 +219,11 @@ class ResizeVeil(QWidget):
         return self._style.backdrop if self._style.backdrop is not None else Qt.black
 
     def fit_to(self, target: QWidget, host: QWidget | None = None) -> QRect:
-        """Căn lớp phủ khớp 100% pixel-for-pixel theo ``target`` trong hệ tọa độ của ``host``."""
+        """Căn lớp phủ khớp 100% pixel-for-pixel theo ``target``."""
+        if self._top_level_overlay:
+            rect = QRect(target.mapToGlobal(QPoint(0, 0)), target.size())
+            self.setGeometry(rect)
+            return rect
         container = host if host is not None else self.parentWidget()
         if container is None:
             rect = QRect(QPoint(0, 0), target.size())
@@ -217,7 +247,10 @@ class ResizeVeil(QWidget):
 
     def _on_anim_value(self, value) -> None:
         self._veil_opacity = max(0.0, min(1.0, float(value)))
-        self.update()
+        if self._top_level_overlay:
+            self.setWindowOpacity(self._veil_opacity)
+        else:
+            self.update()
 
     def _on_anim_finished(self) -> None:
         if not self._fading_out:
@@ -225,7 +258,7 @@ class ResizeVeil(QWidget):
         self._fading_out = False
         cb = self._fade_out_callback
         self._fade_out_callback = None
-        if not self._opaque_backdrop:
+        if self._top_level_overlay or not self._opaque_backdrop:
             self.hide()
         self.clear_snapshot()
         if cb is not None:
@@ -257,22 +290,34 @@ class ResizeVeil(QWidget):
         self._sharp_pixmap = None
 
     def fade_in(self, duration_ms: int | None = None) -> None:
-        """Hiện lớp phủ mượt mà (OutCubic), đảo chiều êm nếu đang fade-out dở."""
+        """Hiện lớp phủ nhanh và mượt (OutCubic), bắt đầu từ mức đủ mờ ngay khung đầu."""
         dur = self._style.fade_in_ms if duration_ms is None else int(duration_ms)
         self._fading_out = False
         self._fade_out_callback = None
-        if not self._opaque_backdrop:
-            self.raise_()
-            self.show()
         if self._anim.state() == QVariantAnimation.Running:
             self._anim.stop()
+
+        start_op = max(self._veil_opacity, max(0.0, min(1.0, float(self._style.fade_in_start))))
+        if self._top_level_overlay:
+            self._veil_opacity = 1.0 if dur <= 0 else start_op
+            self.setWindowOpacity(self._veil_opacity)
+            if not self.isVisible():
+                self.show()
+            self.update()
+        elif not self._opaque_backdrop:
+            self.raise_()
+            self.show()
+
         if self._veil_opacity >= 0.99 or dur <= 0:
             self._veil_opacity = 1.0
+            if self._top_level_overlay:
+                self.setWindowOpacity(1.0)
             self.update()
             return
+        self._veil_opacity = start_op
         self._anim.setDuration(dur)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
-        self._anim.setStartValue(self._veil_opacity)
+        self._anim.setStartValue(start_op)
         self._anim.setEndValue(1.0)
         self._anim.start()
 
@@ -281,11 +326,14 @@ class ResizeVeil(QWidget):
         dur = self._style.fade_out_ms if duration_ms is None else int(duration_ms)
         if self._anim.state() == QVariantAnimation.Running:
             self._anim.stop()
-        if (not self.isVisible() and not self._opaque_backdrop) or self._veil_opacity <= 0.01 or dur <= 0:
+        should_hide = self._top_level_overlay or not self._opaque_backdrop
+        if (not self.isVisible() and should_hide) or self._veil_opacity <= 0.01 or dur <= 0:
             self._fading_out = False
             self._fade_out_callback = None
             self._veil_opacity = 0.0
-            if not self._opaque_backdrop:
+            if self._top_level_overlay:
+                self.setWindowOpacity(0.0)
+            if should_hide:
                 self.hide()
             self.clear_snapshot()
             if on_finished is not None:
@@ -308,8 +356,13 @@ class ResizeVeil(QWidget):
         self._veil_opacity = 0.0
         self.clear_snapshot()
 
+    def showEvent(self, event):  # noqa: N802 (API Qt)
+        super().showEvent(event)
+        self._connect_theme()
+
     def hideEvent(self, event):  # noqa: N802 (API Qt)
         super().hideEvent(event)
+        self._disconnect_theme()
         self.snap_hidden()
 
     def closeEvent(self, event):  # noqa: N802 (API Qt)
@@ -338,26 +391,27 @@ class ResizeVeil(QWidget):
         op = self._veil_opacity
 
         if self._opaque_backdrop:
-            # Nền đen chuẩn bề mặt video (khớp 100% với QVideoWidget ở cả Light & Dark, không chớp trắng)
+            # Ở chế độ top_level_overlay: DWM fade toàn cửa sổ qua setWindowOpacity => vẽ blur ở full 1.0
+            eff = 1.0 if self._top_level_overlay else op
             painter.fillRect(rect, self._resolve_backdrop())
-            if op < 0.99 and self._sharp_pixmap is not None and not self._sharp_pixmap.isNull():
+            if not self._top_level_overlay and eff < 0.99 and self._sharp_pixmap is not None and not self._sharp_pixmap.isNull():
                 painter.drawPixmap(self._fit_pixmap_rect(rect, self._sharp_pixmap), self._sharp_pixmap)
-            if op > 0.01 and self._blurred_pixmap is not None and not self._blurred_pixmap.isNull():
+            if eff > 0.01 and self._blurred_pixmap is not None and not self._blurred_pixmap.isNull():
                 painter.save()
-                painter.setOpacity(op)
+                painter.setOpacity(eff)
                 painter.drawPixmap(self._fit_pixmap_rect(rect, self._blurred_pixmap), self._blurred_pixmap)
                 painter.restore()
             # Lớp gradient tối cinema dịu mắt (giữ nguyên tông màu video, hòa mượt vào viền đen letterbox)
-            if op > 0.01:
+            if eff > 0.01:
                 a0, a1, a2 = self._style.vignette_alphas
                 cx, cy = rect.width() * 0.5, rect.height() * 0.5
                 radius = max(1.0, max(rect.width(), rect.height()) * 0.72)
                 vignette = QRadialGradient(cx, cy, radius)
-                vignette.setColorAt(0.0, QColor(0, 0, 0, int(a0 * op)))
-                vignette.setColorAt(0.65, QColor(0, 0, 0, int(a1 * op)))
-                vignette.setColorAt(1.0, QColor(0, 0, 0, int(a2 * op)))
+                vignette.setColorAt(0.0, QColor(0, 0, 0, int(a0 * eff)))
+                vignette.setColorAt(0.65, QColor(0, 0, 0, int(a1 * eff)))
+                vignette.setColorAt(1.0, QColor(0, 0, 0, int(a2 * eff)))
                 painter.fillRect(rect, vignette)
-                painter.setPen(QPen(self._resolve_border_color(int(70 * op)), 1))
+                painter.setPen(QPen(self._resolve_border_color(int(70 * eff)), 1))
                 painter.setBrush(Qt.NoBrush)
                 painter.drawRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5))
             return
@@ -456,4 +510,4 @@ class ResizeVeilController(QObject):
         self._timer.stop()
         self._active = False
         self.veil.snap_hidden()
-        self.veil.hide()
+        self.veil.close()

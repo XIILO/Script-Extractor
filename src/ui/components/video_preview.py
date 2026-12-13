@@ -166,10 +166,10 @@ class VideoPreviewWidget(QWidget):
         self._black_widget.setAutoFillBackground(True)
         self._stack.addWidget(self._black_widget)
 
-        # Trang 3: Lớp phủ blur tĩnh khi đang kéo giãn (ẩn hẳn QVideoWidget GPU để tránh tạo lại swapchain mỗi khung)
-        self._freeze_veil = ResizeVeil(self)
-        self._freeze_veil.set_opaque_backdrop(True)
-        self._stack.addWidget(self._freeze_veil)
+        # Lớp phủ Gaussian Blur nổi trên bề mặt GPU D3D11 (cùng kỹ thuật cửa sổ Tool như _SubtitleOverlay):
+        # KHÔNG ẩn QVideoWidget (tránh chớp đen 1 frame / nhảy vị trí khi D3D11 tạo lại swapchain),
+        # chỉ đóng băng layout _stack trong lúc kéo và mở lại phía sau veil trước khi fade-out.
+        self._freeze_veil = ResizeVeil(self, top_level_overlay=True)
         self._stack.setCurrentIndex(0)
 
         self._resize_suspended = False
@@ -177,6 +177,9 @@ class VideoPreviewWidget(QWidget):
         self._auto_resize_timer = QTimer(self)
         self._auto_resize_timer.setSingleShot(True)
         self._auto_resize_timer.timeout.connect(self._on_auto_resize_settled)
+        self._resume_hold_timer = QTimer(self)
+        self._resume_hold_timer.setSingleShot(True)
+        self._resume_hold_timer.timeout.connect(self._begin_veil_fade_out)
 
         self.video_sink: QVideoSink = self._video_widget.videoSink()
         self._first_frame_connected = False
@@ -273,7 +276,8 @@ class VideoPreviewWidget(QWidget):
             self._subtitle_label.setGeometry(bx, by, bw, bh)
             self._subtitle_label.raise_()
 
-    AUTO_RESIZE_SETTLE_MS = 100
+    AUTO_RESIZE_SETTLE_MS = 90
+    RESUME_HOLD_MS = 36
 
     def _target_stack_index(self) -> int:
         if not self._has_video:
@@ -281,7 +285,7 @@ class VideoPreviewWidget(QWidget):
         return 2 if self._is_blank else 1
 
     def _capture_freeze_snapshot(self):
-        """Chụp đúng một khung hình hiện tại trước khi tạm ẩn bề mặt GPU."""
+        """Chụp đúng một khung hình hiện tại trước khi đóng băng bố cục bề mặt GPU."""
         if self._stack.currentIndex() != 1 or self.video_sink is None:
             return None
         try:
@@ -302,26 +306,43 @@ class VideoPreviewWidget(QWidget):
         if external:
             self._resize_suspend_external = True
             self._auto_resize_timer.stop()
+        self._resume_hold_timer.stop()
         if self._resize_suspended:
-            # Nếu đang fade-out dở mà người dùng kéo tiếp: đảo chiều fade-in êm ái, không chớp khung
-            self._freeze_veil.fade_in()
+            # Đang kéo tiếp (hoặc đảo chiều giữa lúc fade-out): giữ đóng băng layout và khớp vị trí veil
+            self._stack.setEnabled(False)
+            self._video_widget.setUpdatesEnabled(False)
+            if self.isVisible() and not self.window().isMinimized():
+                self._freeze_veil.fit_to(self)
+                self._freeze_veil.fade_in()
             return
         snapshot = self._capture_freeze_snapshot()
         self._freeze_veil.set_snapshot(snapshot)
         self._resize_suspended = True
         self._sub_overlay.hide()
         self._subtitle_label.hide()
-        # Tắt cập nhật & chuyển khỏi trang QVideoWidget (StackOne sẽ ẩn nó => không resize swapchain D3D11 từng khung)
+        if self.isVisible() and not self.window().isMinimized():
+            self._freeze_veil.fit_to(self)
+            self._freeze_veil.fade_in()
+        # Đóng băng layout thay vì ẩn QVideoWidget: swapchain D3D11 vẫn sống (không chớp đen, không nhảy góc trái)
+        self._stack.setEnabled(False)
         self._video_widget.setUpdatesEnabled(False)
-        self._stack.setCurrentIndex(3)
-        self._freeze_veil.fade_in()
+
+    def _begin_veil_fade_out(self):
+        """Sau khi QVideoWidget đã resize xong phía sau lớp phủ 100%, fade-out lớp phủ để lộ video sắc nét."""
+        if not self._resize_suspended:
+            return
+        if self._freeze_veil.isVisible():
+            self._freeze_veil.fade_out(on_finished=self._finish_resize_resume)
+        else:
+            self._finish_resize_resume()
 
     def _finish_resize_resume(self):
-        """Hoàn tất fade-out: khôi phục QVideoWidget và layout overlay đúng một lần."""
+        """Hoàn tất fade-out: dọn snapshot và hiện lại phụ đề/overlay đúng vị trí cuối."""
         if not self._resize_suspended:
             return
         self._resize_suspended = False
         self._freeze_veil.clear_snapshot()
+        self._stack.setEnabled(True)
         self._video_widget.setUpdatesEnabled(True)
         self._stack.setCurrentIndex(self._target_stack_index())
         self._apply_subtitle()
@@ -331,19 +352,24 @@ class VideoPreviewWidget(QWidget):
     def _cleanup_resize_suspend(self):
         """Giải phóng timer, ảnh mờ và khôi phục trạng thái QVideoWidget an toàn khi ẩn/đóng."""
         self._auto_resize_timer.stop()
+        self._resume_hold_timer.stop()
         self._freeze_veil.snap_hidden()
+        self._freeze_veil.hide()
         if self._resize_suspended:
             self._resize_suspended = False
             self._resize_suspend_external = False
+            self._stack.setEnabled(True)
             self._video_widget.setUpdatesEnabled(True)
             self._stack.setCurrentIndex(self._target_stack_index())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if self._resize_suspended:
+            if self._freeze_veil.isVisible():
+                self._freeze_veil.fit_to(self)
             if not self._resize_suspend_external:
                 self._auto_resize_timer.start(self.AUTO_RESIZE_SETTLE_MS)
-            return   # đang kéo giãn: giữ bề mặt blur nhẹ, thả tay mới vẽ lại QVideoWidget + overlay một lần
+            return   # đang kéo giãn: chỉ kéo lớp blur nhẹ, thả tay mới resize QVideoWidget đúng 1 lần
         old_size = event.oldSize()
         if (
             self.isVisible()
@@ -359,23 +385,32 @@ class VideoPreviewWidget(QWidget):
         self._place_sub_overlay()
 
     def begin_resize_suspend(self):
-        """Phủ mờ khung hình tĩnh và tạm ẩn QVideoWidget GPU khi preview đang bị kéo giãn."""
+        """Phủ mờ Gaussian nổi và đóng băng layout QVideoWidget khi preview đang bị kéo giãn."""
         self._enter_resize_suspend(external=True)
 
     def end_resize_suspend(self):
-        """Kéo giãn xong: fade-out lớp kính mờ rồi khôi phục QVideoWidget và layout overlay một lần."""
+        """Kéo giãn xong: cho QVideoWidget resize 1 lần phía sau lớp phủ 100%, chờ 2 frame rồi fade-out."""
         self._auto_resize_timer.stop()
         self._resize_suspend_external = False
         if not self._resize_suspended:
             return
-        if self.isVisible():
-            self._freeze_veil.fade_out(on_finished=self._finish_resize_resume)
+        # Mở lại layout & QVideoWidget NGAY KHI lớp phủ vẫn đang che 100% => không chớp đen, không nhảy góc trái
+        self._stack.setEnabled(True)
+        self._video_widget.setUpdatesEnabled(True)
+        self._stack.setCurrentIndex(self._target_stack_index())
+        self._stack.activate()
+        self._video_widget.setGeometry(self.rect())
+        if self.isVisible() and self._freeze_veil.isVisible():
+            self._freeze_veil.fit_to(self)
+            self._resume_hold_timer.start(self.RESUME_HOLD_MS)
         else:
             self._finish_resize_resume()
 
     def moveEvent(self, event):
         super().moveEvent(event)
         if self._resize_suspended:
+            if self._freeze_veil.isVisible():
+                self._freeze_veil.fit_to(self)
             return
         self._place_sub_overlay()
 
@@ -392,6 +427,13 @@ class VideoPreviewWidget(QWidget):
 
     def closeEvent(self, event):
         self._cleanup_resize_suspend()
+        if getattr(self, "_watched_window", None) is not None:
+            try:
+                self._watched_window.removeEventFilter(self)
+            except RuntimeError:
+                pass
+            self._watched_window = None
+        self._freeze_veil.close()
         self._sub_overlay.hide()
         super().closeEvent(event)
 
@@ -406,11 +448,18 @@ class VideoPreviewWidget(QWidget):
             top.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if obj is self._watched_window:
+        watched = getattr(self, "_watched_window", None)
+        if watched is not None and obj is watched:
             et = event.type()
             if et in (QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.WindowStateChange, QEvent.LayoutRequest):
+                if self._resize_suspended and self._freeze_veil.isVisible():
+                    if watched.isMinimized():
+                        self._freeze_veil.hide()
+                    else:
+                        self._freeze_veil.fit_to(self)
                 self._place_sub_overlay()
             elif et == QEvent.Hide:
+                self._cleanup_resize_suspend()
                 self._sub_overlay.hide()
         return super().eventFilter(obj, event)
 
