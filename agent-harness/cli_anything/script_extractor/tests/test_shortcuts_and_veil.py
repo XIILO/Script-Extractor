@@ -343,3 +343,91 @@ def test_side_panel_springs_instead_of_jumping():
         assert win.side_panel.width() >= win.SIDE_PANEL_MIN_W
     finally:
         win.close()
+
+
+def test_resize_veil_blur_snapshot_and_cleanup():
+    """ResizeVeil tạo ảnh blur nhẹ (<=72px) không lỗi với mọi nhánh biên và giải phóng ngay khi tắt."""
+    from PySide6.QtGui import QColor, QImage, QPixmap
+    from src.ui.components.resize_veil import ResizeVeil, make_blurred_pixmap
+
+    _get_app()
+    assert make_blurred_pixmap(None) is None
+    assert make_blurred_pixmap(QImage()) is None
+    assert make_blurred_pixmap(QPixmap()) is None
+
+    img = QImage(640, 360, QImage.Format_RGB32)
+    img.fill(QColor(30, 120, 210))
+    blurred = make_blurred_pixmap(img, target_width=72)
+    assert blurred is not None and not blurred.isNull()
+    assert blurred.width() <= 72
+    assert abs((blurred.width() / blurred.height()) - (640 / 360)) < 0.15
+
+    for opaque in (False, True):
+        veil = ResizeVeil()
+        if opaque:
+            veil.set_opaque_backdrop(True)
+        try:
+            veil.resize(480, 270)
+            veil.set_snapshot(img)
+            assert veil._blurred_pixmap is not None
+            veil.show()
+            shot = veil.grab()
+            assert not shot.isNull()
+            veil.hide()
+            assert veil._blurred_pixmap is None
+        finally:
+            veil.close()
+
+
+def test_video_preview_resize_suspend_hides_gpu_surface_and_auto_settles():
+    """Khi kéo giãn, VideoPreviewWidget tạm ẩn QVideoWidget GPU sang lớp blur tĩnh rồi khôi phục 1 lần."""
+    from PySide6.QtTest import QTest
+    from src.ui.components.video_preview import VideoPreviewWidget
+
+    app = _get_app()
+    w = VideoPreviewWidget()
+    try:
+        w.resize(640, 360)
+        w.set_has_video(True, "sample.mp4")
+        w.set_subtitle_text("Phụ đề thử nghiệm")
+        w.show()
+        app.processEvents()
+        assert w._stack.currentIndex() == 1
+
+        # 1. Tạm dừng từ ngoài (main_window / splitter ngang)
+        w.begin_resize_suspend()
+        assert w._resize_suspended is True
+        assert w._stack.currentIndex() == 3
+        assert not w._video_widget.updatesEnabled()
+        assert not w._sub_overlay.isVisible()
+        assert not w._subtitle_label.isVisible()
+
+        # Đổi trạng thái trong lúc đang kéo: hoãn lại, không lật về QVideoWidget giữa chừng
+        w.set_subtitle_text("Đổi phụ đề lúc đang kéo")
+        w.set_video_blank(True)
+        assert w._stack.currentIndex() == 3
+        assert not w._subtitle_label.isVisible()
+
+        # Kết thúc kéo: mở lại updates, xóa snapshot và áp dụng đúng trạng thái đích (trang 2 = blank)
+        w.end_resize_suspend()
+        assert w._resize_suspended is False
+        assert w._video_widget.updatesEnabled()
+        assert w._freeze_veil._blurred_pixmap is None
+        assert w._stack.currentIndex() == 2
+
+        # 2. Kéo trực tiếp VideoPreviewWidget (ví dụ splitter dọc nội bộ): tự đóng băng rồi tự hồi sau settle
+        w.set_video_blank(False)
+        assert w._stack.currentIndex() == 1
+        w.resize(760, 420)
+        app.processEvents()
+        assert w._resize_suspended is True
+        assert w._stack.currentIndex() == 3
+        assert not w._video_widget.updatesEnabled()
+
+        QTest.qWait(w.AUTO_RESIZE_SETTLE_MS + 80)
+        app.processEvents()
+        assert w._resize_suspended is False
+        assert w._video_widget.updatesEnabled()
+        assert w._stack.currentIndex() == 1
+    finally:
+        w.close()

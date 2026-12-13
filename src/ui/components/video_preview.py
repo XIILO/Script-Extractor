@@ -7,9 +7,10 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QRect, QRectF
+from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QRect, QRectF, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QTextOption
 from src.core.logger import logger
+from src.ui.components.resize_veil import ResizeVeil
 from src.ui.theme_manager import theme
 
 
@@ -164,7 +165,18 @@ class VideoPreviewWidget(QWidget):
         self._black_widget.setPalette(pal)
         self._black_widget.setAutoFillBackground(True)
         self._stack.addWidget(self._black_widget)
+
+        # Trang 3: Lớp phủ blur tĩnh khi đang kéo giãn (ẩn hẳn QVideoWidget GPU để tránh tạo lại swapchain mỗi khung)
+        self._freeze_veil = ResizeVeil(self)
+        self._freeze_veil.set_opaque_backdrop(True)
+        self._stack.addWidget(self._freeze_veil)
         self._stack.setCurrentIndex(0)
+
+        self._resize_suspended = False
+        self._resize_suspend_external = False
+        self._auto_resize_timer = QTimer(self)
+        self._auto_resize_timer.setSingleShot(True)
+        self._auto_resize_timer.timeout.connect(self._on_auto_resize_settled)
 
         self.video_sink: QVideoSink = self._video_widget.videoSink()
         self._first_frame_connected = False
@@ -261,37 +273,115 @@ class VideoPreviewWidget(QWidget):
             self._subtitle_label.setGeometry(bx, by, bw, bh)
             self._subtitle_label.raise_()
 
+    AUTO_RESIZE_SETTLE_MS = 140
+
+    def _target_stack_index(self) -> int:
+        if not self._has_video:
+            return 0
+        return 2 if self._is_blank else 1
+
+    def _capture_freeze_snapshot(self):
+        """Chụp đúng một khung hình hiện tại trước khi tạm ẩn bề mặt GPU."""
+        if self._stack.currentIndex() != 1 or self.video_sink is None:
+            return None
+        try:
+            frame = self.video_sink.videoFrame()
+            if frame is not None and frame.isValid():
+                img = frame.toImage()
+                if not img.isNull():
+                    return img
+        except Exception:
+            return None
+        return None
+
+    def _on_auto_resize_settled(self):
+        if not self._resize_suspend_external:
+            self.end_resize_suspend()
+
+    def _enter_resize_suspend(self, external: bool):
+        if external:
+            self._resize_suspend_external = True
+            self._auto_resize_timer.stop()
+        if self._resize_suspended:
+            return
+        snapshot = self._capture_freeze_snapshot()
+        self._freeze_veil.set_snapshot(snapshot)
+        self._resize_suspended = True
+        self._sub_overlay.hide()
+        self._subtitle_label.hide()
+        # Tắt cập nhật & chuyển khỏi trang QVideoWidget (StackOne sẽ ẩn nó => không resize swapchain D3D11 từng khung)
+        self._video_widget.setUpdatesEnabled(False)
+        self._stack.setCurrentIndex(3)
+
+    def _cleanup_resize_suspend(self):
+        """Giải phóng timer, ảnh mờ và khôi phục trạng thái QVideoWidget an toàn khi ẩn/đóng."""
+        self._auto_resize_timer.stop()
+        if self._resize_suspended:
+            self._resize_suspended = False
+            self._resize_suspend_external = False
+            self._freeze_veil.clear_snapshot()
+            self._video_widget.setUpdatesEnabled(True)
+            self._stack.setCurrentIndex(self._target_stack_index())
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if getattr(self, "_resize_suspended", False):
-            return   # đang kéo giãn: không layout lại overlay từng khung, thả tay mới làm một lần
+        if self._resize_suspended:
+            if not self._resize_suspend_external:
+                self._auto_resize_timer.start(self.AUTO_RESIZE_SETTLE_MS)
+            return   # đang kéo giãn: giữ bề mặt blur nhẹ, thả tay mới vẽ lại QVideoWidget + overlay một lần
+        old_size = event.oldSize()
+        if (
+            self.isVisible()
+            and self._stack.currentIndex() == 1
+            and old_size.isValid()
+            and old_size != event.size()
+        ):
+            # Kéo trực tiếp splitter nội bộ (dọc/ngang) mà main_window chưa kịp gọi begin_resize_suspend
+            self._enter_resize_suspend(external=False)
+            self._auto_resize_timer.start(self.AUTO_RESIZE_SETTLE_MS)
+            return
         self._layout_overlays()
         self._place_sub_overlay()
 
     def begin_resize_suspend(self):
-        """Tạm dừng layout overlay khi preview đang bị kéo giãn (tránh vẽ/đặt lại vị trí mỗi khung)."""
-        self._resize_suspended = True
+        """Phủ mờ khung hình tĩnh và tạm ẩn QVideoWidget GPU khi preview đang bị kéo giãn."""
+        self._enter_resize_suspend(external=True)
 
     def end_resize_suspend(self):
-        """Kéo giãn xong: layout lại overlay đúng một lần."""
-        if not getattr(self, "_resize_suspended", False):
+        """Kéo giãn xong: khôi phục QVideoWidget và layout overlay đúng một lần."""
+        self._auto_resize_timer.stop()
+        self._resize_suspend_external = False
+        if not self._resize_suspended:
             return
         self._resize_suspended = False
+        self._freeze_veil.clear_snapshot()
+        self._video_widget.setUpdatesEnabled(True)
+        self._stack.setCurrentIndex(self._target_stack_index())
+        self._apply_subtitle()
         self._layout_overlays()
         self._place_sub_overlay()
 
     def moveEvent(self, event):
         super().moveEvent(event)
+        if self._resize_suspended:
+            return
         self._place_sub_overlay()
 
     def showEvent(self, event):
         super().showEvent(event)
         self._watch_top_window()
-        self._place_sub_overlay()
+        if not self._resize_suspended:
+            self._place_sub_overlay()
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._cleanup_resize_suspend()
         self._sub_overlay.hide()
+
+    def closeEvent(self, event):
+        self._cleanup_resize_suspend()
+        self._sub_overlay.hide()
+        super().closeEvent(event)
 
     def _watch_top_window(self):
         top = self.window()
@@ -346,6 +436,9 @@ class VideoPreviewWidget(QWidget):
     def _place_sub_overlay(self):
         overlay = getattr(self, "_sub_overlay", None)
         if overlay is None:
+            return
+        if self._resize_suspended:
+            overlay.hide()
             return
         on_video = self._stack.currentIndex() == 1
         if not (self._current_text and on_video and self.isVisible() and not self.window().isMinimized()):
@@ -444,6 +537,10 @@ class VideoPreviewWidget(QWidget):
         Trên trang video, QVideoWidget là bề mặt GPU vẽ đè mọi widget anh em (QLabel overlay bị che kín dù isVisible):
         dùng cửa sổ nổi _SubtitleOverlay. Trang placeholder / nền đen không có bề mặt GPU nên dùng QLabel.
         """
+        if self._resize_suspended:
+            self._sub_overlay.hide()
+            self._subtitle_label.hide()
+            return
         text = self._current_text
         on_video = self._stack.currentIndex() == 1
         self._watch_top_window()
@@ -466,13 +563,9 @@ class VideoPreviewWidget(QWidget):
         if self._is_blank == b:
             return
         self._is_blank = b
-        if not self._has_video:
-            self._stack.setCurrentIndex(0)
-        elif b:
-            self._stack.setCurrentIndex(2)
-        else:
-            self._stack.setCurrentIndex(1)
-        self._apply_subtitle()
+        if not self._resize_suspended:
+            self._stack.setCurrentIndex(self._target_stack_index())
+            self._apply_subtitle()
 
     def set_has_video(self, has_video: bool, file_name: str = ""):
         self._has_video = bool(has_video)
@@ -482,9 +575,8 @@ class VideoPreviewWidget(QWidget):
             self._is_blank = False
             self._has_received_frame = False
             self._disconnect_first_frame_signal()
-            self._stack.setCurrentIndex(0)
-        else:
-            if not self._has_received_frame:
-                self._connect_first_frame_signal()
-            self._stack.setCurrentIndex(2 if self._is_blank else 1)
-        self._apply_subtitle()
+        elif not self._has_received_frame:
+            self._connect_first_frame_signal()
+        if not self._resize_suspended:
+            self._stack.setCurrentIndex(self._target_stack_index())
+            self._apply_subtitle()
