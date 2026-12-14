@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import os
+import sys
 import json
+import threading
 from typing import Any, Dict, List
 from dataclasses import dataclass, field, asdict
 from src.core.utils import AppEnvironment
@@ -200,18 +202,110 @@ class SystemSettingsManager:
             cls._instance._initialized = False
         return cls._instance
 
+    @staticmethod
+    def _user_data_dir() -> str:
+        """Thư mục dữ liệu theo user (cùng chỗ cache peak của app)."""
+        if sys.platform == "win32":
+            base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        else:
+            base = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        return os.path.join(base, "ScriptExtractorStudio")
+
+    @staticmethod
+    def _is_frozen_gui() -> bool:
+        """True khi đang chạy chính exe GUI (không phải exe CLI đóng gói)."""
+        if not getattr(sys, "frozen", False):
+            return False
+        name = os.path.basename(sys.executable or "").lower()
+        return name.startswith("script extractor")
+
+    @classmethod
+    def _gui_home_file(cls) -> str:
+        return os.path.join(cls._user_data_dir(), "gui_home.json")
+
+    @classmethod
+    def _write_gui_home(cls, base_dir: str) -> None:
+        """Ghi nơi GUI đang dùng config để mọi bản CLI copy đều đọc đúng."""
+        try:
+            base_abs = os.path.abspath(base_dir)
+            path = cls._gui_home_file()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({
+                    "base_dir": base_abs,
+                    "config_path": os.path.join(base_abs, "config", "system_settings.json"),
+                }, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except (OSError, TypeError, ValueError):
+            pass
+
+    @classmethod
+    def _write_gui_home_async(cls, base_dir: str) -> None:
+        """Ghi đăng ký GUI ở luồng nền: một tệp nhỏ, không chặn giao diện."""
+        try:
+            threading.Thread(
+                target=cls._write_gui_home,
+                args=(base_dir,),
+                daemon=True,
+                name="gui-home-register",
+            ).start()
+        except Exception:
+            pass
+
+    @classmethod
+    def _read_gui_home(cls) -> str | None:
+        try:
+            with open(cls._gui_home_file(), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            base = data.get("base_dir") if isinstance(data, dict) else None
+            if not isinstance(base, str) or not base.strip():
+                return None
+            base = os.path.abspath(base)
+            if not os.path.isdir(base):
+                return None
+            if not (os.path.isfile(os.path.join(base, "config", "system_settings.json"))
+                    or os.path.isfile(os.path.join(base, "Script Extractor.exe"))):
+                return None
+            return base
+        except (OSError, ValueError, TypeError):
+            return None
+
+    @classmethod
+    def _resolve_base_dir(cls, base_dir: str | None) -> str:
+        """Chọn thư mục config: tham số > env > đăng ký của GUI > chính exe/repo."""
+        if base_dir:
+            return base_dir
+        own = AppEnvironment.get_base_dir()
+        env_home = (os.environ.get("SCRIPT_EXTRACTOR_CONFIG_HOME")
+                    or os.environ.get("SCRIPT_EXTRACTOR_HOME") or "").strip()
+        if env_home:
+            resolved = os.path.abspath(env_home)
+        elif cls._is_frozen_gui():
+            resolved = own
+        elif os.environ.get("SCRIPT_EXTRACTOR_GUI_SYNC") == "1":
+            resolved = cls._read_gui_home() or own
+        else:
+            resolved = own
+        if cls._is_frozen_gui():
+            cls._write_gui_home_async(resolved)
+        return resolved
+
     def __init__(self, base_dir: str | None = None):
         if getattr(self, "_initialized", False):
             return
-        self.base_dir = base_dir or AppEnvironment.get_base_dir()
+        self.base_dir = self._resolve_base_dir(base_dir)
         self.config_path = os.path.join(self.base_dir, "config", "system_settings.json")
         self.settings = SystemSettings()
+        self.last_load_error = ""
         self.load()
         self._initialized = True
 
     def load(self) -> SystemSettings:
+        self.last_load_error = ""
         if not os.path.exists(self.config_path):
-            self.save()
+            if not self.save():
+                self.last_load_error = f"Không tạo được file cấu hình: {self.config_path}"
             return self.settings
 
         migrated = False
@@ -231,6 +325,7 @@ class SystemSettingsManager:
                     self.settings.settings_schema_version = 2
                     migrated = True
         except Exception as ex:
+            self.last_load_error = f"Lỗi đọc file system_settings.json: {ex}"
             logger.error(f"Lỗi đọc file system_settings.json: {ex}", exc_info=True)
         if not (getattr(self.settings, "update_manifest_url", "") or "").strip():
             self.settings.update_manifest_url = SystemSettings.update_manifest_url
@@ -247,11 +342,13 @@ class SystemSettingsManager:
         hỏng thì giữ nguyên bản trong bộ nhớ, tránh lần `save()` sau ghi đè mất cấu hình.
         """
         if not os.path.exists(self.config_path):
+            self.last_load_error = f"Không tìm thấy file cấu hình: {self.config_path}"
             return self.settings
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 json.load(f)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as ex:
+            self.last_load_error = f"Không đọc được file cấu hình: {ex}"
             return self.settings
         self.settings = SystemSettings()
         return self.load()

@@ -133,6 +133,12 @@ def get_settings() -> dict[str, Any]:
     from src.engines.firered_vad import FireRedVadEngine
 
     mgr = SystemSettingsManager()
+    reload = getattr(mgr, "reload", None)
+    if callable(reload):
+        try:
+            reload()  # GUI có thể vừa lưu cài đặt trong lúc CLI/REPL còn mở
+        except Exception:
+            pass
     s = mgr.settings
     return {
         "settings_schema_version": getattr(s, "settings_schema_version", 2),
@@ -145,6 +151,9 @@ def get_settings() -> dict[str, Any]:
             mms_available=CTCForcedAligner.is_available(RuntimePaths.detect().model_dir),
         ),
         "block_edit_config": mgr.get_block_edit_config(),
+        "config_path": getattr(mgr, "config_path", ""),
+        "config_read_ok": not bool(getattr(mgr, "last_load_error", "")),
+        "config_error": getattr(mgr, "last_load_error", "") or None,
     }
 
 
@@ -154,6 +163,12 @@ def update_block_edit_settings(**updates: Any) -> dict[str, Any]:
     from src.core.system_settings import SystemSettingsManager
 
     mgr = SystemSettingsManager()
+    reload = getattr(mgr, "reload", None)
+    if callable(reload):
+        try:
+            reload()
+        except Exception:
+            pass
     cur = mgr.get_block_edit_config()
     changed: dict[str, Any] = {}
     for k, v in updates.items():
@@ -171,6 +186,12 @@ def update_rechunk_settings(**updates: Any) -> dict[str, Any]:
     from src.core.system_settings import SystemSettingsManager
 
     mgr = SystemSettingsManager()
+    reload = getattr(mgr, "reload", None)
+    if callable(reload):
+        try:
+            reload()
+        except Exception:
+            pass
     cur = dict(getattr(mgr.settings, "rechunk_config", None) or {})
     changed: dict[str, Any] = {}
     for k, v in updates.items():

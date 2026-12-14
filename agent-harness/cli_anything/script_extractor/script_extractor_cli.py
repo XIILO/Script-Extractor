@@ -194,6 +194,12 @@ def _autosave_if_needed(ctx: click.Context) -> None:
 def cli(ctx: click.Context, use_json: bool, project_path: str | None, subtitle_path: str | None, no_autosave: bool) -> None:
     """Headless CLI for Script Extractor Studio (Whisper CTranslate2, Media Pool, Timeline, Subtitles)."""
     backend.configure_headless_logging(quiet=use_json)
+    try:
+        # Mỗi lệnh (kể cả trong REPL) phải đọc lại cài đặt GUI vừa lưu, không dùng bản cũ trong RAM.
+        from src.core.system_settings import SystemSettingsManager
+        SystemSettingsManager().reload()
+    except Exception:
+        pass
     ctx.ensure_object(dict)
     # REPL gọi lại cli.main với cùng obj cho từng lệnh: tạo Session mới ở đây sẽ xoá sạch phụ đề/dự án
     # đã nạp ở lệnh trước, nên chỉ khởi tạo một lần.
@@ -272,6 +278,9 @@ def settings_show_cmd(ctx: click.Context) -> None:
 
     def _human():
         skin: ReplSkin = ctx.obj["skin"]
+        skin.status("Config", str(res.get("config_path", "")))
+        if res.get("config_error"):
+            skin.status("Config error", str(res.get("config_error")))
         skin.status("Auto Rechunk", str(res["auto_rechunk_after_generate"]))
         skin.status("Snap", f"{res['snap_mode']} <= {res['snap_gap_ms']}ms")
         rc = res["rechunk_config"]
@@ -1754,6 +1763,8 @@ def main() -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    # Chế độ chạy CLI thật (frozen hoặc entry point .venv): cho phép tìm config của GUI đã đăng ký.
+    os.environ.setdefault("SCRIPT_EXTRACTOR_GUI_SYNC", "1")
     cli(obj={})
 
 
