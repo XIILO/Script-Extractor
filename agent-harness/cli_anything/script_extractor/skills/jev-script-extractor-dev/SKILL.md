@@ -96,7 +96,7 @@ Có **hai cặp** `SKILL.md` phải giống hệt nhau (byte-for-byte):
 | CLI (`jev-script-extractor-cli`) | `agent-harness/.../skills/SKILL.md` | `~/.agents/skills/jev-script-extractor-cli/SKILL.md` |
 | Workflow (`jev-script-extractor-dev`) | `agent-harness/.../skills/jev-script-extractor-dev/SKILL.md` | `~/.agents/skills/jev-script-extractor-dev/SKILL.md` |
 
-Sửa bản home rồi **copy đè** bản repo (hoặc ngược lại) trong cùng một lần — `test_jev_router.py` kiểm tra cả hai cặp. Chỉ skill CLI được `tools/build/build_pipeline.py` đóng gói vào dist; skill workflow là tài liệu dev. Đổi tên skill thì sửa cả `~/.claude/CLAUDE.md`, liên kết trong `~/.claude/skills` và `tools/build/build_pipeline.py`.
+Sửa bản home rồi **copy đè** bản repo (hoặc ngược lại) trong cùng một lần — `test_jev_router.py` kiểm tra cả hai cặp. Từ v2.1.95, `tools/build/build_pipeline.py` không còn đóng gói thư mục `skills` vào bản cài/update; cả hai skill chỉ là tài liệu dev. Đổi tên skill thì sửa cả `~/.claude/CLAUDE.md` và liên kết trong `~/.claude/skills`.
 
 ## Quy trình 4 bước bắt buộc
 

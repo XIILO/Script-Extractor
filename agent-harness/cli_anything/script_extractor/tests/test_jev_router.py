@@ -327,3 +327,14 @@ def test_release_tool_pure_checks():
     assert release.new_modules(["numpy", "requests"], ["numpy"]) == ["requests"]
     msg = release.commit_message("2.1.77", "ghi chú có 'nháy' và `backtick` và $x")
     assert msg.startswith("release: v2.1.77 - ghi chú") and "Co-Authored-By" in msg
+
+
+def test_build_pipeline_no_longer_ships_assets_or_skill_dirs():
+    """Bản build/update từ v2.1.95 chỉ chở models/config/templates + app, không còn assets/skills."""
+    from tools.build import build_pipeline
+
+    sources = {src for src, _dst, _limit in build_pipeline.RESOURCE_DIRS}
+    assert "assets" not in sources
+    src_text = (REPO_ROOT / "tools" / "build" / "build_pipeline.py").read_text(encoding="utf-8")
+    assert "jev-script-extractor-cli" not in src_text
+    assert "jev-script-extractor-dev" not in src_text

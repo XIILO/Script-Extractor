@@ -351,22 +351,9 @@ def recent_projects() -> list[dict]:
     return result
 
 
-def _reload_cli_settings(manager):
-    """CLI (không phải GUI) đọc lại settings trước khi ghi để không ghi đè cài đặt mới."""
-    if os.environ.get("SCRIPT_EXTRACTOR_GUI_SYNC") != "1":
-        return
-    reload = getattr(manager, "reload", None)
-    if callable(reload):
-        try:
-            reload()
-        except Exception:
-            pass
-
-
 def remember_recent(path: str):
     from src.core.system_settings import SystemSettingsManager
     manager = SystemSettingsManager()
-    _reload_cli_settings(manager)
     key = os.path.normcase(os.path.abspath(path))
     items = [p for p in manager.settings.recent_projects if os.path.normcase(os.path.abspath(p)) != key]
     manager.settings.recent_projects = [os.path.abspath(path)] + items[:MAX_RECENT - 1]
@@ -376,7 +363,6 @@ def remember_recent(path: str):
 def forget_recent(path: str):
     from src.core.system_settings import SystemSettingsManager
     manager = SystemSettingsManager()
-    _reload_cli_settings(manager)
     key = os.path.normcase(os.path.abspath(path))
     manager.settings.recent_projects = [p for p in manager.settings.recent_projects
                                         if os.path.normcase(os.path.abspath(p)) != key]
@@ -386,7 +372,6 @@ def forget_recent(path: str):
 def _replace_recent(old_path: str, new_path: str):
     from src.core.system_settings import SystemSettingsManager
     manager = SystemSettingsManager()
-    _reload_cli_settings(manager)
     old_key = os.path.normcase(os.path.abspath(old_path))
     new_abs = os.path.abspath(new_path)
     new_key = os.path.normcase(new_abs)

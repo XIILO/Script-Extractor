@@ -23,6 +23,14 @@ BUILD_ROOT = os.path.join(BASE_DIR, "build")
 INTERNAL_DIR = os.path.join(DIST_DIR, "_internal")
 EXE_PATH = os.path.join(DIST_DIR, "Script Extractor.exe")
 
+# Thư mục tài nguyên được đóng gói vào bản Portable. Không còn assets/skills:
+# khách chỉ cần 2 exe nằm cùng thư mục + mã nguồn trong app/ để cập nhật.
+RESOURCE_DIRS = (
+    ("models", "models", False),      # False = cho phép copy model.bin
+    ("config", "config", True),
+    ("templates", "templates", True),
+)
+
 
 def log_step(step_num: int, title: str):
     print(f"\n\033[1;34m[{step_num}/5] {title}\033[0m")
@@ -144,8 +152,7 @@ def phase_execute_build():
 
 def phase_sync_assets():
     log_step(3, "Đồng bộ hóa tài nguyên ứng dụng (Bộ lọc chọn lọc)")
-    os.makedirs(os.path.join(DIST_DIR, "assets", "temp"), exist_ok=True)
-    
+
     def copy_filtered_tree(src, dst, apply_size_limit=True):
         if os.path.exists(dst):
             shutil.rmtree(dst, ignore_errors=True)
@@ -167,13 +174,7 @@ def phase_sync_assets():
                     continue
                 shutil.copy2(src_file, os.path.join(target_dir, f))
 
-    assets_to_copy = [
-        ("models", "models", False),      # False = Cho phép copy model.bin
-        ("config", "config", True),
-        ("templates", "templates", True),
-        ("assets", "assets", True)        # True = Chặn video rác > 50MB
-    ]
-    for src_name, dst_name, limit_flag in assets_to_copy:
+    for src_name, dst_name, limit_flag in RESOURCE_DIRS:
         src_path = os.path.join(BASE_DIR, src_name)
         dst_path = os.path.join(DIST_DIR, dst_name)
         if not os.path.exists(src_path):
@@ -184,19 +185,7 @@ def phase_sync_assets():
             shutil.copy2(src_path, dst_path)
         log_success(f"Đã đồng bộ sạch: '{src_name}' -> '{dst_name}'")
 
-    # Hai cặp SKILL trong repo: CLI (đóng gói cho người dùng) và workflow Jev (tài liệu dev) — đóng gói cả hai
-    # để dist khớp đúng repo, không còn bản skill nào chỉ tồn tại ngoài version control.
-    for _rel, _dist_name in (
-        (os.path.join("skills", "SKILL.md"), "jev-script-extractor-cli"),
-        (os.path.join("skills", "jev-script-extractor-dev", "SKILL.md"), "jev-script-extractor-dev"),
-    ):
-        skill_src = os.path.join(BASE_DIR, "agent-harness", "cli_anything", "script_extractor", _rel)
-        if os.path.isfile(skill_src):
-            skill_dst = os.path.join(DIST_DIR, "skills", _dist_name, "SKILL.md")
-            os.makedirs(os.path.dirname(skill_dst), exist_ok=True)
-            shutil.copy2(skill_src, skill_dst)
-            log_success(f"Đã đồng bộ sạch: '{_rel}' -> 'skills/{_dist_name}/SKILL.md'")
-
+    # Từ v2.1.95 không đóng gói thư mục skills vào bản cài/update nữa.
     # Đồng bộ lớp mã nguồn ngoài `app/` để bản Portable hỗ trợ Hot-Update ngay từ đầu
     app_overlay_dir = os.path.join(DIST_DIR, "app")
     if os.path.exists(app_overlay_dir):

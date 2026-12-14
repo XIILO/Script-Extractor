@@ -1763,8 +1763,6 @@ def main() -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    # Chế độ chạy CLI thật (frozen hoặc entry point .venv): cho phép tìm config của GUI đã đăng ký.
-    os.environ.setdefault("SCRIPT_EXTRACTOR_GUI_SYNC", "1")
     cli(obj={})
 
 

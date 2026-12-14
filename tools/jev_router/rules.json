@@ -65,8 +65,8 @@
         "agent-harness/cli_anything/script_extractor/skills/jev-script-extractor-dev/SKILL.md"
       ],
       "checklist": [
-        "Có HAI cặp SKILL.md phải đồng bộ byte-for-byte: (1) CLI: agent-harness/.../skills/SKILL.md ↔ ~/.agents/skills/jev-script-extractor-cli/SKILL.md (bản này mới được đóng gói vào dist); (2) workflow: agent-harness/.../skills/jev-script-extractor-dev/SKILL.md ↔ ~/.agents/skills/jev-script-extractor-dev/SKILL.md.",
-        "Đổi tên skill => sửa cả ~/.claude/CLAUDE.md, liên kết ~/.claude/skills và đường dẫn trong tools/build/build_pipeline.py.",
+        "Có HAI cặp SKILL.md phải đồng bộ byte-for-byte: (1) CLI: agent-harness/.../skills/SKILL.md ↔ ~/.agents/skills/jev-script-extractor-cli/SKILL.md (từ v2.1.95 không còn đóng gói thư mục skills vào bản cài/update); (2) workflow: agent-harness/.../skills/jev-script-extractor-dev/SKILL.md ↔ ~/.agents/skills/jev-script-extractor-dev/SKILL.md.",
+        "Đổi tên skill => sửa cả ~/.claude/CLAUDE.md và liên kết trong ~/.claude/skills.",
         "Sau khi sửa rules.json/router.py chạy test_jev_router.py (kiểm tra mọi tệp src được gắn nhóm, mọi test được gắn, hai cặp SKILL đồng bộ).",
         "Không để khóa API trong bất kỳ tệp nào được commit."
       ]

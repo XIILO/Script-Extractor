@@ -1087,29 +1087,3 @@ def test_cli_attach_captions_rejects_unknown_track(tmp_path):
         assert False, "Expected ValueError"
     except ValueError as ex:
         assert "C9" in str(ex)
-
-
-def test_remember_recent_reloads_before_saving(tmp_path, monkeypatch):
-    """Ghi recent phải reload để không lấy settings cũ trong RAM ghi đè cài đặt GUI."""
-    import json
-    from src.core.system_settings import SystemSettingsManager
-
-    cfg_dir = tmp_path / "cfg"
-    (cfg_dir / "config").mkdir(parents=True)
-    cfg = cfg_dir / "config" / "system_settings.json"
-    cfg.write_text(json.dumps({"rechunk_config": {"offset_start_ms": 0, "offset_end_ms": 0}}), encoding="utf-8")
-    monkeypatch.setenv("SCRIPT_EXTRACTOR_CONFIG_HOME", str(cfg_dir))
-    monkeypatch.setenv("SCRIPT_EXTRACTOR_GUI_SYNC", "1")
-    monkeypatch.setattr(SystemSettingsManager, "_instance", None)
-    assert SystemSettingsManager().settings.rechunk_config["offset_start_ms"] == 0
-    cfg.write_text(json.dumps({
-        "rechunk_config": {"offset_start_ms": -50, "offset_end_ms": 1000},
-        "recent_projects": [],
-    }), encoding="utf-8")
-
-    project = str(tmp_path / "T2 EP02.sesproj")
-    project_service.remember_recent(project)
-    data = json.loads(cfg.read_text(encoding="utf-8"))
-    assert data["rechunk_config"]["offset_start_ms"] == -50
-    assert data["rechunk_config"]["offset_end_ms"] == 1000
-    assert data["recent_projects"][0] == os.path.abspath(project)

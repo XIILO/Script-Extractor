@@ -1626,68 +1626,22 @@ def test_create_project_from_transcription_self_contains_srt(tmp_path, monkeypat
     assert remembered and remembered[-1] == res["project_path"]
 
 
-def test_frozen_cli_reads_gui_registered_config(tmp_path, monkeypatch):
-    """CLI copy ngoài thư mục GUI vẫn đọc đúng config GUI đã đăng ký."""
+def test_settings_config_path_supports_unicode_and_spaces(tmp_path, monkeypatch):
+    """Thư mục cài có dấu tiếng Việt/khoảng trắng vẫn đọc đúng system_settings.json."""
     import json
-    import sys
     from src.core.system_settings import SystemSettingsManager
 
-    import time
-    gui = tmp_path / "Bản cài đặt Script Extractor"
-    cli = tmp_path / "CLI sao chép"
-    (gui / "config").mkdir(parents=True)
-    cli.mkdir()
-    (gui / "Script Extractor.exe").write_bytes(b"")
-    (cli / "cli-anything-script-extractor.exe").write_bytes(b"")
-    (gui / "config" / "system_settings.json").write_text(json.dumps({
+    base = tmp_path / "Bản cài đặt Script Extractor"
+    (base / "config").mkdir(parents=True)
+    cfg = base / "config" / "system_settings.json"
+    cfg.write_text(json.dumps({
         "rechunk_config": {"offset_start_ms": -50, "offset_end_ms": 1000}
-    }), encoding="utf-8")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("SCRIPT_EXTRACTOR_GUI_SYNC", "1")
-    monkeypatch.delenv("SCRIPT_EXTRACTOR_HOME", raising=False)
-    monkeypatch.delenv("SCRIPT_EXTRACTOR_CONFIG_HOME", raising=False)
+    }, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setattr(SystemSettingsManager, "_instance", None)
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(gui / "Script Extractor.exe"))
-    SystemSettingsManager()  # GUI đăng ký thư mục config của nó (luồng nền)
-    deadline = time.time() + 2.0
-    while time.time() < deadline and not os.path.isfile(SystemSettingsManager._gui_home_file()):
-        time.sleep(0.01)
-    assert os.path.isfile(SystemSettingsManager._gui_home_file())
-    monkeypatch.setattr(SystemSettingsManager, "_instance", None)
-    monkeypatch.setattr(sys, "executable", str(cli / "cli-anything-script-extractor.exe"))
-    mgr = SystemSettingsManager()
-    assert mgr.base_dir == os.path.abspath(gui)
+    mgr = SystemSettingsManager(base_dir=str(base))
+    assert mgr.config_path == str(cfg)
     assert mgr.settings.rechunk_config["offset_start_ms"] == -50
     assert mgr.settings.rechunk_config["offset_end_ms"] == 1000
-
-
-def test_gui_home_pointer_invalid_falls_back_to_cli_dir(tmp_path, monkeypatch):
-    """Đường dẫn GUI đã đăng ký không còn hợp lệ thì CLI dùng thư mục của chính nó."""
-    import json
-    import sys
-    from src.core.system_settings import SystemSettingsManager
-
-    cli = tmp_path / "CLI ngoài"
-    (cli / "config").mkdir(parents=True)
-    (cli / "config" / "system_settings.json").write_text(json.dumps({
-        "rechunk_config": {"offset_start_ms": 7, "offset_end_ms": 9}
-    }), encoding="utf-8")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("SCRIPT_EXTRACTOR_GUI_SYNC", "1")
-    monkeypatch.delenv("SCRIPT_EXTRACTOR_HOME", raising=False)
-    monkeypatch.delenv("SCRIPT_EXTRACTOR_CONFIG_HOME", raising=False)
-    monkeypatch.setattr(SystemSettingsManager, "_instance", None)
-    pointer = tmp_path / "local" / "ScriptExtractorStudio" / "gui_home.json"
-    pointer.parent.mkdir(parents=True)
-    pointer.write_text('{"base_dir": "C:/khong-ton-tai"}', encoding="utf-8")
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(cli / "cli-anything-script-extractor.exe"))
-    mgr = SystemSettingsManager()
-    assert mgr.base_dir == os.path.abspath(cli)
-    assert mgr.settings.rechunk_config["offset_start_ms"] == 7
 
 
 def test_cli_settings_show_reloads_and_reports_config_path(tmp_path, monkeypatch):
@@ -1699,8 +1653,8 @@ def test_cli_settings_show_reloads_and_reports_config_path(tmp_path, monkeypatch
     (cfg_dir / "config").mkdir(parents=True)
     cfg = cfg_dir / "config" / "system_settings.json"
     cfg.write_text(json.dumps({"rechunk_config": {"offset_start_ms": 0, "offset_end_ms": 0}}), encoding="utf-8")
-    monkeypatch.setenv("SCRIPT_EXTRACTOR_CONFIG_HOME", str(cfg_dir))
     monkeypatch.setattr(SystemSettingsManager, "_instance", None)
+    SystemSettingsManager(base_dir=str(cfg_dir))
 
     first = backend.get_settings()
     assert first["config_path"] == str(cfg)
