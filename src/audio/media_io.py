@@ -1165,6 +1165,42 @@ def lossless_cut_media(
                 picked_types.add(s.type)
             return selected
 
+        def _copy_codec_params(src_s, dst_s) -> None:
+            src, dst = src_s.codec_context, dst_s.codec_context
+            if src_s.type == "video":
+                attrs = ("width", "height", "pix_fmt", "sample_aspect_ratio", "profile", "bit_rate",
+                         "color_range", "color_space", "color_primaries", "color_trc",
+                         "chroma_location", "field_order")
+            elif src_s.type == "audio":
+                attrs = ("sample_rate", "layout", "format", "frame_size", "bit_rate", "profile")
+            else:
+                attrs = ()
+            for attr in attrs:
+                val = getattr(src, attr, None)
+                if val is None:
+                    continue
+                try:
+                    setattr(dst, attr, val)
+                except Exception:
+                    pass
+            try:
+                extra = getattr(src, "extradata", None)
+                if extra:
+                    dst.extradata = extra
+            except Exception:
+                pass
+
+        def _add_copy_stream(out_ct, in_s):
+            """Tạo luồng đích để stream-copy; fallback khi codec mang tên decoder (vd libdav1d)."""
+            try:
+                return out_ct.add_stream_from_template(in_s), False
+            except Exception:
+                canonical = getattr(in_s.codec_context.codec, "canonical_name", None) or in_s.codec_context.name
+                rate = in_s.average_rate if in_s.type == "video" else None
+                out_s = out_ct.add_stream(canonical, rate=rate) if rate is not None else out_ct.add_stream(canonical)
+                _copy_codec_params(in_s, out_s)
+                return out_s, True
+
         def _run_remux(seek_from_zero: bool) -> bool:
             with av.open(resolved) as in_ct:
                 in_streams = _select_primary_streams(in_ct)
@@ -1175,23 +1211,31 @@ def lossless_cut_media(
                         raise ValueError("Tệp nguồn không có luồng âm thanh.")
                     raise ValueError("Tệp nguồn không có luồng video/audio hợp lệ.")
 
-                has_video = any(s.type == "video" for s in in_streams)
                 with av.open(dst_path, mode="w", options=mux_opts) as out_ct:
                     stream_map = {}
                     active_in_streams = []
                     for s in in_streams:
                         try:
-                            out_s = out_ct.add_stream_from_template(s)
-                            try:
-                                out_s.codec_tag = 0
-                            except Exception:
-                                pass
+                            out_s, is_fallback = _add_copy_stream(out_ct, s)
+                            if not is_fallback:
+                                try:
+                                    out_s.codec_tag = 0
+                                except Exception:
+                                    pass
                             stream_map[s.index] = out_s
                             active_in_streams.append(s)
                         except Exception as ex:
                             logger.debug(f"[LosslessCut] Bỏ qua luồng {s.type}#{s.index} không tương thích container: {ex}")
                     if not active_in_streams:
                         raise RuntimeError("Không có luồng tương thích để ghi vào định dạng đích.")
+                    expected_types = {s.type for s in in_streams}
+                    active_types = {s.type for s in active_in_streams}
+                    missing = expected_types - active_types
+                    if missing:
+                        raise RuntimeError(
+                            "Không thể stream-copy luồng " + ", ".join(sorted(missing)) + " vào định dạng đích."
+                        )
+                    has_video = "video" in active_types
 
                     last_dts: dict[int, int] = {}
                     dts_shift: dict[int, int] = {}

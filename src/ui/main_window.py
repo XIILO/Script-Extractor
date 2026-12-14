@@ -3333,7 +3333,10 @@ class AppWindow(QMainWindow):
             elif ok_paths and errs:
                 event_bus.notify.emit("warning", f"Xuất được {len(ok_paths)}/{len(planned)} tệp. Lỗi: {errs[0]}", 4500)
             else:
-                event_bus.notify.emit("error", f"Không xuất được media: {errs[0] if errs else 'Lỗi không xác định'}", 4500)
+                err_text = errs[0] if errs else "Lỗi không xác định"
+                event_bus.notify.emit("error", f"Không xuất được media: {err_text}", 6000)
+                # Giữ thông báo lỗi ở chân trang để không bị bỏ lỡ nếu toast góc màn hình biến mất.
+                self._show_activity(f"Không xuất được media: {err_text}", None)
 
         def _failed(err: Exception):
             self._media_export_busy = False

@@ -915,6 +915,41 @@ def test_lossless_cut_reports_keyframe_anchor(tmp_path):
     assert ok   # gọi kiểu cũ (không info) vẫn chạy
 
 
+def test_lossless_cut_av1_falls_back_to_encoder_stream(tmp_path):
+    """AV1: codec context là decoder libdav1d nên add_stream_from_template lỗi; phải fallback av1 và copy được."""
+    import av
+    import numpy as np
+    from src.audio import media_io
+
+    src = str(tmp_path / "av1.mp4")
+    with av.open(src, "w") as ct:
+        st = ct.add_stream("av1", rate=10)
+        st.width, st.height, st.pix_fmt = 128, 96, "yuv420p"
+        st.codec_context.gop_size = 10
+        for i in range(40):
+            frame = av.VideoFrame.from_ndarray(np.full((96, 128, 3), i % 255, dtype=np.uint8), format="rgb24")
+            for pkt in st.encode(frame):
+                ct.mux(pkt)
+        for pkt in st.encode():
+            ct.mux(pkt)
+    with av.open(src) as ct:
+        assert ct.streams.video[0].codec_context.name in ("libdav1d", "dav1d")
+
+    info: dict = {}
+    out = str(tmp_path / "cut.mp4")
+    ok, res = media_io.lossless_cut_media(src, 1500, 3000, out, stream_mode="video_only", info=info)
+    assert ok, res
+    assert os.path.isfile(out) and os.path.getsize(out) > 0
+    assert info["anchor_ms"] <= 1500
+    with av.open(out) as ct:
+        assert ct.streams.video and not ct.streams.audio
+        vs = ct.streams.video[0]
+        dur_ms = float(vs.duration * vs.time_base) * 1000.0
+        assert sum(1 for _ in ct.decode(video=0)) > 0
+    # Bắt đầu từ keyframe 1s và kết thúc ở Out 3s => đoạn xuất dài ~2s.
+    assert 1800 <= dur_ms <= 2300
+
+
 def test_condition_prev_is_blocked_without_temperature_fallback():
     """Tắt dự phòng nhiệt độ + nhớ ngữ cảnh = ngữ cảnh lặp không bao giờ xóa -> engine phải tắt nhớ ngữ cảnh."""
     kw = WhisperEngine._build_whisper_kwargs(ProcessingOptions(condition_on_previous_text=True, temperature_fallback=False,
