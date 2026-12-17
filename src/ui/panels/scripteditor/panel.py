@@ -4,10 +4,10 @@ import re
 import time
 from typing import List, Optional
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QPlainTextEdit, QMessageBox, QFileDialog,
-    QStackedWidget, QApplication, QFrame
+    QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QMessageBox, QFileDialog,
+    QStackedWidget, QApplication, QFrame, QDialog, QPushButton
 )
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QEvent
 from PySide6.QtGui import QFont
 
 from src.core.types import SubtitleBlock
@@ -21,6 +21,67 @@ from src.ui.components.empty_state import EmptyState
 from src.ui.components.panel_footer import PanelFooter
 from src.ui.panels.scripteditor.toolbar import ScriptEditorToolbar
 from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog
+
+
+class _CaptionTextEditDialog(QDialog):
+    """Hộp sửa nhanh chữ phụ đề khi double-click block/preview. Ctrl+Enter lưu, Esc huỷ."""
+
+    def __init__(self, text: str, parent=None, anchor=None):
+        super().__init__(parent)
+        self.setWindowTitle("Sửa phụ đề")
+        self.setModal(True)
+        self.setMinimumWidth(440)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+        self.edit = QPlainTextEdit(self)
+        self.edit.setPlainText(text or "")
+        self.edit.setMinimumHeight(96)
+        self.edit.setTabChangesFocus(True)
+        lay.addWidget(self.edit)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.btn_cancel = QPushButton("Huỷ", self)
+        self.btn_cancel.setToolTip("Esc")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_save = QPushButton("Lưu", self)
+        self.btn_save.setDefault(True)
+        self.btn_save.setToolTip("Ctrl+Enter")
+        self.btn_save.clicked.connect(self.accept)
+        row.addWidget(self.btn_cancel)
+        row.addWidget(self.btn_save)
+        lay.addLayout(row)
+        self.edit.installEventFilter(self)
+        if anchor is not None:
+            self._place(anchor)
+        QTimer.singleShot(0, self._focus_edit)
+
+    def _focus_edit(self):
+        self.edit.setFocus()
+        self.edit.selectAll()
+
+    def eventFilter(self, obj, event):
+        if obj is self.edit and event.type() == QEvent.KeyPress:
+            if event.key() in (Qt.Key_Return, Qt.Key_Enter) and (event.modifiers() & Qt.ControlModifier):
+                self.accept()
+                return True
+        return super().eventFilter(obj, event)
+
+    def _place(self, anchor):
+        self.adjustSize()
+        screen = QApplication.screenAt(anchor.center()) or QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        x = anchor.center().x() - self.width() // 2
+        y = anchor.bottom() + 8
+        if y + self.height() > avail.bottom():
+            y = max(avail.top(), anchor.top() - self.height() - 8)
+        x = max(avail.left() + 8, min(x, avail.right() - self.width() - 8))
+        self.move(int(x), int(y))
+
+    def text(self) -> str:
+        return self.edit.toPlainText()
 
 
 class ScriptEditorPanel(QWidget):
@@ -76,6 +137,12 @@ class ScriptEditorPanel(QWidget):
             studio.caption_block_created.connect(self._on_timeline_caption_block_created)
         if hasattr(studio, "block_selected"):
             studio.block_selected.connect(self._on_timeline_block_selected)
+        canvas = getattr(getattr(studio, "audio_station", None), "timeline_canvas", None)
+        if canvas is not None and hasattr(canvas, "caption_text_edit_requested"):
+            canvas.caption_text_edit_requested.connect(self._on_timeline_caption_edit_requested)
+        preview = getattr(studio, "video_preview", None)
+        if preview is not None and hasattr(preview, "subtitle_double_clicked"):
+            preview.subtitle_double_clicked.connect(self._on_preview_subtitle_double_clicked)
 
     def _build_ui(self):
         layout = QVBoxLayout(self)
@@ -789,6 +856,65 @@ class ScriptEditorPanel(QWidget):
         full_idx = self._clean_to_full_block_index(clean_index)
         if full_idx != -1:
             self.virtual_list.select_and_center(full_idx, ensure_center=False)
+
+    def _caption_edit_target(self, clean_index: int) -> int:
+        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
+        if canvas is None:
+            return -1
+        active_cap = canvas._active_caption_track()
+        if getattr(active_cap, "locked", False) or getattr(active_cap, "hidden", False):
+            return -1
+        full_idx = self._clean_to_full_block_index(clean_index)
+        if not (0 <= full_idx < len(self.vm.blocks)):
+            return -1
+        blk = self.vm.blocks[full_idx]
+        if (getattr(blk, "locked", False) or getattr(blk, "disabled", False)
+                or getattr(blk, "is_metadata", False) or getattr(blk, "is_header_metadata", False)):
+            return -1
+        return full_idx
+
+    def _on_preview_subtitle_double_clicked(self, anchor=None):
+        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
+        if canvas is None:
+            return
+        active_cap = canvas._active_caption_track()
+        if getattr(active_cap, "locked", False) or getattr(active_cap, "hidden", False):
+            event_bus.notify.emit("warning", "Track phụ đề đang khoá hoặc ẩn — không thể sửa chữ.", 2200)
+            return
+        idx = canvas._block_at_playhead()
+        if idx != -1 and canvas._is_block_locked(idx):
+            event_bus.notify.emit("warning", "Câu phụ đề đang khoá — không thể sửa chữ.", 2200)
+            return
+        self._on_timeline_caption_edit_requested(idx, anchor)
+
+    def _on_timeline_caption_edit_requested(self, clean_index: int, anchor=None):
+        if clean_index < 0:
+            return
+        full_idx = self._caption_edit_target(clean_index)
+        if full_idx == -1:
+            return
+        blk = self.vm.blocks[full_idx]
+        dialog = _CaptionTextEditDialog(blk.text, self.window() or self, anchor)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self._commit_caption_text_edit(full_idx, dialog.text())
+
+    def _commit_caption_text_edit(self, full_idx: int, new_text: str) -> bool:
+        """Ghi chữ sửa từ overlay vào ViewModel rồi đồng bộ kịch bản/timeline/preview."""
+        if not (0 <= full_idx < len(self.vm.blocks)):
+            return False
+        blk = self.vm.blocks[full_idx]
+        new_text = new_text or ""
+        if new_text == blk.text:
+            return False
+        self.vm.update_block_content_from_ui(full_idx, blk.start, blk.end, new_text)
+        self.vm.blocks_rendered.emit(self.vm.blocks)
+        self.virtual_list.select_and_center(full_idx, ensure_center=False)
+        if self.editor_stack.currentIndex() == 1:
+            self._set_doc_editor_text(self.vm._build_document_text())
+        event_bus.script_modified.emit()
+        event_bus.notify.emit("success", "Đã cập nhật chữ phụ đề.", 1500)
+        return True
 
     def _on_sync_timeline_toggled(self, enabled: bool):
         self._sync_timeline_enabled = bool(enabled)

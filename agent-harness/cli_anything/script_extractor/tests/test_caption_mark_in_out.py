@@ -110,3 +110,166 @@ def test_caption_mark_in_out_creates_block_and_validates_edges():
         editor.deleteLater()
         studio.deleteLater()
         app.processEvents()
+
+
+def test_double_click_caption_requests_edit_on_timeline():
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+
+    from src.core.sequence import Sequence
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+
+    app = _get_app()
+    seq = Sequence("DoubleClick")
+    seq.caption_main.subtitle_blocks = [SubtitleBlock.from_seconds(1.0, 3.0, "Xin chào")]
+    canvas = VisualTimelineCanvas()
+    try:
+        canvas.set_sequence(seq)
+        canvas.set_subtitle_blocks(seq.caption_main.subtitle_blocks)
+        canvas.set_duration(4000)
+        canvas.resize(1000, 320)
+        canvas.show()
+        app.processEvents()
+
+        requested = []
+        canvas.caption_text_edit_requested.connect(lambda idx, rect: requested.append((idx, rect)))
+
+        cap_top, cap_bottom = canvas._row(seq.caption_main)
+        x = int((2000 - canvas.view_start_ms) / max(1.0, canvas.view_duration_ms) * canvas.width())
+        y = int((cap_top + cap_bottom) / 2)
+        # Gửi thẳng sự kiện double-click (QTest.mouseDClick để lại trạng thái chuột ảnh hưởng test timing sau).
+        ev = QMouseEvent(
+            QMouseEvent.MouseButtonDblClick, QPoint(x, y), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier
+        )
+        app.sendEvent(canvas, ev)
+        app.processEvents()
+
+        assert requested and requested[0][0] == 0
+        assert requested[0][1].width() >= 40 and requested[0][1].height() >= 24
+    finally:
+        canvas.hide()
+        canvas.close()
+        canvas.deleteLater()
+        app.processEvents()
+        QTest.qWait(100)
+        app.processEvents()
+
+
+def test_double_click_preview_requests_edit_only_with_subtitle():
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+
+    from src.ui.components.video_preview import VideoPreviewWidget
+
+    app = _get_app()
+    preview = VideoPreviewWidget()
+    try:
+        preview.resize(640, 360)
+        preview.set_subtitle_text("Xin chào")
+        preview.show()
+        app.processEvents()
+
+        preview_requested = []
+        preview.subtitle_double_clicked.connect(lambda rect: preview_requested.append(rect))
+
+        def _dblclick():
+            ev = QMouseEvent(
+                QMouseEvent.MouseButtonDblClick,
+                QPoint(preview.width() // 2, preview.height() // 2),
+                Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+            )
+            app.sendEvent(preview, ev)
+            app.processEvents()
+
+        _dblclick()
+        assert preview_requested and preview_requested[0].width() > 0
+
+        # Không có phụ đề đang hiện thì không mở sửa từ preview.
+        preview.set_subtitle_text("")
+        preview_requested.clear()
+        _dblclick()
+        assert preview_requested == []
+    finally:
+        preview.hide()
+        preview.close()
+        preview.deleteLater()
+        app.processEvents()
+        QTest.qWait(100)
+        app.processEvents()
+
+
+def test_caption_quick_edit_dialog_ctrl_enter_accepts():
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog
+
+    from src.ui.panels.scripteditor.panel import _CaptionTextEditDialog
+
+    app = _get_app()
+    dlg = _CaptionTextEditDialog("Chữ cũ")
+    try:
+        dlg.show()
+        app.processEvents()
+        dlg.edit.setPlainText("Chữ mới")
+        QTest.keyClick(dlg.edit, Qt.Key_Return, Qt.ControlModifier)
+        app.processEvents()
+        assert dlg.result() == QDialog.Accepted
+        assert dlg.text() == "Chữ mới"
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        app.processEvents()
+
+
+def test_caption_quick_edit_commit_auto_syncs_and_undo(monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    import src.ui.panels.scripteditor.panel as panel_mod
+
+    app = _get_app()
+    studio = MediaStudioPanel()
+    editor = ScriptEditorPanel(media_studio=studio)
+    canvas = studio.audio_station.timeline_canvas
+    canvas.set_duration(6000)
+
+    class FakeDialog:
+        def __init__(self, text, parent=None, anchor=None):
+            self._text = text
+
+        def exec(self):
+            return QDialog.Accepted
+
+        def text(self):
+            return "Xin chào đã sửa"
+
+    monkeypatch.setattr(panel_mod, "_CaptionTextEditDialog", FakeDialog)
+    try:
+        blocks = [
+            SubtitleBlock.from_seconds(1.0, 3.0, "Xin chào"),
+            SubtitleBlock.from_seconds(3.5, 5.0, "Câu hai"),
+        ]
+        editor.load_blocks_direct(blocks, "Test")
+        editor._update_timeline_blocks()
+        canvas.set_position(1500)
+        app.processEvents()
+
+        # Đi đường double-click preview: lấy block tại playhead rồi mở dialog.
+        editor._on_preview_subtitle_double_clicked(None)
+        app.processEvents()
+        assert editor.vm.blocks[0].text == "Xin chào đã sửa"
+        assert editor.virtual_list._blocks[0].text == "Xin chào đã sửa"
+        assert canvas.sub_texts[0] == "Xin chào đã sửa"
+        assert studio.video_preview._current_text == "Xin chào đã sửa"
+
+        # Undo trả lại chữ cũ và đồng bộ lại timeline.
+        editor.vm.undo(0)
+        app.processEvents()
+        assert editor.vm.blocks[0].text == "Xin chào"
+        assert canvas.sub_texts[0] == "Xin chào"
+    finally:
+        editor.close()
+        studio.close()
+        editor.deleteLater()
+        studio.deleteLater()
+        app.processEvents()

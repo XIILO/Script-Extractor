@@ -34,6 +34,7 @@ class VisualTimelineCanvas(QWidget):
     block_hovered = Signal(int)
     block_unhovered = Signal()
     block_selected = Signal(int)
+    caption_text_edit_requested = Signal(int, object)  # (chỉ số câu sạch, QRect toàn cục để neo hộp sửa)
     subtitle_range_changed = Signal(int, int, int)
     subtitles_batch_changed = Signal(list)
     tracks_changed = Signal()
@@ -4764,6 +4765,36 @@ class VisualTimelineCanvas(QWidget):
             self.edit_marker(m, clip, g1, g2)
             event.accept()
             return
+        if event.button() == Qt.LeftButton:
+            idx = self._hit_test_sub_body(event.position().x(), event.position().y())
+            if idx != -1:
+                if self._is_block_disabled(idx):
+                    self._warn_item_disabled()
+                    event.accept()
+                    return
+                if self._is_block_locked(idx):
+                    self._warn_item_locked()
+                    event.accept()
+                    return
+                if self._guard_edit_lock():
+                    event.accept()
+                    return
+                s_ms, e_ms = self.sub_blocks[idx]
+                w = float(self.width())
+                v_dur = max(1.0, float(self.view_duration_ms))
+                x1 = ((s_ms - self.view_start_ms) / v_dur) * w
+                x2 = ((e_ms - self.view_start_ms) / v_dur) * w
+                cap_top, cap_bottom = self._row(self._active_caption_track())
+                local = QRect(
+                    int(round(x1)) + 2,
+                    int(cap_top) + 2,
+                    max(40, int(round(x2 - x1)) - 4),
+                    max(24, int(cap_bottom - cap_top) - 4),
+                )
+                anchor = QRect(self.mapToGlobal(local.topLeft()), local.size())
+                self.caption_text_edit_requested.emit(idx, anchor)
+                event.accept()
+                return
         super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event):

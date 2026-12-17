@@ -124,6 +124,7 @@ class VideoPreviewWidget(QWidget):
     """
 
     files_dropped = Signal(list)
+    subtitle_double_clicked = Signal(object)  # QRect toàn cục của vùng phụ đề đang hiển thị
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -657,6 +658,21 @@ class VideoPreviewWidget(QWidget):
         diag_str = "\n".join(diag)
         print(diag_str, flush=True)
         logger.info(diag_str)
+
+    def subtitle_anchor_rect(self) -> QRect:
+        """Vùng phụ đề đang hiển thị (toạ độ toàn cục) để neo hộp sửa chữ."""
+        if self._sub_overlay.isVisible():
+            return self._sub_overlay.geometry()
+        if self._subtitle_label.isVisible():
+            return QRect(self._subtitle_label.mapToGlobal(QPoint(0, 0)), self._subtitle_label.size())
+        return QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and self._current_text:
+            self.subtitle_double_clicked.emit(self.subtitle_anchor_rect())
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def set_subtitle_text(self, text: str):
         clean_text = (text or "").strip()
