@@ -218,7 +218,6 @@ class VirtualBlock(QFrame):
 
         header.addWidget(self.lbl_idx)
         header.addWidget(self.entry_start)
-        header.addWidget(QLabel("-->"))
         header.addWidget(self.entry_end)
         header.addStretch()
         layout.addLayout(header)

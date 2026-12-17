@@ -321,3 +321,18 @@ def test_project_status_persistence_and_dashboard_grayout_reopen(tmp_path):
         assert opened == [proj_path]
     finally:
         dash.close()
+
+
+def test_caption_block_time_header_has_no_arrow():
+    """Khối phụ đề trong tab Biên tập không hiển thị mũi tên '-->' giữa hai ô thời gian."""
+    from PySide6.QtWidgets import QLabel
+
+    from src.ui.components.virtual_list import VirtualBlock
+
+    _app = QApplication.instance() or QApplication([])
+    block = VirtualBlock()
+    try:
+        assert block.entry_start is not None and block.entry_end is not None
+        assert not any(lbl.text() == "-->" for lbl in block.findChildren(QLabel))
+    finally:
+        block.deleteLater()
