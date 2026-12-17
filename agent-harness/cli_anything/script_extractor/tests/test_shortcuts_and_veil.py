@@ -747,3 +747,74 @@ def test_splitter_hold_keeps_veil_locked_until_mouse_release():
     finally:
         ctrl.dispose()
         host.close()
+
+
+def test_alt_drag_caption_across_tracks_shifts_frozen_words():
+    """Alt+kéo/đổi track phải dời mốc Word (frozen dataclass) mà không gán trực tiếp vào field."""
+    from types import SimpleNamespace
+
+    from src.core.sequence import Sequence
+    from src.core.types import SubtitleBlock, Word
+
+    seq = Sequence("Timeline")
+    src = seq.caption_main
+    target = seq.add_track("caption")
+    seq.set_active_caption_track(src)
+
+    block = SubtitleBlock.from_seconds(
+        1.0, 2.0, "Xin chào",
+        words=[Word(start=1.2, end=1.5, word="Xin", probability=0.9),
+               Word(start=1.6, end=1.9, word="chào")],
+        source="sample.wav", words_source="mms",
+    )
+    src.subtitle_blocks = [block]
+
+    class FakeVM:
+        def __init__(self):
+            self.blocks = [block]
+
+        def _apply_blocks(self, blocks):
+            self.blocks = list(blocks)
+
+    class FakeCanvas:
+        def __init__(self):
+            self.sequence = seq
+            self._other_cap_cache = {}
+            self.focused = []
+
+        def _active_caption_track(self):
+            return seq.active_caption_track
+
+        def focus_caption_track(self, track):
+            self.focused.append(track)
+            seq.set_active_caption_track(track)
+
+        def _set_selection(self, clips, blocks):
+            self.selection = (list(clips), set(blocks))
+
+        def update(self):
+            pass
+
+    canvas = FakeCanvas()
+    vm = FakeVM()
+    fake_self = SimpleNamespace(
+        media_studio=SimpleNamespace(
+            timeline_sequence=seq,
+            audio_station=SimpleNamespace(timeline_canvas=canvas),
+        ),
+        script_editor_panel=SimpleNamespace(vm=vm),
+    )
+
+    AppWindow._on_blocks_moved_to_track(fake_self, target, [(0, 3000, 4000)], True)
+
+    assert len(target.subtitle_blocks) == 1
+    moved = target.subtitle_blocks[0]
+    assert [w.word for w in moved.words] == ["Xin", "chào"]
+    assert [(w.start, w.end) for w in moved.words] == [(3.2, 3.5), (3.6, 3.9)]
+    assert moved.words[0].probability == 0.9
+    assert moved.words_source == "mms"
+    assert moved.source == "sample.wav"
+    # Bản gốc trên track nguồn không bị đổi mốc; chế độ sao chép giữ nguyên VM.
+    assert vm.blocks == [block]
+    assert [(w.start, w.end) for w in block.words] == [(1.2, 1.5), (1.6, 1.9)]
+    assert canvas.focused == [target]

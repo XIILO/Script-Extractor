@@ -2124,8 +2124,7 @@ class AppWindow(QMainWindow):
 
     def _on_blocks_moved_to_track(self, target_track, items: list, copy_mode: bool):
         """Di chuyển hoặc Alt+sao chép các khối phụ đề sang một track phụ đề khác (C1/C2...)."""
-        import copy
-        from src.core.types import SubtitleBlock
+        from src.core.types import SubtitleBlock, shift_words
 
         seq = self.media_studio.timeline_sequence
         canvas = self.media_studio.audio_station.timeline_canvas
@@ -2153,25 +2152,14 @@ class AppWindow(QMainWindow):
             shifted_words = []
             if getattr(src_blk, "words", None) and old_dur == new_dur:
                 shift_sec = (int(new_s) - int(src_blk.start_ms)) / 1000.0
-                for w in src_blk.words:
-                    w_copy = copy.deepcopy(w)
-                    if isinstance(w_copy, dict):
-                        if "start" in w_copy:
-                            w_copy["start"] = float(w_copy["start"]) + shift_sec
-                        if "end" in w_copy:
-                            w_copy["end"] = float(w_copy["end"]) + shift_sec
-                    else:
-                        if hasattr(w_copy, "start"):
-                            w_copy.start = float(w_copy.start) + shift_sec
-                        if hasattr(w_copy, "end"):
-                            w_copy.end = float(w_copy.end) + shift_sec
-                    shifted_words.append(w_copy)
+                shifted_words = shift_words(src_blk.words, shift_sec) or []
             cloned = SubtitleBlock.from_seconds(
                 int(new_s) / 1000.0,
                 int(new_e) / 1000.0,
                 src_blk.text,
                 words=shifted_words or None,
                 source=getattr(src_blk, "source", "") or "",
+                words_source=getattr(src_blk, "words_source", "") or "",
             )
             cloned.disabled = bool(getattr(src_blk, "disabled", False))
             cloned.locked = False
