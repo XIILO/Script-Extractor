@@ -18,6 +18,7 @@ from src.ui.components.update_controller import UpdateController
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
 from src.core.version import APP_VERSION
+from src.services.llm_api_service import LLMAPIService, LLM_PROVIDERS
 
 # Kích thước chuẩn chung cho các ô nhập / combobox / nút ở cột phải để thẳng trục dọc
 CONTROL_W = 200
@@ -350,12 +351,13 @@ class SystemSettingsDialog(QDialog):
     Cài đặt hệ thống theo mẫu Settings của pyqt6-ui-designer: điều hướng dọc bên trái, mỗi trang là các khối
     nhóm, mỗi dòng "tên + mô tả | điều khiển". Thay cho 3 tab cũ nhồi nhãn dài kiểu form (nhãn và ô lệch cột).
     """
-    def __init__(self, parent=None, ai_panel: QWidget | None = None, start_page: int = 0):
+    def __init__(self, parent=None, ai_panel: QWidget | None = None, start_page: int = 0, llm_base_dir: str | None = None):
         super().__init__(parent)
         # Panel Cấu hình AI thuộc cửa sổ chính (trích xuất đọc cấu hình từ đó): chỉ mượn để hiển thị.
         # Chụp cấu hình lúc mở để Hủy trả lại đúng như cũ, giống các mục khác của hộp thoại
         self._ai_panel = ai_panel
         self._ai_snapshot = ai_panel.get_config() if ai_panel is not None else None
+        self._llm_base_dir = llm_base_dir
         self._start_page = start_page
         self.setObjectName("settingsDialog")
         self.setWindowTitle("Cài đặt")
@@ -638,7 +640,7 @@ class SystemSettingsDialog(QDialog):
         return page
 
     def _page_ai(self) -> QWidget:
-        """Trang Cấu hình AI: thư mục model + panel cấu hình model (preset, ngôn ngữ, phần cứng, VAD, giải mã)."""
+        """Trang Cấu hình AI: chọn Whisper hoặc LLM (các loại AI khác có thể thêm vào stack sau này)."""
         page = QWidget()
         page.setObjectName("settingsPageBody")
         page.setAttribute(Qt.WA_StyledBackground, True)
@@ -654,13 +656,20 @@ class SystemSettingsDialog(QDialog):
         lbl_title.setObjectName("settingsPageTitle")
         top_lay.addWidget(lbl_title)
         lbl_sub = QLabel(
-            "Lõi nhận dạng giọng nói AI, ngôn ngữ, phần cứng và bộ lọc tạp âm (căn mốc từng từ chỉnh tại mục Rechunk).",
+            "Cấu hình các lõi AI dùng trong app: Whisper (nhận dạng giọng nói) và LLM "
+            "(Trợ lý AI, Rechunk ngữ nghĩa, Marker AI).",
             top,
         )
         lbl_sub.setObjectName("settingsHint")
         lbl_sub.setWordWrap(True)
         top_lay.addWidget(lbl_sub)
         top_lay.addSpacing(T.SPACING_SM)
+
+        self.seg_ai_type = SegmentedControl(
+            ["Whisper (nhận dạng)", "LLM / Trợ lý"], button_height=CONTROL_H
+        )
+        self.seg_ai_type.group.button(0).setChecked(True)
+        top_lay.addWidget(self.seg_ai_type, 0, Qt.AlignLeft)
 
         model_box = QWidget()
         model_box.setFixedSize(260, 32)
@@ -676,22 +685,206 @@ class SystemSettingsDialog(QDialog):
         btn_browse.clicked.connect(self._action_browse_model_dir)
         model_lay.addWidget(self.txt_model_dir)
         model_lay.addWidget(btn_browse)
-        self._add_group(top_lay, "", [self._row("Thư mục gói AI", RESTART_HINT, model_box)])
+        self._model_dir_lbl, self._model_dir_card = self._add_group(
+            top_lay, "", [self._row("Thư mục gói AI", RESTART_HINT, model_box)]
+        )
         outer.addWidget(top)
 
+        self.ai_type_stack = QStackedWidget(page)
+        whisper_page = QWidget(self.ai_type_stack)
+        whisper_lay = QVBoxLayout(whisper_page)
+        whisper_lay.setContentsMargins(0, 0, 0, 0)
+        whisper_lay.setSpacing(0)
         if self._ai_panel is not None:
             # Section của panel đã có lề ngang 10px (QSS #datagridSection): bù để thẳng mép 28px với khối phía trên
-            holder = QWidget(page)
+            holder = QWidget(whisper_page)
             holder_lay = QVBoxLayout(holder)
             holder_lay.setContentsMargins(18, 0, 18, 0)
             holder_lay.setSpacing(0)
             self._ai_panel.setParent(holder)
             holder_lay.addWidget(self._ai_panel)
             self._ai_panel.show()
-            outer.addWidget(holder, 1)
+            whisper_lay.addWidget(holder, 1)
         else:
-            outer.addStretch(1)
+            whisper_lay.addStretch(1)
+        self.ai_type_stack.addWidget(whisper_page)
+
+        llm_scroll = QScrollArea(self.ai_type_stack)
+        llm_scroll.setObjectName("settingsScroll")
+        llm_scroll.setWidgetResizable(True)
+        llm_scroll.setFrameShape(QFrame.NoFrame)
+        llm_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        llm_body = QWidget()
+        llm_body.setObjectName("settingsPageBody")
+        llm_body.setAttribute(Qt.WA_StyledBackground, True)
+        llm_lay = QVBoxLayout(llm_body)
+        llm_lay.setContentsMargins(28, 0, 28, 12)
+        llm_lay.setSpacing(T.SPACING_SM)
+        self._build_llm_config_section(llm_lay)
+        llm_lay.addStretch(1)
+        llm_scroll.setWidget(llm_body)
+        self.ai_type_stack.addWidget(llm_scroll)
+        outer.addWidget(self.ai_type_stack, 1)
+
+        self.seg_ai_type.group.idClicked.connect(self._switch_ai_type)
+        self._switch_ai_type(0)
         return page
+
+    def _switch_ai_type(self, index: int) -> None:
+        if not hasattr(self, "ai_type_stack"):
+            return
+        index = max(0, min(index, self.ai_type_stack.count() - 1))
+        self.ai_type_stack.setCurrentIndex(index)
+        btn = self.seg_ai_type.group.button(index)
+        if btn is not None and not btn.isChecked():
+            btn.setChecked(True)
+        if getattr(self, "_model_dir_card", None) is not None:
+            self._model_dir_card.setVisible(index == 0)
+
+    def _build_llm_config_section(self, lay: QVBoxLayout) -> None:
+        self.cmb_llm_provider = QComboBox()
+        for preset in LLM_PROVIDERS:
+            self.cmb_llm_provider.addItem(preset["label"], preset["id"])
+        self.cmb_llm_provider.currentIndexChanged.connect(self._on_llm_provider_changed)
+
+        self.txt_llm_base_url = QLineEdit()
+        self.txt_llm_model = QLineEdit()
+        self.txt_llm_api_key = QLineEdit()
+        self.txt_llm_api_key.setEchoMode(QLineEdit.Password)
+        self._llm_key_visible = False
+        self.btn_llm_key_toggle = QPushButton("Hiện")
+        self.btn_llm_key_toggle.setFixedWidth(48)
+        self.btn_llm_key_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_llm_key_toggle.clicked.connect(self._toggle_llm_api_key)
+        key_box = QWidget()
+        key_lay = QHBoxLayout(key_box)
+        key_lay.setContentsMargins(0, 0, 0, 0)
+        key_lay.setSpacing(6)
+        key_lay.addWidget(self.txt_llm_api_key, 1)
+        key_lay.addWidget(self.btn_llm_key_toggle)
+        key_box.setFixedWidth(CONTROL_W)
+
+        rows = [
+            self._row("Nhà cung cấp", "Chọn dịch vụ OpenAI-compatible qua API key hoặc máy chủ tự host.", self.cmb_llm_provider),
+            self._row("Base URL", "App tự nối thêm /chat/completions.", self.txt_llm_base_url),
+            self._row("Model", "Tên model do nhà cung cấp hoặc máy chủ cung cấp.", self.txt_llm_model),
+            self._row("API key", "Lưu cục bộ trên máy này; để trống nếu self-host không yêu cầu.", key_box),
+        ]
+        self._add_group(lay, "LLM (OpenAI-compatible)", rows)
+        self.lbl_llm_hint = QLabel("", self)
+        self.lbl_llm_hint.setObjectName("settingsHint")
+        self.lbl_llm_hint.setWordWrap(True)
+        lay.addWidget(self.lbl_llm_hint)
+        self.lbl_llm_status = QLabel("", self)
+        self.lbl_llm_status.setObjectName("settingsHint")
+        self.lbl_llm_status.setWordWrap(True)
+        self.lbl_llm_status.hide()
+        lay.addWidget(self.lbl_llm_status)
+
+    def _llm_config_base_dir(self) -> str:
+        return self._llm_base_dir or self.manager.base_dir
+
+    def _load_llm_config(self) -> None:
+        # File cấu hình nhỏ (<1KB), đọc khi mở trang Cài đặt; không gọi mạng/giải mã media.
+        if not hasattr(self, "cmb_llm_provider"):
+            return
+        cfg = LLMAPIService.load_llm_config(self._llm_config_base_dir())
+        idx = self.cmb_llm_provider.findData(cfg["provider"])
+        self.cmb_llm_provider.blockSignals(True)
+        self.cmb_llm_provider.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cmb_llm_provider.blockSignals(False)
+        self.txt_llm_base_url.setText(cfg["base_url"])
+        self.txt_llm_model.setText(cfg["model_name"])
+        self.txt_llm_api_key.setText(cfg["api_key"])
+        self._llm_key_visible = False
+        self.txt_llm_api_key.setEchoMode(QLineEdit.Password)
+        self.btn_llm_key_toggle.setText("Hiện")
+        self._llm_loaded_config = {
+            "provider": cfg["provider"],
+            "base_url": cfg["base_url"],
+            "model_name": cfg["model_name"],
+            "api_key": cfg["api_key"],
+        }
+        self.lbl_llm_status.hide()
+        self._update_llm_hint()
+
+    def _update_llm_hint(self) -> None:
+        preset = LLMAPIService.get_llm_provider(self.cmb_llm_provider.currentData())
+        self.lbl_llm_hint.setText(preset.get("hint", ""))
+        self.txt_llm_base_url.setPlaceholderText(preset.get("base_url") or "https://.../v1")
+        self.txt_llm_model.setPlaceholderText(preset.get("default_model") or "Tên model")
+        self.txt_llm_api_key.setPlaceholderText(
+            "Bắt buộc" if preset.get("requires_key") else "Không bắt buộc (để trống nếu self-host)"
+        )
+
+    def _on_llm_provider_changed(self, _index: int = -1) -> None:
+        if not hasattr(self, "cmb_llm_provider"):
+            return
+        preset = LLMAPIService.get_llm_provider(self.cmb_llm_provider.currentData())
+        if preset.get("base_url"):
+            self.txt_llm_base_url.setText(preset["base_url"])
+        if preset.get("default_model"):
+            self.txt_llm_model.setText(preset["default_model"])
+        # Không tự mang API key của nhà cung cấp cũ sang nhà cung cấp mới.
+        had_key = bool(self.txt_llm_api_key.text().strip())
+        self.txt_llm_api_key.clear()
+        self._llm_key_visible = False
+        self.txt_llm_api_key.setEchoMode(QLineEdit.Password)
+        self.btn_llm_key_toggle.setText("Hiện")
+        if had_key:
+            self.lbl_llm_status.setText(
+                "Đã đổi nhà cung cấp — vui lòng nhập lại API key nếu nhà cung cấp mới yêu cầu."
+            )
+            self.lbl_llm_status.show()
+        else:
+            self.lbl_llm_status.hide()
+        self._update_llm_hint()
+
+    def _toggle_llm_api_key(self) -> None:
+        self._llm_key_visible = not self._llm_key_visible
+        self.txt_llm_api_key.setEchoMode(
+            QLineEdit.Normal if self._llm_key_visible else QLineEdit.Password
+        )
+        self.btn_llm_key_toggle.setText("Ẩn" if self._llm_key_visible else "Hiện")
+
+    def _show_llm_error(self, message: str) -> None:
+        self.lbl_llm_status.setText(f"⚠ {message}")
+        self.lbl_llm_status.show()
+        event_bus.notify.emit("warning", message, 4000)
+
+    def _save_llm_config(self) -> bool:
+        # Ghi file cấu hình nhỏ (<1KB, atomic) khi bấm Lưu; không gọi mạng/giải mã media.
+        if not hasattr(self, "cmb_llm_provider"):
+            return True
+        self.lbl_llm_status.hide()
+        current = {
+            "provider": str(self.cmb_llm_provider.currentData() or ""),
+            "base_url": self.txt_llm_base_url.text().strip(),
+            "model_name": self.txt_llm_model.text().strip(),
+            "api_key": self.txt_llm_api_key.text().strip(),
+        }
+        # Không ghi lại file khi người dùng chỉ đổi cài đặt khác; cũng tránh bị chặn bởi
+        # cấu hình LLM cũ đang thiếu API key mà họ không định sửa.
+        if getattr(self, "_llm_loaded_config", None) == current:
+            return True
+        try:
+            saved = LLMAPIService.save_llm_config(
+                self._llm_config_base_dir(),
+                provider_id=current["provider"],
+                base_url=current["base_url"],
+                model_name=current["model_name"],
+                api_key=current["api_key"],
+            )
+        except Exception as ex:
+            self._show_llm_error(str(ex))
+            return False
+        self._llm_loaded_config = {
+            "provider": str(saved.get("provider", current["provider"])),
+            "base_url": str(saved.get("base_url", current["base_url"])),
+            "model_name": str(saved.get("model_name", current["model_name"])),
+            "api_key": str(saved.get("api_key", current["api_key"])),
+        }
+        return True
 
     @staticmethod
     def _rechunk_spin(min_v: int, max_v: int, step: int, suffix: str = "", special: str = "") -> ScrubSpinBox:
@@ -1129,8 +1322,9 @@ class SystemSettingsDialog(QDialog):
         if idx == 0:
             self.chk_show_clip_names.setChecked(getattr(cfg, "show_clip_names_on_waveform", True))
             self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
-        elif idx == 1:
+        elif idx == AI_PAGE_INDEX:
             self.txt_model_dir.setText(cfg.custom_models_dir)
+            self._load_llm_config()
         elif idx == RECHUNK_PAGE_INDEX:
             rc = self.manager.get_rechunk_config(
                 has_audio=True,
@@ -1435,6 +1629,9 @@ class SystemSettingsDialog(QDialog):
             cfg.max_history_steps = self.spin_max_history.value()
             cfg.auto_import_srt_with_media = self.chk_auto_import_srt.isChecked()
             cfg.srt_drop_placement = str(self.cmb_srt_drop_placement.currentData() or "ask")
+
+        if self._page_built[AI_PAGE_INDEX] and not self._save_llm_config():
+            return
 
         if self.manager.save():
             # Toast thay hộp thoại "Đã lưu" phải bấm OK: lưu là thao tác thường, không cần chặn người dùng

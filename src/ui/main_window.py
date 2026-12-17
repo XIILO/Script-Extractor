@@ -2639,6 +2639,8 @@ class AppWindow(QMainWindow):
             self.content_stack.setUpdatesEnabled(True)
         if accepted:
             self._apply_settings()
+        if hasattr(self, "ai_chat_panel"):
+            self.ai_chat_panel.reload_api_config()
         return_home = self._settings_return_home
         self._settings_return_home = False
         if return_home:

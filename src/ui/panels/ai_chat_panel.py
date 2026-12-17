@@ -157,6 +157,10 @@ class AIChatPanel(QGroupBox):
         self.entry_model_name.setText(model_name)
         self.entry_api_key.setText(api_key)
 
+    def reload_api_config(self):
+        """Nạp lại cấu hình API sau khi người dùng lưu trong Cài đặt > Cấu hình AI."""
+        self.vm.load_api_config()
+
     def _on_prompt_injected(self, prompt_text: str, auto_send: bool):
         self.text_message.setPlainText(prompt_text)
         self.text_message.setFocus()

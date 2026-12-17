@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-import json
 import os
 import queue
 import threading
@@ -39,37 +38,23 @@ class AIChatViewModel(QObject):
         event_bus.ai_prompt_requested.connect(self.inject_prompt_and_prepare)
 
     def _resolve_config_path(self) -> str:
+        # Giữ lại cho tương thích với code cũ; việc đọc/ghi thực tế do LLMAPIService đảm nhiệm.
         base = self.base_dir or AppEnvironment.get_base_dir()
         return os.path.join(base, API_CONFIG_RELATIVE_PATH)
 
     def load_api_config(self) -> None:
-        path = self._resolve_config_path()
-        if not os.path.exists(path):
-            self.config_loaded.emit("http://localhost:1234/v1", "local-model", "lm-studio")
-            return
-
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-            if isinstance(data, dict):
-                base_url = str(data.get("base_url", "http://localhost:1234/v1"))
-                model_name = str(data.get("model_name", "local-model"))
-                api_key = str(data.get("api_key", "lm-studio"))
-                self.config_loaded.emit(base_url, model_name, api_key)
-        except Exception:
-            self.config_loaded.emit("http://localhost:1234/v1", "local-model", "lm-studio")
+        cfg = LLMAPIService.load_llm_config(self.base_dir)
+        self.config_loaded.emit(cfg["base_url"], cfg["model_name"], cfg["api_key"])
 
     def save_api_config(self, base_url: str, model_name: str, api_key: str) -> bool:
-        path = self._resolve_config_path()
-        payload = {
-            "base_url": base_url.strip(),
-            "model_name": model_name.strip(),
-            "api_key": api_key.strip()
-        }
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, ensure_ascii=False, indent=2)
+            LLMAPIService.save_llm_config(
+                self.base_dir,
+                provider_id=None,
+                base_url=base_url,
+                model_name=model_name,
+                api_key=api_key,
+            )
             self.system_message.emit("Hệ thống", "Đã lưu cấu hình API thành công.", "system")
             return True
         except Exception as ex:
@@ -116,7 +101,8 @@ class AIChatViewModel(QObject):
         self._active_replace_mode = final_replace_mode
 
         clean_model = model_name.strip() or "local-model"
-        clean_key = api_key.strip() or "lm-studio"
+        # Để trống nếu máy chủ tự host không yêu cầu xác thực; không tự gửi key giả "lm-studio".
+        clean_key = api_key.strip()
 
         self.system_message.emit("Bạn", msg, "user")
         self.stream_started.emit()

@@ -1,14 +1,73 @@
 # -*- coding: utf-8 -*-
 import json
+import os
 import queue
+import tempfile
 import threading
 from typing import Optional
 from src.core.logger import logger
+from src.core.utils import AppEnvironment
 
 try:
     import httpx  # pyright: ignore[reportMissingImports]
 except Exception:
     httpx = None
+
+API_CONFIG_RELATIVE_PATH = os.path.join("config", "ai_chat_api.json")
+
+# Các nhà cung cấp LLM đều nói giao thức OpenAI-compatible (/chat/completions).
+# requires_key=False: máy chủ tự host (hoặc proxy nội bộ) có thể không yêu cầu API key.
+LLM_PROVIDERS = (
+    {
+        "id": "lm_studio", "label": "LM Studio (tự host)",
+        "base_url": "http://localhost:1234/v1", "default_model": "local-model",
+        "requires_key": False, "is_local": True,
+        "hint": "Chạy server cục bộ trong LM Studio. API key có thể để trống.",
+    },
+    {
+        "id": "ollama", "label": "Ollama (tự host)",
+        "base_url": "http://localhost:11434/v1", "default_model": "llama3.1",
+        "requires_key": False, "is_local": True,
+        "hint": "Chạy 'ollama serve' (hoặc Ollama Desktop). API key có thể để trống.",
+    },
+    {
+        "id": "openai", "label": "OpenAI (API key)",
+        "base_url": "https://api.openai.com/v1", "default_model": "gpt-4o-mini",
+        "requires_key": True, "is_local": False,
+        "hint": "Dùng API key lấy từ platform.openai.com.",
+    },
+    {
+        "id": "openrouter", "label": "OpenRouter (API key)",
+        "base_url": "https://openrouter.ai/api/v1", "default_model": "openai/gpt-4o-mini",
+        "requires_key": True, "is_local": False,
+        "hint": "Dùng API key OpenRouter; tên model có dạng vendor/model.",
+    },
+    {
+        "id": "deepseek", "label": "DeepSeek (API key)",
+        "base_url": "https://api.deepseek.com/v1", "default_model": "deepseek-chat",
+        "requires_key": True, "is_local": False,
+        "hint": "Dùng API key DeepSeek.",
+    },
+    {
+        "id": "groq", "label": "Groq (API key)",
+        "base_url": "https://api.groq.com/openai/v1", "default_model": "llama-3.3-70b-versatile",
+        "requires_key": True, "is_local": False,
+        "hint": "Dùng API key Groq.",
+    },
+    {
+        "id": "custom", "label": "Tùy chỉnh",
+        "base_url": "", "default_model": "",
+        "requires_key": False, "is_local": False,
+        "hint": "Nhập Base URL của máy chủ OpenAI-compatible bất kỳ; API key nếu máy chủ yêu cầu.",
+    },
+)
+DEFAULT_LLM_PROVIDER_ID = "lm_studio"
+DEFAULT_LLM_CONFIG = {
+    "provider": DEFAULT_LLM_PROVIDER_ID,
+    "base_url": "http://localhost:1234/v1",
+    "model_name": "local-model",
+    "api_key": "lm-studio",
+}
 
 class LLMAPIService:
     """
@@ -20,6 +79,147 @@ class LLMAPIService:
     def is_available() -> bool:
         """Kiểm tra xem thư viện mạng (httpx) có sẵn sàng không."""
         return httpx is not None
+
+    @staticmethod
+    def provider_presets() -> tuple[dict, ...]:
+        return LLM_PROVIDERS
+
+    @staticmethod
+    def get_llm_provider(provider_id: str) -> dict:
+        pid = str(provider_id or "").strip()
+        for preset in LLM_PROVIDERS:
+            if preset["id"] == pid:
+                return preset
+        return next(p for p in LLM_PROVIDERS if p["id"] == "custom")
+
+    @staticmethod
+    def infer_llm_provider_id(base_url: str) -> str:
+        low = str(base_url or "").strip().lower()
+        if ":1234" in low or "localhost:1234" in low:
+            return "lm_studio"
+        if ":11434" in low:
+            return "ollama"
+        if "api.openai.com" in low:
+            return "openai"
+        if "openrouter.ai" in low:
+            return "openrouter"
+        if "api.deepseek.com" in low:
+            return "deepseek"
+        if "api.groq.com" in low:
+            return "groq"
+        return "custom"
+
+    @staticmethod
+    def load_llm_config(base_dir: Optional[str] = None) -> dict:
+        """Đọc cấu hình LLM dùng chung (AI Chat, Rechunk ngữ nghĩa, Marker AI).
+
+        Tương thích ngược với file cũ chỉ có base_url/model_name/api_key: provider được suy ra từ
+        base_url; file thiếu hoặc hỏng trả về cấu hình local mặc định.
+        """
+        cfg = dict(DEFAULT_LLM_CONFIG)
+        root = base_dir or AppEnvironment.get_base_dir()
+        path = os.path.join(root, API_CONFIG_RELATIVE_PATH)
+        if not os.path.isfile(path):
+            return cfg
+
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                return cfg
+
+            def _text(key: str, default: str) -> str:
+                value = data.get(key, default)
+                return default if value is None else str(value).strip()
+
+            cfg["base_url"] = _text("base_url", cfg["base_url"])
+            cfg["model_name"] = _text("model_name", cfg["model_name"])
+            cfg["api_key"] = _text("api_key", cfg["api_key"])
+            provider = str(data.get("provider") or "").strip()
+            valid_ids = {p["id"] for p in LLM_PROVIDERS}
+            cfg["provider"] = (
+                provider if provider in valid_ids
+                else LLMAPIService.infer_llm_provider_id(cfg["base_url"])
+            )
+        except Exception as err:
+            logger.warning(f"[LLM] Không đọc được {API_CONFIG_RELATIVE_PATH}: {err}")
+        return cfg
+
+    @staticmethod
+    def save_llm_config(
+        base_dir: Optional[str] = None,
+        *,
+        provider_id: Optional[str] = None,
+        base_url: str,
+        model_name: str,
+        api_key: str,
+    ) -> dict:
+        """Ghi cấu hình LLM nguyên tử (.tmp cùng thư mục + os.replace), giữ các khóa lạ đã có."""
+        root = base_dir or AppEnvironment.get_base_dir()
+        path = os.path.join(root, API_CONFIG_RELATIVE_PATH)
+        new_base = str(base_url or "").strip()
+        new_model = str(model_name or "").strip()
+        new_key = str(api_key or "").strip()
+
+        existing: dict = {}
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict):
+                    existing = dict(data)
+            except Exception:
+                existing = {}
+
+        ids = {p["id"] for p in LLM_PROVIDERS}
+        if provider_id:
+            pid = str(provider_id).strip()
+            if pid not in ids:
+                pid = LLMAPIService.infer_llm_provider_id(new_base)
+        elif existing:
+            old_base = str(existing.get("base_url") or "").strip().rstrip("/").lower()
+            old_provider = str(existing.get("provider") or "").strip()
+            if old_provider in ids and old_base == new_base.rstrip("/").lower():
+                pid = old_provider
+            else:
+                pid = LLMAPIService.infer_llm_provider_id(new_base)
+        else:
+            pid = LLMAPIService.infer_llm_provider_id(new_base)
+
+        if not new_base:
+            raise ValueError("Base URL không được để trống.")
+        if not new_base.lower().startswith(("http://", "https://")):
+            raise ValueError("Base URL phải bắt đầu bằng http:// hoặc https://.")
+        if not new_model:
+            raise ValueError("Tên model không được để trống.")
+        preset = LLMAPIService.get_llm_provider(pid)
+        if preset.get("requires_key") and not new_key:
+            raise ValueError(f"API key là bắt buộc cho {preset['label']}.")
+
+        payload = dict(existing)
+        payload.update({
+            "provider": pid,
+            "base_url": new_base,
+            "model_name": new_model,
+            "api_key": new_key,
+        })
+
+        directory = os.path.dirname(path)
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".ai_chat_api.", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+        return payload
 
     @staticmethod
     def fetch_ai_stream(

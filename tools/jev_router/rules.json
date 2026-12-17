@@ -174,7 +174,8 @@
         "agent-harness/cli_anything/script_extractor/tests/test_script_export_dialog.py",
         "agent-harness/cli_anything/script_extractor/tests/test_shortcuts_and_veil.py",
         "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py",
-        "agent-harness/cli_anything/script_extractor/tests/test_export_history.py"
+        "agent-harness/cli_anything/script_extractor/tests/test_export_history.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py"
       ]
     },
     "media_pipeline": {
@@ -306,7 +307,8 @@
     ],
     "src/ui/": [
       "agent-harness/cli_anything/script_extractor/tests/test_shortcuts_and_veil.py",
-      "agent-harness/cli_anything/script_extractor/tests/test_script_export_dialog.py"
+      "agent-harness/cli_anything/script_extractor/tests/test_script_export_dialog.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py"
     ],
     "src/": [
       "agent-harness/cli_anything/script_extractor/tests/test_core.py"
