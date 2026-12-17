@@ -628,9 +628,26 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
                      include_metadata: bool = False) -> dict[str, Any]:
     out_abs = os.path.abspath(output_path)
     resolved_fmt = (fmt or os.path.splitext(out_abs)[1].lstrip(".") or "srt").lower()
-    if resolved_fmt not in ("srt", "vtt", "txt", "json"):
+    if resolved_fmt not in ("srt", "srt_words", "vtt", "txt", "json"):
         raise ValueError(f"Unsupported subtitle format: {resolved_fmt}")
-    if start_ms is None and end_ms is None:
+    word_srt = resolved_fmt == "srt_words"
+    fallback_blocks = 0
+    if word_srt:
+        if start_ms is None and end_ms is None:
+            chunks, fallback_blocks = SubtitleDocumentService.export_word_chunks(session.subtitle_blocks)
+        else:
+            s = int(start_ms or 0)
+            e = int(end_ms) if end_ms is not None else max((b.end_ms for b in session.subtitle_blocks), default=0)
+            if e <= s:
+                raise ValueError(f"Khoảng không hợp lệ: Out ({e}ms) phải lớn hơn In ({s}ms).")
+            chunks, fallback_blocks = SubtitleDocumentService.export_word_chunks(
+                session.subtitle_blocks, s, e, origin_ms=(s if rebase else 0)
+            )
+            if not chunks:
+                raise ValueError(f"Không có mốc từng từ nào trong [{s}..{e}]ms để xuất.")
+        if not chunks:
+            raise ValueError("Không có mốc từng từ nào để xuất.")
+    elif start_ms is None and end_ms is None:
         chunks = _blocks_to_chunks(session.subtitle_blocks)
     else:
         s = int(start_ms or 0)
@@ -650,7 +667,7 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
             sel_blocks = [b for b in session.subtitle_blocks if s_b <= (b.start_ms + b.end_ms) / 2 < e_b]
     os.makedirs(os.path.dirname(out_abs) or ".", exist_ok=True)
     with open(out_abs, "w", encoding="utf-8") as f:
-        if resolved_fmt == "srt":
+        if word_srt or resolved_fmt == "srt":
             SubtitleFormatter.to_srt(f, chunks)
         elif resolved_fmt == "vtt":
             SubtitleFormatter.to_vtt(f, chunks)
@@ -661,10 +678,14 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
                 SubtitleFormatter.to_txt(f, chunks)
         else:
             SubtitleFormatter.to_json(f, chunks)
-    return {
+    result = {
         "output": out_abs,
         "format": resolved_fmt,
         **({"range_ms": [start_ms, end_ms], "rebased": rebase} if (start_ms is not None or end_ms is not None) else {}),
         "exported_blocks": len(chunks),
         "size_bytes": os.path.getsize(out_abs),
     }
+    if word_srt:
+        result["word_cues"] = len(chunks) - fallback_blocks
+        result["fallback_blocks"] = fallback_blocks
+    return result

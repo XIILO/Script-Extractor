@@ -1657,7 +1657,9 @@ def sub_ai_fix_markers_cmd(ctx: click.Context, marker_idx: int | None, save_path
 
 @subtitle_grp.command("export")
 @click.option("-o", "--output", "output_path", required=True)
-@click.option("-f", "--format", "fmt", default=None, type=click.Choice(["srt", "vtt", "txt", "json"]))
+@click.option("-f", "--format", "fmt", default=None,
+              type=click.Choice(["srt", "srt_words", "vtt", "txt", "json"]),
+              help="srt = câu thường; srt_words = SRT từng từ (mỗi từ một cue); vtt/txt/json.")
 @_range_options
 @click.option("--keep-time", is_flag=True,
               help="Giữ giờ gốc khi xuất theo khoảng (mặc định dời về 0 tại điểm In, khớp đoạn media xuất cùng vùng).")
@@ -1667,11 +1669,24 @@ def sub_ai_fix_markers_cmd(ctx: click.Context, marker_idx: int | None, save_path
 @_guard
 def sub_export_cmd(ctx: click.Context, output_path: str, fmt: str | None, start_ms, end_ms, marker_idx,
                    keep_time: bool, metadata: bool) -> None:
-    """Export subtitles to .srt/.vtt/.txt/.json."""
+    """Export subtitles to .srt / SRT từng từ (srt_words) / .vtt / .txt / .json."""
     s, e = _resolve_range(ctx, start_ms, end_ms, marker_idx)
     res = sub_core.export_subtitles(ctx.obj["session"], output_path, fmt=fmt, start_ms=s, end_ms=e,
                                     rebase=not keep_time, include_metadata=metadata)
-    _emit(ctx, res, lambda: ctx.obj["skin"].success(f"Exported {res['exported_blocks']} blocks ({res['format']}) -> {res['output']}"))
+
+    def _human():
+        if res.get("format") == "srt_words":
+            fb = int(res.get("fallback_blocks") or 0)
+            note = f" ({fb} block fallback)" if fb else ""
+            ctx.obj["skin"].success(
+                f"Exported {res['exported_blocks']} word cues ({res['format']}){note} -> {res['output']}"
+            )
+        else:
+            ctx.obj["skin"].success(
+                f"Exported {res['exported_blocks']} blocks ({res['format']}) -> {res['output']}"
+            )
+
+    _emit(ctx, res, _human)
 
 
 # ---------------------------------------------------------------------------

@@ -566,6 +566,43 @@ def test_export_range_cuts_edges_and_rebases(tmp_path):
         sub_core.export_subtitles(sess, out, start_ms=4100, end_ms=4900)
 
 
+def test_export_srt_words_uses_word_timings_and_keep_time(tmp_path):
+    from src.core.types import SubtitleBlock, Word
+
+    sess = Session()
+    sess.subtitle_blocks = [
+        SubtitleBlock.from_seconds(
+            0.30, 1.60, "hello, world! again",
+            words=[Word(0.35, 0.55, "hello,"), Word(0.90, 1.30, "world!"), Word(1.45, 1.70, "again")],
+            words_source="mms",
+        ),
+        SubtitleBlock.from_seconds(1.20, 1.40, "no word timings"),
+    ]
+    out_dir = tmp_path / "phụ đề từng từ"
+    out = str(out_dir / "Timeline words.srt")
+    res = sub_core.export_subtitles(sess, out, fmt="srt_words", start_ms=400, end_ms=1500)
+    assert res["format"] == "srt_words"
+    assert res["exported_blocks"] == 4
+    assert res["word_cues"] == 3 and res["fallback_blocks"] == 1
+    assert res["rebased"] is True
+    with open(out, encoding="utf-8") as f:
+        txt = f.read()
+    assert "00:00:00,000 --> 00:00:00,150\nhello," in txt
+    assert "00:00:00,800 --> 00:00:01,000\nno word timings" in txt
+    assert "00:00:01,050 --> 00:00:01,100\nagain" in txt
+
+    keep = str(out_dir / "words_keep.srt")
+    res_keep = sub_core.export_subtitles(sess, keep, fmt="srt_words", start_ms=400, end_ms=1500, rebase=False)
+    assert res_keep["rebased"] is False
+    with open(keep, encoding="utf-8") as f:
+        txt_keep = f.read()
+    assert "00:00:00,400 --> 00:00:00,550\nhello," in txt_keep
+    assert "00:00:01,450 --> 00:00:01,500\nagain" in txt_keep
+
+    with pytest.raises(ValueError, match="Không có mốc từng từ"):
+        sub_core.export_subtitles(sess, out, fmt="srt_words", start_ms=5000, end_ms=6000)
+
+
 def test_marker_edit_lock_and_range():
     sess = Session()
     tl_core.marker_add(sess, 60_000, end_ms=80_000, name="A")
@@ -1099,6 +1136,7 @@ def test_transcribe_offsets_and_cli_flags():
     assert res_snap.exit_code == 0 and "--mode" in res_snap.output
     res_exp = runner.invoke(cli, ["subtitle", "export", "--help"])
     assert res_exp.exit_code == 0 and "--metadata" in res_exp.output
+    assert "srt_words" in res_exp.output
     assert "--no-forced-align" in res.output and "--prompt" in res.output
 
 
