@@ -50,6 +50,32 @@ def test_export_mms_timings_includes_block_and_raw_mms_words(tmp_path, monkeypat
     assert [w["word"] for w in payload["raw_mms_words"]] == ["hello", "world"]
     assert payload["raw_mms_words"][0]["start_ms"] == 100
 
+    compact = SubtitleDocumentService.export_mms_timings(
+        blocks,
+        audio_list=[str(audio_file)],
+        in_ms=400,
+        out_ms=1500,
+        origin_ms=400,
+        compact=True,
+    )
+    assert compact["schema"] == "script_extractor_mms_timings_v2"
+    assert compact["mode"] == "compact"
+    assert compact["range_ms"] == [0, 1100]
+    assert compact["origin_ms"] == 400
+    assert compact["block_count"] == 1
+    assert compact["raw_mms_word_count"] == 2
+    assert "raw_mms_words" not in compact
+    assert compact["blocks"][0]["start_ms"] == 100
+    assert compact["blocks"][0]["end_ms"] == 900
+    assert compact["blocks"][0]["words"][0] == {
+        "word": "hello",
+        "start_ms": 100,
+        "end_ms": 450,
+        "probability": 0.94,
+    }
+    assert compact["clips"] == [{"id": 0, "name": "lesson.wav"}]
+    assert compact["blocks"][0]["clip_id"] == 0
+
 
 def test_timeline_right_click_export_menu_emits_mms_json():
     _app = QApplication.instance() or QApplication([])
@@ -62,7 +88,7 @@ def test_timeline_right_click_export_menu_emits_mms_json():
     emitted: list[tuple] = []
     c.export_requested.connect(lambda s, e, fmt, rb: emitted.append((s, e, fmt, rb)))
 
-    # 1. Toàn timeline -> có action "Xuất mốc gốc MMS (2 câu)..."
+    # 1. Toàn timeline -> có action "Xuất mốc gốc MMS (2 câu)..." và bản gọn mới
     m_full = QMenu()
     c._fill_export_menu(m_full)
     mms_act = next((a for a in m_full.actions() if a.text().startswith("Xuất mốc gốc MMS")), None)
@@ -70,7 +96,12 @@ def test_timeline_right_click_export_menu_emits_mms_json():
     mms_act.trigger()
     assert emitted[-1] == (None, None, "mms_json", False)
 
-    # 2. Có vùng In/Out -> có submenu cho chọn dời về 00:00 hoặc giữ giờ timeline
+    compact_act = next((a for a in m_full.actions() if a.text().startswith("Xuất mốc MMS (gọn)")), None)
+    assert compact_act is not None and compact_act.isEnabled()
+    compact_act.trigger()
+    assert emitted[-1] == (None, None, "mms_json_compact", False)
+
+    # 2. Có vùng In/Out -> mỗi bản có submenu dời về 00:00 hoặc giữ giờ timeline
     m_io = QMenu()
     c._fill_export_menu(m_io, in_ms=400, out_ms=2500)
     mms_sub = next((a.menu() for a in m_io.actions() if a.text().startswith("Xuất mốc gốc MMS")), None)
@@ -80,6 +111,96 @@ def test_timeline_right_click_export_menu_emits_mms_json():
     act_zero = next(a for a in sub_acts if "00:00" in a.text())
     act_zero.trigger()
     assert emitted[-1] == (400, 2500, "mms_json", True)
+
+    compact_sub = next((a.menu() for a in m_io.actions() if a.text().startswith("Xuất mốc MMS (gọn)")), None)
+    assert compact_sub is not None
+    compact_acts = compact_sub.actions()
+    assert len(compact_acts) == 2
+    compact_zero = next(a for a in compact_acts if "00:00" in a.text())
+    compact_zero.trigger()
+    assert emitted[-1] == (400, 2500, "mms_json_compact", True)
+
+
+def test_export_mms_compact_respects_in_out_timeline_and_rebase(tmp_path, monkeypatch):
+    monkeypatch.setattr(word_timing_store, "cache_dir", lambda name: str(tmp_path / name))
+    audio_file = tmp_path / "lesson.wav"
+    audio_file.write_bytes(b"0" * 1024)
+    w1 = Word(0.50, 0.85, "hello", probability=0.94)
+    w2 = Word(0.90, 1.30, "world", probability=0.88)
+    word_timing_store.save(str(audio_file), [{"words": [w1, w2]}], source="mms")
+    blocks = [
+        SubtitleBlock.from_seconds(
+            0.30, 1.60, "hello world", words=[w1, w2], source=str(audio_file), words_source="mms"
+        ),
+    ]
+
+    timeline = SubtitleDocumentService.export_mms_timings(
+        blocks, audio_list=[str(audio_file)], in_ms=400, out_ms=1500, origin_ms=None, compact=True
+    )
+    assert timeline["origin_ms"] == 0
+    assert timeline["range_ms"] == [400, 1500]
+    assert timeline["blocks"][0]["start_ms"] == 400
+    assert timeline["blocks"][0]["end_ms"] == 1500
+    assert timeline["raw_mms_word_count"] == 2
+    assert timeline["blocks"][0]["words"][0]["start_ms"] == 500
+    assert timeline["blocks"][0]["words"][1]["end_ms"] == 1300
+
+    rebased = SubtitleDocumentService.export_mms_timings(
+        blocks, audio_list=[str(audio_file)], in_ms=400, out_ms=1500, origin_ms=400, compact=True
+    )
+    assert rebased["origin_ms"] == 400
+    assert rebased["range_ms"] == [0, 1100]
+    assert rebased["blocks"][0]["start_ms"] == 0
+    assert rebased["blocks"][0]["end_ms"] == 1100
+    assert rebased["blocks"][0]["words"][0]["start_ms"] == 100
+    assert rebased["blocks"][0]["words"][1]["end_ms"] == 900
+
+
+def test_export_mms_compact_clip_table_for_multiple_clips(tmp_path, monkeypatch):
+    from src.services.asset_service import AssetService
+
+    monkeypatch.setattr(word_timing_store, "cache_dir", lambda name: str(tmp_path / name))
+    a_file = tmp_path / "Cấu hình A - Tập 1.wav"
+    b_file = tmp_path / "Cấu hình B - Tập 2.wav"
+    a_file.write_bytes(b"0" * 1024)
+    b_file.write_bytes(b"0" * 1024)
+    word_timing_store.save(
+        str(a_file), [{"words": [Word(0.10, 0.30, "alpha"), Word(0.50, 0.70, "beta")]}], source="mms"
+    )
+    word_timing_store.save(
+        str(b_file), [{"words": [Word(0.20, 0.40, "gamma"), Word(0.60, 0.80, "delta")]}], source="mms"
+    )
+    monkeypatch.setattr(
+        AssetService,
+        "clip_windows",
+        staticmethod(lambda _paths: [(str(a_file), 1000, 1000, 1.0), (str(b_file), 2000, 1000, 1.0)]),
+    )
+    blocks = [
+        SubtitleBlock.from_seconds(
+            1.10, 1.70, "alpha beta",
+            words=[Word(1.10, 1.30, "alpha"), Word(1.50, 1.70, "beta")],
+            source=str(a_file), words_source="mms",
+        ),
+        SubtitleBlock.from_seconds(
+            2.20, 2.80, "gamma delta",
+            words=[Word(2.20, 2.40, "gamma"), Word(2.60, 2.80, "delta")],
+            source=str(b_file), words_source="mms",
+        ),
+    ]
+    payload = SubtitleDocumentService.export_mms_timings(
+        blocks, audio_list=[str(a_file), str(b_file)], in_ms=1000, out_ms=3000, origin_ms=0, compact=True
+    )
+    assert payload["block_count"] == 2
+    assert payload["raw_mms_word_count"] == 4
+    assert payload["range_ms"] == [1000, 3000]
+    assert payload["clips"] == [
+        {"id": 0, "name": "Cấu hình A - Tập 1.wav"},
+        {"id": 1, "name": "Cấu hình B - Tập 2.wav"},
+    ]
+    assert [blk["clip_id"] for blk in payload["blocks"]] == [0, 1]
+    assert [blk["start_ms"] for blk in payload["blocks"]] == [1100, 2200]
+    assert [blk["end_ms"] for blk in payload["blocks"]] == [1700, 2800]
+    assert "raw_mms_words" not in payload
 
 
 def test_project_status_persistence_and_dashboard_grayout_reopen(tmp_path):

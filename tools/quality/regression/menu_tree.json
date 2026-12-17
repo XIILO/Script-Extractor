@@ -513,7 +513,11 @@
      true
     ],
     [
-     "Xuất mốc gốc MMS (3 câu)...",
+     "Xuất mốc MMS (gọn) (3 câu)...",
+     true
+    ],
+    [
+     "Xuất mốc gốc MMS (đầy đủ) (3 câu)...",
      true
     ],
     [
@@ -625,7 +629,21 @@
      ]
     ],
     [
-     "Xuất mốc gốc MMS (1 câu)...",
+     "Xuất mốc MMS (gọn) (1 câu)...",
+     true,
+     [
+      [
+       "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
+       true
+      ],
+      [
+       "Giữ giờ timeline (câu đầu ở 0:05.000)",
+       true
+      ]
+     ]
+    ],
+    [
+     "Xuất mốc gốc MMS (đầy đủ) (1 câu)...",
      true,
      [
       [

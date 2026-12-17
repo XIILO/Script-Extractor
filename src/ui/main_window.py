@@ -3488,8 +3488,9 @@ class AppWindow(QMainWindow):
                 starts = [b.start_ms for i, b in enumerate(blocks)
                           if i in block_indices and not getattr(b, "disabled", False)]
                 origin_ms = min(starts) if starts else None
-        if fmt == "mms_json":
+        if fmt in ("mms_json", "mms_json_compact"):
             import json
+            compact = fmt == "mms_json_compact"
             media = self.media_studio.timeline_media_paths()
             payload = SubtitleDocumentService.export_mms_timings(
                 blocks,
@@ -3498,6 +3499,7 @@ class AppWindow(QMainWindow):
                 out_ms=out_ms if has_range else None,
                 block_indices=block_indices,
                 origin_ms=origin_ms,
+                compact=compact,
             )
             if not payload["blocks"]:
                 event_bus.notify.emit("warning", "Không có câu phụ đề hoạt động nào trong phạm vi này để xuất.", 2500)
@@ -3510,24 +3512,37 @@ class AppWindow(QMainWindow):
             elif block_indices is not None:
                 name += f"_chon_{payload['block_count']}cau"
             if path is None:
+                title = "Xuất mốc MMS (gọn, theo câu)" if compact else "Xuất mốc thời gian gốc MMS"
+                default_name = f"{name}_mms_gon" if compact else f"{name}_mms"
                 path, _ = QFileDialog.getSaveFileName(
-                    self, "Xuất mốc thời gian gốc MMS",
-                    export_service.unique_target(folder, f"{name}_mms", ".json"), "JSON (*.json)"
+                    self, title,
+                    export_service.unique_target(folder, default_name, ".json"), "JSON (*.json)"
                 )
                 if not path:
                     return False
             try:
                 with open(path, "w", encoding="utf-8") as f:
-                    json.dump(payload, f, ensure_ascii=False, indent=2)
+                    if compact:
+                        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+                    else:
+                        json.dump(payload, f, ensure_ascii=False, indent=2)
             except OSError as ex:
                 event_bus.notify.emit("error", f"Không ghi được tệp: {ex}", 3500)
                 return False
-            event_bus.notify.emit(
-                "success",
-                f"Đã xuất {payload['block_count']} câu ({payload['raw_mms_word_count']} từ MMS gốc) ra {os.path.basename(path)}",
-                2800,
-            )
-            self._record_export(path, export_service.KIND_SUBTITLE, "Mốc thời gian MMS (JSON)")
+            if compact:
+                notify_text = (
+                    f"Đã xuất bản gọn: {payload['block_count']} câu "
+                    f"({payload['raw_mms_word_count']} từ MMS gốc trong vùng) ra {os.path.basename(path)}"
+                )
+                record_label = "Mốc MMS gọn (theo câu)"
+            else:
+                notify_text = (
+                    f"Đã xuất {payload['block_count']} câu "
+                    f"({payload['raw_mms_word_count']} từ MMS gốc) ra {os.path.basename(path)}"
+                )
+                record_label = "Mốc thời gian MMS (JSON)"
+            event_bus.notify.emit("success", notify_text, 2800)
+            self._record_export(path, export_service.KIND_SUBTITLE, record_label)
             return True
 
         chunks = SubtitleDocumentService.export_chunks(

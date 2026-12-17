@@ -879,17 +879,36 @@ class SubtitleDocumentService:
         out_ms: Optional[int] = None,
         block_indices: Optional[Set[int]] = None,
         origin_ms: Optional[int] = None,
+        compact: bool = False,
     ) -> dict:
         """
         Xuất mốc thời gian gốc MMS từng từ (JSON) theo đúng phạm vi chọn trên timeline:
         - `blocks`: từng khối trong phạm vi kèm danh sách `words` (start_ms, end_ms, probability, words_source).
         - `raw_mms_words`: mốc từ gốc MMS lấy trực tiếp từ `word_timing_store` quy về giờ timeline (hoặc dời theo `origin_ms`).
+
+        `compact=True` (schema v2) bỏ `raw_mms_words` khỏi file, chỉ giữ `raw_mms_word_count`; gom
+        tên clip vào `clips` và tham chiếu bằng `clip_id` trên từng block. Các quy tắc lọc/cắt theo
+        vùng In/Out, rebase `origin_ms`, `range_ms` và nội dung `blocks` giữ nguyên như schema v1.
         """
         base = int(origin_ms) if origin_ms is not None else 0
         has_range = in_ms is not None and out_ms is not None
         exported_blocks: List[dict] = []
         span_lo: Optional[int] = int(in_ms) if has_range else None
         span_hi: Optional[int] = int(out_ms) if has_range else None
+        clips: List[dict] = []
+        clip_ids: dict[str, int] = {}
+
+        def _clip_id(source: str) -> Optional[int]:
+            if not compact:
+                return None
+            name = os.path.basename(str(source or "").strip())
+            if not name:
+                return None
+            key = name.casefold()
+            if key not in clip_ids:
+                clip_ids[key] = len(clips)
+                clips.append({"id": clip_ids[key], "name": name})
+            return clip_ids[key]
 
         for idx, b in enumerate(blocks):
             if _is_meta(b) or getattr(b, "disabled", False):
@@ -925,14 +944,17 @@ class SubtitleDocumentService:
                     w_item["probability"] = round(float(w.probability), 3)
                 w_rows.append(w_item)
 
-            exported_blocks.append({
+            block_entry = {
                 "index": idx + 1,
                 "start_ms": s_rel,
                 "end_ms": e_rel,
                 "text": b.text,
                 "words_source": getattr(b, "words_source", "") or "",
                 "words": w_rows,
-            })
+            }
+            if compact:
+                block_entry["clip_id"] = _clip_id(getattr(b, "source", ""))
+            exported_blocks.append(block_entry)
 
         raw_mms_words: List[dict] = []
         if audio_list and span_lo is not None and span_hi is not None:
@@ -964,10 +986,26 @@ class SubtitleDocumentService:
                         row["probability"] = round(float(w.probability), 3)
                     raw_mms_words.append(row)
 
+        range_ms = (
+            [max(0, span_lo - base), max(0, span_hi - base)]
+            if (span_lo is not None and span_hi is not None)
+            else None
+        )
+        if compact:
+            return {
+                "schema": "script_extractor_mms_timings_v2",
+                "mode": "compact",
+                "origin_ms": base,
+                "range_ms": range_ms,
+                "block_count": len(exported_blocks),
+                "raw_mms_word_count": len(raw_mms_words),
+                "clips": clips,
+                "blocks": exported_blocks,
+            }
         return {
             "schema": "script_extractor_mms_timings_v1",
             "origin_ms": base,
-            "range_ms": [max(0, span_lo - base), max(0, span_hi - base)] if (span_lo is not None and span_hi is not None) else None,
+            "range_ms": range_ms,
             "block_count": len(exported_blocks),
             "raw_mms_word_count": len(raw_mms_words),
             "blocks": exported_blocks,
