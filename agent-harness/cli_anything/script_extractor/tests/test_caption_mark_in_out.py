@@ -200,51 +200,88 @@ def test_double_click_preview_requests_edit_only_with_subtitle():
         app.processEvents()
 
 
-def test_caption_quick_edit_dialog_ctrl_enter_accepts():
+def test_inline_caption_editor_enter_commits_esc_cancels():
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QDialog
 
-    from src.ui.panels.scripteditor.panel import _CaptionTextEditDialog
+    from src.ui.panels.scripteditor.panel import _InlineCaptionEditor
 
     app = _get_app()
-    dlg = _CaptionTextEditDialog("Chữ cũ")
+    editor = _InlineCaptionEditor("Chữ cũ")
+    events = []
+    editor.edit_finished.connect(events.append)
     try:
-        dlg.show()
+        editor.show()
         app.processEvents()
-        dlg.edit.setPlainText("Chữ mới")
-        QTest.keyClick(dlg.edit, Qt.Key_Return, Qt.ControlModifier)
+        editor.setPlainText("Chữ mới")
+        QTest.keyClick(editor, Qt.Key_Return)
         app.processEvents()
-        assert dlg.result() == QDialog.Accepted
-        assert dlg.text() == "Chữ mới"
+        assert events == ["Chữ mới"]
+        assert not editor.isVisible()
     finally:
-        dlg.close()
-        dlg.deleteLater()
+        editor.deleteLater()
+        app.processEvents()
+
+    editor2 = _InlineCaptionEditor("Chữ cũ")
+    events2 = []
+    editor2.edit_finished.connect(events2.append)
+    try:
+        editor2.show()
+        app.processEvents()
+        editor2.setPlainText("Bỏ đi")
+        QTest.keyClick(editor2, Qt.Key_Escape)
+        app.processEvents()
+        assert events2 == [None]
+        assert not editor2.isVisible()
+    finally:
+        editor2.deleteLater()
+        QTest.qWait(50)
         app.processEvents()
 
 
-def test_caption_quick_edit_commit_auto_syncs_and_undo(monkeypatch):
-    from PySide6.QtWidgets import QDialog
+def test_inline_caption_editor_cancels_when_panel_closes():
+    app = _get_app()
+    studio = MediaStudioPanel()
+    editor = ScriptEditorPanel(media_studio=studio)
+    canvas = studio.audio_station.timeline_canvas
+    canvas.set_duration(4000)
+    try:
+        editor.load_blocks_direct([SubtitleBlock.from_seconds(1.0, 3.0, "Xin chào")], "Test")
+        editor._update_timeline_blocks()
+        canvas.set_position(1500)
+        app.processEvents()
+        editor._on_preview_subtitle_double_clicked(None)
+        app.processEvents()
+        inline = editor._inline_caption_editor
+        assert inline is not None
+        editor.close()
+        assert editor._inline_caption_editor is None
+        assert not inline.isVisible()
+        app.processEvents()
+        assert editor.vm.blocks[0].text == "Xin chào"
+    finally:
+        studio.close()
+        studio.deleteLater()
+        app.processEvents()
 
-    import src.ui.panels.scripteditor.panel as panel_mod
+
+def test_inline_caption_edit_auto_syncs_timeline_preview_and_undo():
+    from PySide6.QtCore import QRect
+    from PySide6.QtTest import QTest
 
     app = _get_app()
     studio = MediaStudioPanel()
     editor = ScriptEditorPanel(media_studio=studio)
     canvas = studio.audio_station.timeline_canvas
     canvas.set_duration(6000)
-
-    class FakeDialog:
-        def __init__(self, text, parent=None, anchor=None):
-            self._text = text
-
-        def exec(self):
-            return QDialog.Accepted
-
-        def text(self):
-            return "Xin chào đã sửa"
-
-    monkeypatch.setattr(panel_mod, "_CaptionTextEditDialog", FakeDialog)
     try:
+        studio.resize(1000, 600)
+        editor.resize(500, 600)
+        studio.show()
+        editor.show()
+        app.processEvents()
+        studio.audio_station.show()
+        canvas.show()
+        app.processEvents()
         blocks = [
             SubtitleBlock.from_seconds(1.0, 3.0, "Xin chào"),
             SubtitleBlock.from_seconds(3.5, 5.0, "Câu hai"),
@@ -254,9 +291,22 @@ def test_caption_quick_edit_commit_auto_syncs_and_undo(monkeypatch):
         canvas.set_position(1500)
         app.processEvents()
 
-        # Đi đường double-click preview: lấy block tại playhead rồi mở dialog.
-        editor._on_preview_subtitle_double_clicked(None)
+        # 1. Sửa inline ngay trên caption block timeline (widget con nằm đúng trên block).
+        cap_top, cap_bottom = canvas._row(canvas._active_caption_track())
+        v_dur = max(1.0, float(canvas.view_duration_ms))
+        x1 = int((1000 - canvas.view_start_ms) / v_dur * canvas.width())
+        x2 = int((3000 - canvas.view_start_ms) / v_dur * canvas.width())
+        local = QRect(x1, int(cap_top) + 2, max(40, x2 - x1), max(20, int(cap_bottom - cap_top) - 4))
+        anchor = QRect(canvas.mapToGlobal(local.topLeft()), local.size())
+        editor._on_timeline_caption_edit_requested(0, anchor)
         app.processEvents()
+        inline = editor._inline_caption_editor
+        assert inline is not None and inline.parent() is canvas and inline.isVisible()
+        assert inline.geometry().intersects(local.adjusted(-4, -4, 4, 4))
+        inline.setPlainText("Xin chào đã sửa")
+        QTest.keyClick(inline, Qt.Key_Return)
+        app.processEvents()
+        assert editor._inline_caption_editor is None
         assert editor.vm.blocks[0].text == "Xin chào đã sửa"
         assert editor.virtual_list._blocks[0].text == "Xin chào đã sửa"
         assert canvas.sub_texts[0] == "Xin chào đã sửa"
@@ -267,7 +317,24 @@ def test_caption_quick_edit_commit_auto_syncs_and_undo(monkeypatch):
         app.processEvents()
         assert editor.vm.blocks[0].text == "Xin chào"
         assert canvas.sub_texts[0] == "Xin chào"
+
+        # 2. Sửa inline ngay trên phụ đề preview (cửa sổ tool nhỏ, không phải hộp thoại).
+        preview_anchor = studio.video_preview.subtitle_anchor_rect()
+        editor._on_preview_subtitle_double_clicked(preview_anchor)
+        app.processEvents()
+        inline2 = editor._inline_caption_editor
+        assert inline2 is not None and inline2.isWindow() and inline2.isVisible()
+        assert inline2.windowFlags() & Qt.Tool
+        inline2.setPlainText("Xin chào từ preview")
+        QTest.keyClick(inline2, Qt.Key_Return)
+        app.processEvents()
+        assert editor._inline_caption_editor is None
+        assert editor.vm.blocks[0].text == "Xin chào từ preview"
+        assert canvas.sub_texts[0] == "Xin chào từ preview"
+        assert studio.video_preview._current_text == "Xin chào từ preview"
     finally:
+        if editor._inline_caption_editor is not None:
+            editor._inline_caption_editor.cancel()
         editor.close()
         studio.close()
         editor.deleteLater()

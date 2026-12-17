@@ -4,10 +4,10 @@ import re
 import time
 from typing import List, Optional
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QPlainTextEdit, QMessageBox, QFileDialog,
-    QStackedWidget, QApplication, QFrame, QDialog, QPushButton
+    QWidget, QVBoxLayout, QPlainTextEdit, QMessageBox, QFileDialog,
+    QStackedWidget, QApplication, QFrame
 )
-from PySide6.QtCore import Qt, QTimer, Signal, QEvent
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont
 
 from src.core.types import SubtitleBlock
@@ -21,67 +21,93 @@ from src.ui.components.empty_state import EmptyState
 from src.ui.components.panel_footer import PanelFooter
 from src.ui.panels.scripteditor.toolbar import ScriptEditorToolbar
 from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog
+from src.ui.theme_manager import theme
 
 
-class _CaptionTextEditDialog(QDialog):
-    """Hộp sửa nhanh chữ phụ đề khi double-click block/preview. Ctrl+Enter lưu, Esc huỷ."""
+class _InlineCaptionEditor(QPlainTextEdit):
+    """Ô sửa chữ nhỏ gọn ngay trên caption block/preview (không mở hộp thoại).
 
-    def __init__(self, text: str, parent=None, anchor=None):
+    Enter hoặc rời focus: lưu; Esc: huỷ; Shift+Enter: xuống dòng.
+    """
+
+    edit_finished = Signal(object)  # str = lưu, None = huỷ
+
+    def __init__(self, text: str, parent=None, *, preview: bool = False, font: QFont | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Sửa phụ đề")
-        self.setModal(True)
-        self.setMinimumWidth(440)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
-        self.edit = QPlainTextEdit(self)
-        self.edit.setPlainText(text or "")
-        self.edit.setMinimumHeight(96)
-        self.edit.setTabChangesFocus(True)
-        lay.addWidget(self.edit)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        self.btn_cancel = QPushButton("Huỷ", self)
-        self.btn_cancel.setToolTip("Esc")
-        self.btn_cancel.clicked.connect(self.reject)
-        self.btn_save = QPushButton("Lưu", self)
-        self.btn_save.setDefault(True)
-        self.btn_save.setToolTip("Ctrl+Enter")
-        self.btn_save.clicked.connect(self.accept)
-        row.addWidget(self.btn_cancel)
-        row.addWidget(self.btn_save)
-        lay.addLayout(row)
-        self.edit.installEventFilter(self)
-        if anchor is not None:
-            self._place(anchor)
-        QTimer.singleShot(0, self._focus_edit)
+        self._done = False
+        self.setObjectName("captionInlineEditor")
+        self.setPlainText(text or "")
+        self.setTabChangesFocus(True)
+        self.setLineWrapMode(QPlainTextEdit.WidgetWidth if preview else QPlainTextEdit.NoWrap)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.NoFrame)
+        self.document().setDocumentMargin(2)
+        if font is not None:
+            self.setFont(font)
+        self._focus_timer = QTimer(self)
+        self._focus_timer.setSingleShot(True)
+        self._focus_timer.setInterval(0)
+        self._focus_timer.timeout.connect(self._activate)
+        self._focus_timer.start()
+        if preview:
+            # Bám sát phụ đề nổi trên video: nền tối, chữ trắng, viền mảnh.
+            self.setStyleSheet(
+                "QPlainTextEdit#captionInlineEditor { background-color: rgb(12, 12, 16); color: #ffffff; "
+                f"border: 1px solid {theme.color('primary')}; border-radius: 6px; padding: 4px 8px; "
+                f"selection-background-color: {theme.color('primary')}; "
+                f"selection-color: {theme.color('on_primary')}; }}"
+            )
+        else:
+            self.setStyleSheet(
+                "QPlainTextEdit#captionInlineEditor { "
+                f"background-color: {theme.color('surface')}; color: {theme.color('text')}; "
+                f"border: 1px solid {theme.color('primary')}; border-radius: 4px; padding: 1px 4px; "
+                f"selection-background-color: {theme.color('primary')}; "
+                f"selection-color: {theme.color('on_primary')}; }}"
+            )
 
-    def _focus_edit(self):
-        self.edit.setFocus()
-        self.edit.selectAll()
-
-    def eventFilter(self, obj, event):
-        if obj is self.edit and event.type() == QEvent.KeyPress:
-            if event.key() in (Qt.Key_Return, Qt.Key_Enter) and (event.modifiers() & Qt.ControlModifier):
-                self.accept()
-                return True
-        return super().eventFilter(obj, event)
-
-    def _place(self, anchor):
-        self.adjustSize()
-        screen = QApplication.screenAt(anchor.center()) or QApplication.primaryScreen()
-        if screen is None:
+    def _activate(self):
+        if self._done:
             return
-        avail = screen.availableGeometry()
-        x = anchor.center().x() - self.width() // 2
-        y = anchor.bottom() + 8
-        if y + self.height() > avail.bottom():
-            y = max(avail.top(), anchor.top() - self.height() - 8)
-        x = max(avail.left() + 8, min(x, avail.right() - self.width() - 8))
-        self.move(int(x), int(y))
+        self.setFocus(Qt.OtherFocusReason)
+        self.selectAll()
+        self.ensureCursorVisible()
 
-    def text(self) -> str:
-        return self.edit.toPlainText()
+    def _finish(self, text):
+        if self._done:
+            return
+        self._done = True
+        self._focus_timer.stop()
+        self.hide()
+        self.edit_finished.emit(text)
+
+    def commit(self):
+        if not self._done:
+            self._finish(self.toPlainText())
+
+    def cancel(self):
+        if not self._done:
+            self._done = True
+            self._focus_timer.stop()
+            self.hide()
+            self.edit_finished.emit(None)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.cancel()
+            event.accept()
+            return
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not (event.modifiers() & Qt.ShiftModifier):
+            self.commit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if not self._done:
+            self.commit()
 
 
 class ScriptEditorPanel(QWidget):
@@ -107,6 +133,8 @@ class ScriptEditorPanel(QWidget):
         self._doc_sync_timer.setSingleShot(True)
         self._doc_sync_timer.setInterval(250)
         self._doc_sync_timer.timeout.connect(self._sync_blocks_from_doc_editor)
+        self._inline_caption_editor = None
+        self._inline_edit_idx = -1
 
         self._build_ui()
         self._bind_view_model()
@@ -873,6 +901,92 @@ class ScriptEditorPanel(QWidget):
             return -1
         return full_idx
 
+    def _inline_editor_geometry(self, anchor, preview: bool) -> tuple[int, int, int, int]:
+        """Vị trí ô sửa inline: bám sát block trên timeline hoặc hộp phụ đề trên preview."""
+        if preview:
+            preview_widget = getattr(self.media_studio, "video_preview", None)
+            if anchor is None and preview_widget is not None:
+                anchor = preview_widget.subtitle_anchor_rect()
+            if anchor is None:
+                return 0, 0, 280, 40
+            w = max(int(anchor.width()) + 16, 260)
+            h = max(int(anchor.height()) + 10, 40)
+            x = int(anchor.center().x()) - w // 2
+            y = int(anchor.top()) - 4
+            screen = QApplication.screenAt(anchor.center()) or QApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                w = min(w, max(200, avail.width() - 16))
+                x = max(avail.left() + 8, min(x, avail.right() - w - 8))
+                if y + h > avail.bottom():
+                    y = max(avail.top() + 8, int(anchor.top()) - h - 8)
+                y = max(avail.top() + 8, y)
+            return int(x), int(y), int(w), int(h)
+        canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
+        if canvas is None or anchor is None:
+            return 0, 0, 160, 30
+        local = canvas.mapFromGlobal(anchor.topLeft())
+        x = max(2, int(local.x()) - 2)
+        y = max(2, int(local.y()) - 2)
+        w = max(int(anchor.width()) + 4, 160)
+        h = max(int(anchor.height()) + 8, 30)
+        if canvas.width() > 0:
+            w = min(w, max(160, canvas.width() - x - 4))
+        if canvas.height() > 0 and y + h > canvas.height():
+            y = max(2, canvas.height() - h - 2)
+        return x, y, w, h
+
+    def _start_inline_caption_edit(self, full_idx: int, anchor=None, *, preview: bool):
+        if not (0 <= full_idx < len(self.vm.blocks)):
+            return
+        if self._inline_caption_editor is not None:
+            self._inline_caption_editor.commit()
+        blk = self.vm.blocks[full_idx]
+        x, y, w, h = self._inline_editor_geometry(anchor, preview)
+        if preview:
+            preview_widget = getattr(self.media_studio, "video_preview", None)
+            font = QFont(preview_widget.font() if preview_widget is not None else self.font())
+            font.setWeight(QFont.Weight.Medium)
+            px = int(round((preview_widget.height() if preview_widget is not None else 360) * 0.032))
+            font.setPixelSize(max(12, min(22, px)))
+            editor = _InlineCaptionEditor(blk.text, self.window() or self, preview=True, font=font)
+            editor.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint)
+            editor.setAttribute(Qt.WA_ShowWithoutActivating, False)
+            editor.setGeometry(x, y, w, h)
+            editor.edit_finished.connect(self._on_inline_caption_finished)
+            self._inline_caption_editor = editor
+            self._inline_edit_idx = full_idx
+            editor.show()
+            editor.raise_()
+            editor.activateWindow()
+        else:
+            canvas = self.media_studio.audio_station.timeline_canvas
+            font = QFont(getattr(canvas, "_font_cap", self.font()))
+            px = font.pixelSize()
+            font.setPixelSize(max(11, px if px > 0 else 11))
+            font.setWeight(QFont.Weight.Medium)
+            editor = _InlineCaptionEditor(blk.text, canvas, preview=False, font=font)
+            editor.setGeometry(x, y, w, h)
+            editor.edit_finished.connect(self._on_inline_caption_finished)
+            self._inline_caption_editor = editor
+            self._inline_edit_idx = full_idx
+            editor.show()
+            editor.raise_()
+
+    def _on_inline_caption_finished(self, text):
+        editor = self._inline_caption_editor
+        idx = self._inline_edit_idx
+        self._inline_caption_editor = None
+        self._inline_edit_idx = -1
+        if editor is not None:
+            try:
+                editor.edit_finished.disconnect(self._on_inline_caption_finished)
+            except (RuntimeError, TypeError):
+                pass
+            editor.deleteLater()
+        if text is not None and idx != -1:
+            self._commit_caption_text_edit(idx, text)
+
     def _on_preview_subtitle_double_clicked(self, anchor=None):
         canvas = getattr(getattr(self.media_studio, "audio_station", None), "timeline_canvas", None)
         if canvas is None:
@@ -885,7 +999,9 @@ class ScriptEditorPanel(QWidget):
         if idx != -1 and canvas._is_block_locked(idx):
             event_bus.notify.emit("warning", "Câu phụ đề đang khoá — không thể sửa chữ.", 2200)
             return
-        self._on_timeline_caption_edit_requested(idx, anchor)
+        full_idx = self._caption_edit_target(idx)
+        if full_idx != -1:
+            self._start_inline_caption_edit(full_idx, anchor, preview=True)
 
     def _on_timeline_caption_edit_requested(self, clean_index: int, anchor=None):
         if clean_index < 0:
@@ -893,14 +1009,22 @@ class ScriptEditorPanel(QWidget):
         full_idx = self._caption_edit_target(clean_index)
         if full_idx == -1:
             return
-        blk = self.vm.blocks[full_idx]
-        dialog = _CaptionTextEditDialog(blk.text, self.window() or self, anchor)
-        if dialog.exec() != QDialog.Accepted:
-            return
-        self._commit_caption_text_edit(full_idx, dialog.text())
+        self._start_inline_caption_edit(full_idx, anchor, preview=False)
+
+    def _cancel_inline_caption_edit(self):
+        if self._inline_caption_editor is not None:
+            self._inline_caption_editor.cancel()
+
+    def hideEvent(self, event):
+        self._cancel_inline_caption_edit()
+        super().hideEvent(event)
+
+    def closeEvent(self, event):
+        self._cancel_inline_caption_edit()
+        super().closeEvent(event)
 
     def _commit_caption_text_edit(self, full_idx: int, new_text: str) -> bool:
-        """Ghi chữ sửa từ overlay vào ViewModel rồi đồng bộ kịch bản/timeline/preview."""
+        """Ghi chữ sửa từ ô inline vào ViewModel rồi đồng bộ kịch bản/timeline/preview."""
         if not (0 <= full_idx < len(self.vm.blocks)):
             return False
         blk = self.vm.blocks[full_idx]
