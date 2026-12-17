@@ -3545,10 +3545,19 @@ class AppWindow(QMainWindow):
             self._record_export(path, export_service.KIND_SUBTITLE, record_label)
             return True
 
-        chunks = SubtitleDocumentService.export_chunks(
-            blocks, in_ms if has_range else None, out_ms if has_range else None, block_indices, origin_ms)
+        word_srt = fmt == "srt_words"
+        if word_srt:
+            chunks, fallback_blocks = SubtitleDocumentService.export_word_chunks(
+                blocks, in_ms if has_range else None, out_ms if has_range else None, block_indices, origin_ms)
+        else:
+            fallback_blocks = 0
+            chunks = SubtitleDocumentService.export_chunks(
+                blocks, in_ms if has_range else None, out_ms if has_range else None, block_indices, origin_ms)
         if not chunks:
-            event_bus.notify.emit("warning", "Không có câu phụ đề hoạt động nào trong phạm vi này để xuất.", 2500)
+            if word_srt:
+                event_bus.notify.emit("warning", "Không có mốc từng từ nào trong phạm vi này để xuất.", 3000)
+            else:
+                event_bus.notify.emit("warning", "Không có câu phụ đề hoạt động nào trong phạm vi này để xuất.", 2500)
             return False
         media = self.media_studio.timeline_media_paths()
         folder = self._project_export_dir(export_service.KIND_SUBTITLE) or (
@@ -3557,22 +3566,47 @@ class AppWindow(QMainWindow):
         if in_ms is not None and out_ms is not None:
             name += f"_{in_ms / 1000:.1f}s-{out_ms / 1000:.1f}s"
         elif block_indices is not None:
-            name += f"_chon_{len(chunks)}cau"
+            name += f"_chon_{len(block_indices) if word_srt else len(chunks)}cau"
         if path is None:
+            if word_srt:
+                dialog_title = "Xuất SRT từng từ (MMS)"
+                default_name = f"{name}_mms_words"
+                file_ext = ".srt"
+                file_filter = "SRT (*.srt)"
+            else:
+                dialog_title = "Xuất phụ đề"
+                default_name = name
+                file_ext = f".{fmt}"
+                file_filter = f"{fmt.upper()} (*.{fmt})"
             path, _ = QFileDialog.getSaveFileName(
-                self, "Xuất phụ đề", export_service.unique_target(folder, name, f".{fmt}"),
-                f"{fmt.upper()} (*.{fmt})")
+                self, dialog_title, export_service.unique_target(folder, default_name, file_ext), file_filter)
             if not path:
                 return False
         try:
             with open(path, "w", encoding="utf-8") as f:
                 # Chỉ ghi các câu phụ đề: marker/ghi chú là dữ liệu biên tập của project, không chèn vào tệp phụ đề
-                getattr(SubtitleFormatter, f"to_{fmt}")(f, chunks)
+                getattr(SubtitleFormatter, "to_srt" if word_srt else f"to_{fmt}")(f, chunks)
         except OSError as ex:
             event_bus.notify.emit("error", f"Không ghi được tệp: {ex}", 3500)
             return False
-        event_bus.notify.emit("success", f"Đã xuất {len(chunks)} câu ra {os.path.basename(path)}", 2500)
-        self._record_export(path, export_service.KIND_SUBTITLE, f"Phụ đề {fmt.upper()}")
+        if word_srt:
+            if fallback_blocks:
+                event_bus.notify.emit(
+                    "warning",
+                    f"Đã xuất {len(chunks)} cue (SRT từng từ) ra {os.path.basename(path)}; "
+                    f"{fallback_blocks} câu không có mốc từng từ được giữ nguyên thành 1 cue.",
+                    4500,
+                )
+            else:
+                event_bus.notify.emit(
+                    "success",
+                    f"Đã xuất {len(chunks)} từ (SRT từng từ) ra {os.path.basename(path)}",
+                    2500,
+                )
+            self._record_export(path, export_service.KIND_SUBTITLE, "SRT từng từ (MMS)")
+        else:
+            event_bus.notify.emit("success", f"Đã xuất {len(chunks)} câu ra {os.path.basename(path)}", 2500)
+            self._record_export(path, export_service.KIND_SUBTITLE, f"Phụ đề {fmt.upper()}")
         return True
 
     def _region_generate_options(self):

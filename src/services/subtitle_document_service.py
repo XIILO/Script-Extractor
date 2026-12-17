@@ -872,6 +872,81 @@ class SubtitleDocumentService:
         return chunks
 
     @staticmethod
+    def export_word_chunks(
+        blocks: List[SubtitleBlock],
+        in_ms: Optional[int] = None,
+        out_ms: Optional[int] = None,
+        block_indices: Optional[Set[int]] = None,
+        origin_ms: Optional[int] = None,
+    ) -> Tuple[List[dict], int]:
+        """Các cue SRT từng từ (mỗi từ một cue) theo đúng block/chữ người dùng đang thấy.
+
+        Cùng quy tắc chọn khối và cắt vùng In/Out như `export_chunks`, nhưng mỗi word của block
+        thành một cue riêng; mốc từ được cắt gọn trong [in_ms, out_ms] và dời theo `origin_ms`.
+        Không tự bịa mốc từ: block không có word mốc (hoặc không có word nào trong vùng) được giữ
+        nguyên thành một cue block-level và đếm vào giá trị thứ hai để UI cảnh báo.
+        Trả về (chunks, fallback_block_count).
+        """
+        base = int(origin_ms) if origin_ms is not None else 0
+        has_range = in_ms is not None and out_ms is not None
+        chunks: List[dict] = []
+        fallback_blocks = 0
+
+        for idx, b in enumerate(blocks):
+            if _is_meta(b) or getattr(b, "disabled", False):
+                continue
+            if block_indices is not None and idx not in block_indices:
+                continue
+
+            s_cut, e_cut = b.start_ms, b.end_ms
+            if has_range:
+                if e_cut <= in_ms or s_cut >= out_ms:
+                    continue
+                s_cut, e_cut = max(s_cut, int(in_ms)), min(e_cut, int(out_ms))
+                if e_cut - s_cut < 20:
+                    continue
+
+            emitted = False
+            for w in (b.words or []):
+                token = (w.word or "").strip()
+                if not token:
+                    continue
+                try:
+                    ws = int(round(float(w.start) * 1000.0))
+                    we = int(round(float(w.end) * 1000.0))
+                except (TypeError, ValueError):
+                    continue
+                if has_range:
+                    if we <= in_ms or ws >= out_ms:
+                        continue
+                    ws = max(ws, int(in_ms))
+                    we = min(we, int(out_ms))
+                if we <= ws:
+                    continue
+                s_rel, e_rel = max(0, ws - base), max(0, we - base)
+                if e_rel <= s_rel:
+                    continue
+                chunks.append({
+                    "start": s_rel / 1000.0,
+                    "end": e_rel / 1000.0,
+                    "text": token,
+                })
+                emitted = True
+            if not emitted:
+                block_text = (b.text or "").strip()
+                s_rel, e_rel = max(0, s_cut - base), max(0, e_cut - base)
+                if block_text and e_rel > s_rel:
+                    fallback_blocks += 1
+                    chunks.append({
+                        "start": s_rel / 1000.0,
+                        "end": e_rel / 1000.0,
+                        "text": block_text,
+                    })
+
+        chunks.sort(key=lambda c: c["start"])
+        return chunks, fallback_blocks
+
+    @staticmethod
     def export_mms_timings(
         blocks: List[SubtitleBlock],
         audio_list: Optional[List[str]] = None,

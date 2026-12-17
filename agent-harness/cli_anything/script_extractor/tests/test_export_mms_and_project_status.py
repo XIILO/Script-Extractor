@@ -96,10 +96,11 @@ def test_timeline_right_click_export_menu_emits_mms_json():
     mms_act.trigger()
     assert emitted[-1] == (None, None, "mms_json", False)
 
-    compact_act = next((a for a in m_full.actions() if a.text().startswith("Xuất mốc MMS (gọn)")), None)
-    assert compact_act is not None and compact_act.isEnabled()
-    compact_act.trigger()
-    assert emitted[-1] == (None, None, "mms_json_compact", False)
+    word_srt_act = next((a for a in m_full.actions() if a.text().startswith("Xuất SRT từng từ (MMS)")), None)
+    assert word_srt_act is not None and word_srt_act.isEnabled()
+    word_srt_act.trigger()
+    assert emitted[-1] == (None, None, "srt_words", False)
+    assert not any("Xuất mốc MMS (gọn)" in a.text() for a in m_full.actions())
 
     # 2. Có vùng In/Out -> mỗi bản có submenu dời về 00:00 hoặc giữ giờ timeline
     m_io = QMenu()
@@ -112,13 +113,63 @@ def test_timeline_right_click_export_menu_emits_mms_json():
     act_zero.trigger()
     assert emitted[-1] == (400, 2500, "mms_json", True)
 
-    compact_sub = next((a.menu() for a in m_io.actions() if a.text().startswith("Xuất mốc MMS (gọn)")), None)
-    assert compact_sub is not None
-    compact_acts = compact_sub.actions()
-    assert len(compact_acts) == 2
-    compact_zero = next(a for a in compact_acts if "00:00" in a.text())
-    compact_zero.trigger()
-    assert emitted[-1] == (400, 2500, "mms_json_compact", True)
+    word_sub = next((a.menu() for a in m_io.actions() if a.text().startswith("Xuất SRT từng từ (MMS)")), None)
+    assert word_sub is not None
+    word_acts = word_sub.actions()
+    assert len(word_acts) == 2
+    word_zero = next(a for a in word_acts if "00:00" in a.text())
+    word_zero.trigger()
+    assert emitted[-1] == (400, 2500, "srt_words", True)
+
+
+def test_export_word_chunks_clips_in_out_and_reports_missing_blocks():
+    from io import StringIO
+
+    from src.processors.subtitle_formatter import SubtitleFormatter
+
+    blocks = [
+        SubtitleBlock.from_seconds(
+            0.30, 1.60, "hello, world! again",
+            words=[Word(0.35, 0.55, "hello,"), Word(0.90, 1.30, "world!"), Word(1.45, 1.70, "again")],
+            words_source="mms",
+        ),
+        SubtitleBlock.from_seconds(1.20, 1.40, "no word timings", words=None),
+        SubtitleBlock.from_seconds(0.80, 0.90, "disabled", words=[Word(0.80, 0.90, "x")]),
+    ]
+    blocks[2].disabled = True
+
+    chunks, fallback_blocks = SubtitleDocumentService.export_word_chunks(
+        blocks, in_ms=400, out_ms=1500, origin_ms=400
+    )
+    assert fallback_blocks == 1
+    assert chunks == [
+        {"start": 0.0, "end": 0.15, "text": "hello,"},
+        {"start": 0.5, "end": 0.9, "text": "world!"},
+        {"start": 0.8, "end": 1.0, "text": "no word timings"},
+        {"start": 1.05, "end": 1.1, "text": "again"},
+    ]
+
+    buf = StringIO()
+    SubtitleFormatter.to_srt(buf, chunks)
+    srt = buf.getvalue()
+    assert "00:00:00,000 --> 00:00:00,150" in srt
+    assert "hello," in srt and "world!" in srt and "again" in srt
+    assert "no word timings" in srt
+
+    timeline_chunks, timeline_fallback = SubtitleDocumentService.export_word_chunks(
+        blocks, in_ms=400, out_ms=1500, origin_ms=None
+    )
+    assert timeline_fallback == 1
+    assert timeline_chunks[0] == {"start": 0.4, "end": 0.55, "text": "hello,"}
+    assert timeline_chunks[-1] == {"start": 1.45, "end": 1.5, "text": "again"}
+
+    # Không có vùng In/Out và không rebase: giữ giờ timeline gốc.
+    full_chunks, full_fallback = SubtitleDocumentService.export_word_chunks(
+        blocks, block_indices={0}, origin_ms=None
+    )
+    assert full_fallback == 0
+    assert full_chunks[0]["start"] == 0.35
+    assert full_chunks[-1]["end"] == 1.70
 
 
 def test_export_mms_compact_respects_in_out_timeline_and_rebase(tmp_path, monkeypatch):

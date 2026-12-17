@@ -3925,7 +3925,7 @@ class VisualTimelineCanvas(QWidget):
                     sub.addAction(text, lambda rb=rebase, f=fmt: emit_caption_export(f, rb))
 
             _add_caption_format_menu(f"Xuất SRT{cap_state}...", "srt", icon_cap)
-            _add_caption_format_menu(f"Xuất mốc MMS (gọn){cap_state}...", "mms_json_compact", icon_mms)
+            _add_caption_format_menu(f"Xuất SRT từng từ (MMS){cap_state}...", "srt_words", icon_mms)
             _add_caption_format_menu(f"Xuất mốc gốc MMS (đầy đủ){cap_state}...", "mms_json", icon_mms)
 
         active_clips: list[dict] = []
