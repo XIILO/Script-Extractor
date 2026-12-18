@@ -509,16 +509,18 @@
    true,
    [
     [
-     "Xuất SRT (3 câu)...",
-     true
-    ],
-    [
-     "Xuất SRT từng từ (MMS) (3 câu)...",
-     true
-    ],
-    [
-     "Xuất mốc gốc MMS (đầy đủ) (3 câu)...",
-     true
+     "Xuất SRT",
+     true,
+     [
+      [
+       "SRT thường (3 câu)...",
+       true
+      ],
+      [
+       "SRT từng từ (MMS) (3 câu)...",
+       true
+      ]
+     ]
     ],
     [
      "Xuất Video...",
@@ -615,44 +617,36 @@
    true,
    [
     [
-     "Xuất SRT (1 câu)...",
+     "Xuất SRT",
      true,
      [
       [
-       "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
-       true
+       "SRT thường (1 câu)...",
+       true,
+       [
+        [
+         "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
+         true
+        ],
+        [
+         "Giữ giờ timeline (câu đầu ở 0:05.000)",
+         true
+        ]
+       ]
       ],
       [
-       "Giữ giờ timeline (câu đầu ở 0:05.000)",
-       true
-      ]
-     ]
-    ],
-    [
-     "Xuất SRT từng từ (MMS) (1 câu)...",
-     true,
-     [
-      [
-       "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
-       true
-      ],
-      [
-       "Giữ giờ timeline (câu đầu ở 0:05.000)",
-       true
-      ]
-     ]
-    ],
-    [
-     "Xuất mốc gốc MMS (đầy đủ) (1 câu)...",
-     true,
-     [
-      [
-       "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
-       true
-      ],
-      [
-       "Giữ giờ timeline (câu đầu ở 0:05.000)",
-       true
+       "SRT từng từ (MMS) (1 câu)...",
+       true,
+       [
+        [
+         "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)",
+         true
+        ],
+        [
+         "Giữ giờ timeline (câu đầu ở 0:05.000)",
+         true
+        ]
+       ]
       ]
      ]
     ],

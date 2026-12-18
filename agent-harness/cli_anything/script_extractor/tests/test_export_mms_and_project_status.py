@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Unit tests cho Xuất mốc gốc MMS trên menu chuột phải & nút Done / In progress ở thẻ dự án Home."""
+"""Unit tests cho cascade Xuất SRT trên menu chuột phải, xuất mốc MMS (API) & nút Done / In progress ở thẻ dự án Home."""
 from __future__ import annotations
 
 import os
@@ -77,7 +77,16 @@ def test_export_mms_timings_includes_block_and_raw_mms_words(tmp_path, monkeypat
     assert compact["blocks"][0]["clip_id"] == 0
 
 
-def test_timeline_right_click_export_menu_emits_mms_json():
+def _walk_menu_actions(menu: QMenu):
+    for act in menu.actions():
+        if act.isSeparator():
+            continue
+        yield act
+        if act.menu() is not None:
+            yield from _walk_menu_actions(act.menu())
+
+
+def test_timeline_right_click_export_menu_cascades_srt_without_mms():
     _app = QApplication.instance() or QApplication([])
     c = VisualTimelineCanvas()
     c.sequence.audio_main.clips = [{"path": "a.mp4", "start_ms": 0, "end_ms": 10_000, "has_video": True, "has_audio": True}]
@@ -88,38 +97,77 @@ def test_timeline_right_click_export_menu_emits_mms_json():
     emitted: list[tuple] = []
     c.export_requested.connect(lambda s, e, fmt, rb: emitted.append((s, e, fmt, rb)))
 
-    # 1. Toàn timeline -> có action "Xuất mốc gốc MMS (2 câu)..." và bản gọn mới
+    # 1. Toàn timeline: một nhánh "Xuất SRT" chứa đúng 2 format; không còn MMS gốc.
     m_full = QMenu()
     c._fill_export_menu(m_full)
-    mms_act = next((a for a in m_full.actions() if a.text().startswith("Xuất mốc gốc MMS")), None)
-    assert mms_act is not None and mms_act.isEnabled()
-    mms_act.trigger()
-    assert emitted[-1] == (None, None, "mms_json", False)
+    srt_roots = [a for a in m_full.actions() if a.text() == "Xuất SRT"]
+    assert len(srt_roots) == 1 and srt_roots[0].menu() is not None
+    srt_menu = srt_roots[0].menu()
+    assert [a.text().split(" (")[0] for a in srt_menu.actions()] == ["SRT thường", "SRT từng từ"]
+    assert not any("MMS gốc" in a.text() for a in _walk_menu_actions(m_full))
 
-    word_srt_act = next((a for a in m_full.actions() if a.text().startswith("Xuất SRT từng từ (MMS)")), None)
-    assert word_srt_act is not None and word_srt_act.isEnabled()
-    word_srt_act.trigger()
+    normal_act = next(a for a in srt_menu.actions() if a.text().startswith("SRT thường"))
+    word_act = next(a for a in srt_menu.actions() if a.text().startswith("SRT từng từ (MMS)"))
+    assert normal_act.isEnabled() and word_act.isEnabled()
+    normal_act.trigger()
+    assert emitted[-1] == (None, None, "srt", False)
+    word_act.trigger()
     assert emitted[-1] == (None, None, "srt_words", False)
-    assert not any("Xuất mốc MMS (gọn)" in a.text() for a in m_full.actions())
 
-    # 2. Có vùng In/Out -> mỗi bản có submenu dời về 00:00 hoặc giữ giờ timeline
+    # 2. Có vùng In/Out: mỗi format rẽ nhánh mốc giờ, vẫn cùng một nhóm Xuất SRT.
     m_io = QMenu()
     c._fill_export_menu(m_io, in_ms=400, out_ms=2500)
-    mms_sub = next((a.menu() for a in m_io.actions() if a.text().startswith("Xuất mốc gốc MMS")), None)
-    assert mms_sub is not None
-    sub_acts = mms_sub.actions()
-    assert len(sub_acts) == 2
-    act_zero = next(a for a in sub_acts if "00:00" in a.text())
-    act_zero.trigger()
-    assert emitted[-1] == (400, 2500, "mms_json", True)
-
-    word_sub = next((a.menu() for a in m_io.actions() if a.text().startswith("Xuất SRT từng từ (MMS)")), None)
-    assert word_sub is not None
-    word_acts = word_sub.actions()
-    assert len(word_acts) == 2
-    word_zero = next(a for a in word_acts if "00:00" in a.text())
+    srt_root = next(a for a in m_io.actions() if a.text() == "Xuất SRT")
+    normal_sub = next(a for a in srt_root.menu().actions() if a.text().startswith("SRT thường")).menu()
+    word_sub = next(a for a in srt_root.menu().actions() if a.text().startswith("SRT từng từ (MMS)")).menu()
+    assert normal_sub is not None and word_sub is not None
+    assert len(normal_sub.actions()) == 2 and len(word_sub.actions()) == 2
+    normal_zero = next(a for a in normal_sub.actions() if "00:00" in a.text())
+    normal_zero.trigger()
+    assert emitted[-1] == (400, 2500, "srt", True)
+    word_zero = next(a for a in word_sub.actions() if "00:00" in a.text())
     word_zero.trigger()
     assert emitted[-1] == (400, 2500, "srt_words", True)
+
+
+def test_caption_block_menu_single_srt_cascade_without_duplicates_or_mms():
+    _app = QApplication.instance() or QApplication([])
+    c = VisualTimelineCanvas()
+    c.sub_blocks = [(500, 1500), (2000, 3000)]
+    c.sub_disabled = []
+    c.duration_ms = 5000
+    c.resize(1000, 300)
+    c._set_selection([], {0})
+
+    timeline_emitted: list[tuple] = []
+    blocks_emitted: list[tuple] = []
+    c.export_requested.connect(lambda s, e, fmt, rb: timeline_emitted.append((s, e, fmt, rb)))
+    c.export_blocks_requested.connect(lambda idx, fmt, rb: blocks_emitted.append((idx, fmt, rb)))
+
+    cap_top, cap_bottom = c._row(c._active_caption_track())
+    menu = QMenu()
+    c._populate_central_menu(
+        menu,
+        x=100, y=int((cap_top + cap_bottom) / 2), click_ms=1000,
+        track=c._active_caption_track(), hit=None, block_idx=0, hit_marker=None, in_active_io=False,
+    )
+
+    export_roots = [a for a in menu.actions() if a.text().startswith("Xuất")]
+    assert len(export_roots) == 1 and export_roots[0].text() == "Xuất SRT"
+    srt_menu = export_roots[0].menu()
+    assert [a.text() for a in srt_menu.actions()] == ["SRT thường", "SRT từng từ (MMS)"]
+    assert not any("MMS gốc" in a.text() for a in _walk_menu_actions(menu))
+
+    for idx, fmt_act in enumerate(srt_menu.actions()):
+        fmt = ("srt", "srt_words")[idx]
+        fmt_menu = fmt_act.menu()
+        assert [a.text() for a in fmt_menu.actions()] == ["Đang chọn (1 câu)", "Toàn bộ (2 câu)"]
+        sel_sub = fmt_menu.actions()[0].menu()
+        assert sel_sub is not None and len(sel_sub.actions()) == 2
+        next(a for a in sel_sub.actions() if "00:00" in a.text()).trigger()
+        assert blocks_emitted[-1] == ({0}, fmt, True)
+        fmt_menu.actions()[1].trigger()
+        assert timeline_emitted[-1] == (None, None, fmt, False)
 
 
 def test_export_word_chunks_clips_in_out_and_reports_missing_blocks():

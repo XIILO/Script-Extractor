@@ -3869,6 +3869,62 @@ class VisualTimelineCanvas(QWidget):
         )
         return exp_menu
 
+    def _add_caption_srt_export_menu(self, parent_menu, blocks):
+        """Cascade Xuất SRT cho khối phụ đề: format → phạm vi → mốc giờ.
+
+        Chỉ một nhóm Xuất SRT; mỗi cặp (format, phạm vi) xuất hiện đúng một lần, không có MMS gốc.
+        """
+        from PySide6.QtWidgets import QMenu
+        from src.ui.icons import get_icon
+
+        selected = set(blocks)
+        sel_cnt = self._active_caption_count(block_indices=selected)
+        all_cnt = self._active_caption_count()
+        first_ms = self._first_caption_ms(block_indices=selected)
+        sel_label = f"Đang chọn ({sel_cnt} câu)" if sel_cnt else "Đang chọn (đang tắt)"
+        all_label = f"Toàn bộ ({all_cnt} câu)" if all_cnt else "Toàn bộ (đang tắt)"
+        active_bg = bool(sel_cnt or all_cnt)
+        root = QMenu("Xuất SRT", parent_menu)
+        root.setIcon(get_icon("file_text", "primary" if active_bg else "text_secondary"))
+        root.setEnabled(active_bg)
+        parent_menu.addMenu(root)
+
+        def emit_selected(fmt, rebase):
+            self._caption_rebase_pref = rebase
+            self.export_blocks_requested.emit(set(blocks), fmt, rebase)
+
+        def emit_all(fmt):
+            self.export_requested.emit(None, None, fmt, False)
+
+        def add_scope_actions(fmt_menu, fmt):
+            if first_ms is not None:
+                sel_menu = QMenu(sel_label, fmt_menu)
+                sel_menu.setEnabled(sel_cnt > 0)
+                fmt_menu.addMenu(sel_menu)
+                options = [
+                    (True, "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)"),
+                    (False, f"Giữ giờ timeline (câu đầu ở {self._fmt_ms(first_ms)})"),
+                ]
+                pref = getattr(self, "_caption_rebase_pref", True)
+                options.sort(key=lambda o: o[0] != pref)
+                for rebase, text in options:
+                    sel_menu.addAction(text, lambda rb=rebase, f=fmt: emit_selected(f, rb))
+            else:
+                act = fmt_menu.addAction(sel_label, lambda f=fmt: emit_selected(f, True))
+                act.setEnabled(False)
+            act_all = fmt_menu.addAction(all_label, lambda f=fmt: emit_all(f))
+            act_all.setEnabled(all_cnt > 0)
+
+        for fmt, label, icon_name in (
+            ("srt", "SRT thường", "file_text"),
+            ("srt_words", "SRT từng từ (MMS)", "sparkles"),
+        ):
+            fmt_menu = QMenu(label, root)
+            fmt_menu.setIcon(get_icon(icon_name, "primary" if active_bg else "text_secondary"))
+            root.addMenu(fmt_menu)
+            add_scope_actions(fmt_menu, fmt)
+        return root
+
     def _fill_export_menu(
         self,
         exp_menu,
@@ -3880,7 +3936,7 @@ class VisualTimelineCanvas(QWidget):
         include_captions: bool = True,
         include_media: bool = True,
     ):
-        """Đổ đúng 4 lựa chọn: Phụ đề (SRT) · Video · Audio (cascade) · Toàn bộ (Video + SRT khớp)."""
+        """Đổ các nhóm xuất: SRT (cascade thường/từng từ) · Video · Audio · Toàn bộ (Video + SRT khớp)."""
         from PySide6.QtWidgets import QMenu
         from src.ui.icons import get_icon
 
@@ -3901,21 +3957,21 @@ class VisualTimelineCanvas(QWidget):
                     self.export_requested.emit(in_ms, out_ms, fmt, rebase)
 
             # Xuất 1 phần (vùng / câu chọn) thì cho chọn mốc giờ, nhãn ghi giờ thật của câu đầu để khỏi phải đoán.
-            # Toàn bộ timeline thì 2 cách như nhau nên chỉ 1 mục. Lựa chọn lần trước đứng đầu (nhớ trong phiên).
+            # Gói cả SRT thường và SRT từng từ vào MỘT nhánh "Xuất SRT" để menu gọn, không lặp lựa chọn.
             partial = block_indices is not None or (in_ms is not None and out_ms is not None)
             first_ms = self._first_caption_ms(in_ms=in_ms, out_ms=out_ms, block_indices=block_indices) if partial else None
             icon_cap = get_icon("file_text", "primary" if can_cap else "text_secondary")
-            icon_mms = get_icon("sparkles", "primary" if can_cap else "text_secondary")
+            icon_word = get_icon("sparkles", "primary" if can_cap else "text_secondary")
 
-            def _add_caption_format_menu(label: str, fmt: str, icon):
+            def _add_srt_format(parent, label: str, fmt: str, icon):
                 if not partial or first_ms is None:
-                    act = exp_menu.addAction(icon, label, lambda f=fmt: emit_caption_export(f, partial))
+                    act = parent.addAction(icon, label, lambda f=fmt: emit_caption_export(f, partial))
                     act.setEnabled(can_cap)
                     return
-                sub = QMenu(label, exp_menu)
+                sub = QMenu(label, parent)
                 sub.setIcon(icon)
                 sub.setEnabled(can_cap)
-                exp_menu.addMenu(sub)
+                parent.addMenu(sub)
                 options = [
                     (True, "Bắt đầu từ 00:00 (khớp đoạn video cắt ra)"),
                     (False, f"Giữ giờ timeline (câu đầu ở {self._fmt_ms(first_ms)})"),
@@ -3925,9 +3981,12 @@ class VisualTimelineCanvas(QWidget):
                 for rebase, text in options:
                     sub.addAction(text, lambda rb=rebase, f=fmt: emit_caption_export(f, rb))
 
-            _add_caption_format_menu(f"Xuất SRT{cap_state}...", "srt", icon_cap)
-            _add_caption_format_menu(f"Xuất SRT từng từ (MMS){cap_state}...", "srt_words", icon_mms)
-            _add_caption_format_menu(f"Xuất mốc gốc MMS (đầy đủ){cap_state}...", "mms_json", icon_mms)
+            srt_menu = QMenu("Xuất SRT", exp_menu)
+            srt_menu.setIcon(icon_cap)
+            srt_menu.setEnabled(can_cap)
+            exp_menu.addMenu(srt_menu)
+            _add_srt_format(srt_menu, f"SRT thường{cap_state}...", "srt", icon_cap)
+            _add_srt_format(srt_menu, f"SRT từng từ (MMS){cap_state}...", "srt_words", icon_word)
 
         active_clips: list[dict] = []
         has_video = False
@@ -4303,24 +4362,7 @@ class VisualTimelineCanvas(QWidget):
                 include_clip_select=False,
                 is_locked=not any_blk_eff_unlocked,
             )
-            cap_exp = QMenu("Xuất phụ đề", cap_menu)
-            cap_exp.setIcon(get_icon("save", "text_secondary"))
-            cap_menu.addMenu(cap_exp)
-            sel_active_cnt = self._active_caption_count(block_indices=set(blocks))
-            self._add_export_submenu(
-                cap_exp,
-                f"Đang chọn ({sel_active_cnt} câu)" if sel_active_cnt > 0 else "Đang chọn (đang tắt)",
-                block_indices=set(blocks),
-                include_captions=True,
-                include_media=False,
-            )
-            all_active_cnt = self._active_caption_count()
-            self._add_export_submenu(
-                cap_exp,
-                f"Toàn bộ ({all_active_cnt} câu)" if all_active_cnt > 0 else "Toàn bộ (đang tắt)",
-                include_captions=True,
-                include_media=False,
-            )
+            self._add_caption_srt_export_menu(cap_menu, blocks)
             cap_menu.addSeparator()
             cap_menu.addAction("Sao chép\tCtrl+C", self._trigger_copy_from_menu)
             act_cut_blk = cap_menu.addAction("Cắt\tCtrl+X", self._trigger_cut_from_menu)
