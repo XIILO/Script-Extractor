@@ -146,7 +146,7 @@ def test_double_click_caption_requests_edit_on_timeline():
         app.processEvents()
 
         assert requested and requested[0][0] == 0
-        assert requested[0][1].width() >= 40 and requested[0][1].height() >= 24
+        assert requested[0][1].size() == canvas.caption_block_rect(0).size()
     finally:
         canvas.hide()
         canvas.close()
@@ -339,4 +339,74 @@ def test_inline_caption_edit_auto_syncs_timeline_preview_and_undo():
         studio.close()
         editor.deleteLater()
         studio.deleteLater()
+        app.processEvents()
+
+
+def test_inline_editor_wears_caption_block_shape_and_follows_view():
+    """Ô sửa phải trùng khít khối phụ đề (không phải hộp to đè lên), bám theo khi zoom và chỉ nới khi khối quá hẹp."""
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+    from src.ui.panels.scripteditor.panel import _InlineCaptionEditor
+
+    app = _get_app()
+    canvas = VisualTimelineCanvas()
+    editors = []
+
+    def edit(idx, text):
+        ed = _InlineCaptionEditor(text, canvas)
+        editors.append(ed)
+        ed.attach_to_block(canvas, idx)
+        ed.show()
+        return ed
+
+    try:
+        canvas.resize(1000, 320)
+        canvas.set_duration(10_000)
+        texts = ["Câu dài vừa khung", "Hẹp", "Khối hẹp có nhiều chữ nằm sát mép phải của timeline"]
+        spans = [(1000, 4000), (5000, 5300), (9700, 10_000)]
+        canvas.set_subtitle_blocks([(s, e, t) for (s, e), t in zip(spans, texts)])
+        canvas.show()
+        app.processEvents()
+
+        # Khối đủ rộng: trùng khít từng pixel; gõ thêm chữ không làm ô phình ra
+        wide = edit(0, texts[0])
+        assert wide.geometry() == canvas.caption_block_rect(0)
+        wide.setPlainText("Rất nhiều chữ " * 20)
+        assert wide.geometry() == canvas.caption_block_rect(0)
+
+        # Zoom khi đang sửa: ô đi theo khối
+        before = wide.geometry()
+        canvas.set_zoom(2.0, 0.0)
+        canvas.repaint()
+        app.processEvents()
+        rect = canvas.caption_block_rect(0)
+        assert rect != before
+        assert wide.geometry() == rect.intersected(canvas.rect())
+        canvas.set_zoom(1.0)
+        wide.cancel()
+
+        # Xuống dòng: cao thêm vừa đủ, vẫn neo mép trên của khối
+        multi = edit(0, "Một")
+        multi.setPlainText("Một\nHai\nBa")
+        assert multi.y() == canvas.caption_block_rect(0).y() and multi.height() > canvas.caption_block_rect(0).height()
+        multi.cancel()
+
+        # Khối hẹp: nới theo chữ nhưng có trần và không tràn khỏi canvas
+        narrow = edit(2, texts[2])
+        assert canvas.caption_block_rect(2).width() < narrow.width() <= narrow.BLOCK_MAX_GROW_W
+        assert narrow.geometry().right() < canvas.width()
+        assert narrow.height() == canvas.caption_block_rect(2).height()
+
+        # Khối biến mất giữa lúc sửa: không lỗi, giữ nguyên vị trí
+        kept = narrow.geometry()
+        canvas.set_subtitle_blocks([])
+        assert canvas.caption_block_rect(2).isEmpty()
+        canvas.repaint()
+        app.processEvents()
+        assert narrow.geometry() == kept
+    finally:
+        for ed in editors:
+            ed.cancel()
+            ed.deleteLater()
+        canvas.close()
+        canvas.deleteLater()
         app.processEvents()

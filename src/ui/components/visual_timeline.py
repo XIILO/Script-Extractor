@@ -4,7 +4,7 @@ from bisect import bisect_left
 from PySide6.QtWidgets import QWidget, QToolTip
 from PySide6.QtCore import Qt, Signal, QPointF, QRectF, QRect, QEvent, QTimer
 from PySide6.QtGui import (
-    QPainter, QColor, QPen, QBrush, QLinearGradient, QPainterPath, QPolygonF, QPixmap, QTransform, QMouseEvent, QFont
+    QPainter, QColor, QPen, QBrush, QLinearGradient, QPainterPath, QPolygonF, QImage, QPixmap, QTransform, QMouseEvent, QFont
 )
 from src.core.event_bus import event_bus
 from src.ui.theme_manager import theme
@@ -4804,6 +4804,28 @@ class VisualTimelineCanvas(QWidget):
             self._begin_marquee(event.position(), additive)
             self.update()
 
+    def caption_block_rect(self, idx: int) -> QRect:
+        """Khung khối phụ đề đúng như paintEvent vẽ (toạ độ canvas, kể cả nét viền); QRect rỗng nếu sai chỉ số."""
+        if not (0 <= idx < len(self.sub_blocks)):
+            return QRect()
+        s_ms, e_ms = self.sub_blocks[idx]
+        scale = float(self.width()) / max(1.0, float(self.view_duration_ms))
+        x1 = (s_ms - self.view_start_ms) * scale
+        x2 = (e_ms - self.view_start_ms) * scale
+        top, bottom = self._row(self._active_caption_track())
+        return QRect(int(x1), int(top) + 2, int(max(3.0, x2 - x1)) + 1, int(bottom - top) - 3)
+
+    def caption_edit_style(self) -> tuple[QFont, QColor, QColor, QColor, QColor]:
+        """(font, nền, nền chữ bôi chọn, màu chữ, viền) để ô sửa inline trông y như chính khối phụ đề."""
+        swatch = QImage(2, 1, QImage.Format_RGB32)
+        swatch.fill(self._bg_color)
+        painter = QPainter(swatch)
+        painter.fillRect(0, 0, 2, 1, self._sub_fill_color)
+        painter.fillRect(1, 0, 1, 1, self._highlight_fill_color)
+        painter.end()
+        return (self._font_cap, swatch.pixelColor(0, 0), swatch.pixelColor(1, 0),
+                self._sub_text_pen.color(), self._selected_pen.color())
+
     def mouseDoubleClickEvent(self, event):
         hit_marker = self._marker_at(event.position().x(), event.position().y(), allow_clip=(self.tool == "select"))
         if hit_marker is not None and event.button() == Qt.LeftButton:
@@ -4825,18 +4847,7 @@ class VisualTimelineCanvas(QWidget):
                 if self._guard_edit_lock():
                     event.accept()
                     return
-                s_ms, e_ms = self.sub_blocks[idx]
-                w = float(self.width())
-                v_dur = max(1.0, float(self.view_duration_ms))
-                x1 = ((s_ms - self.view_start_ms) / v_dur) * w
-                x2 = ((e_ms - self.view_start_ms) / v_dur) * w
-                cap_top, cap_bottom = self._row(self._active_caption_track())
-                local = QRect(
-                    int(round(x1)) + 2,
-                    int(cap_top) + 2,
-                    max(40, int(round(x2 - x1)) - 4),
-                    max(24, int(cap_bottom - cap_top) - 4),
-                )
+                local = self.caption_block_rect(idx)
                 anchor = QRect(self.mapToGlobal(local.topLeft()), local.size())
                 self.caption_text_edit_requested.emit(idx, anchor)
                 event.accept()
