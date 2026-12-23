@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
+from __future__ import annotations
+
 import os
 import time
 import threading
-from typing import Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 import numpy as np
-from faster_whisper import WhisperModel
 from src.core.logger import logger
 from src.core.utils import physical_cpu_cores
 from src.audio import media_io
@@ -16,6 +17,9 @@ from src.core.types import (
     Word
 )
 from .base_engine import MODEL_MARKER_FILE, BaseCTranslate2Engine, TranscriptionCancelled
+
+if TYPE_CHECKING:
+    from faster_whisper import WhisperModel
 
 DEFAULT_SUPPRESS_BLANK = True
 DEFAULT_SUPPRESS_TOKENS = [-1]
@@ -168,6 +172,10 @@ class WhisperEngine(BaseCTranslate2Engine):
         if self._model is not None and self._last_config == config:
             return self._model
 
+        # Import trễ: faster_whisper chỉ cần khi thật sự nạp model, không làm chậm lúc mở app.
+        # Đặt trước release(): import lỗi thì model đang dùng vẫn còn nguyên
+        from faster_whisper import WhisperModel
+
         # Chỉ thay model chính; giữ model dò ngôn ngữ (release() của lớp này giải phóng cả hai)
         BaseCTranslate2Engine.release(self)
         active_threads = cpu_threads if cpu_threads > 0 else physical_cpu_cores()
@@ -204,6 +212,7 @@ class WhisperEngine(BaseCTranslate2Engine):
         config = (model_path, safe_device, safe_compute, cpu_threads)
         if self._probe_model is not None and self._probe_config == config:
             return self._probe_model
+        from faster_whisper import WhisperModel  # import trễ, xem get_model()
         self._probe_model = None
         active_threads = cpu_threads if cpu_threads > 0 else physical_cpu_cores()
         logger.info(f"Đang khởi tạo Model dò ngôn ngữ [{os.path.basename(model_path)}] | Thiết bị=[{safe_device}], "

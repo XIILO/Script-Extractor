@@ -686,6 +686,52 @@ def test_pack_windows_groups_short_speech_and_splits_long():
     assert wins[-1][1] == 80
 
 
+def test_opening_app_does_not_import_faster_whisper():
+    """Mở cửa sổ chính không được kéo theo faster_whisper; thư viện chỉ nạp khi nạp model."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / "src" / "engines").is_dir())
+    code = "import sys, src.ui.main_window; print('LOADED' if 'faster_whisper' in sys.modules else 'LAZY')"
+    r = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=120, env={**os.environ, "QT_QPA_PLATFORM": "offscreen"})
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().endswith("LAZY")
+
+
+def test_lazy_whisper_import_keeps_model_loading_and_reuse(monkeypatch):
+    """Import trễ vẫn nạp đúng tham số, dùng lại model cùng cấu hình, và tách model chính với model dò."""
+    import faster_whisper
+    created = []
+
+    class FakeModel:
+        def __init__(self, **kwargs):
+            created.append(kwargs)
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", FakeModel)
+    engine = WhisperEngine()
+    monkeypatch.setattr(engine, "validate_model_path", lambda p: p)
+    monkeypatch.setattr(engine, "configure_hardware_runtime", lambda d, c: ("cpu", "int8"))
+    path = "D:/Mô hình/bản thử"
+    main = engine.get_model(path, cpu_threads=2)
+    probe = engine._get_probe_model(path, "cpu", "int8", 2)
+    assert engine.get_model(path, cpu_threads=2) is main
+    assert engine._get_probe_model(path, "cpu", "int8", 2) is probe
+    assert main is not probe
+    expected = dict(model_size_or_path=path, device="cpu", compute_type="int8", device_index=0,
+                    local_files_only=True, cpu_threads=2)
+    assert created == [expected, expected]
+
+    # Import lỗi khi đổi model: báo lỗi nhưng không làm mất model đang dùng
+    import sys
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    with pytest.raises(ImportError):
+        engine.get_model(path + " 2", cpu_threads=2)
+    with pytest.raises(ImportError):
+        engine._get_probe_model(path + " 2", "cpu", "int8", 2)
+    assert engine._model is main and engine._probe_model is probe
+
+
 @pytest.fixture(autouse=True)
 def _isolated_probe_cache(tmp_path, monkeypatch):
     """Cache dò ngôn ngữ của test ghi vào thư mục tạm, không làm bẩn cache/ của app."""
