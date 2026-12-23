@@ -10,7 +10,7 @@ NOISE_FLOOR_PERCENTILE = 15
 DEFAULT_NOISE_FLOOR = 0.002
 _INT16_SCALE = 32768.0
 _CHUNK_HOPS = 2048  # ~327K mẫu (~640KB int16) mỗi khối -> giữ RAM đỉnh < 4MB ngay cả với file 4 giờ
-_SPECTRAL_CHUNK_FRAMES = 1024  # ~10.2s mỗi lô rfft -> giữ RAM đỉnh < 6MB
+_SPECTRAL_CHUNK_FRAMES = 256  # ~2.6s mỗi lô rfft: vừa cache CPU, nhanh hơn rõ so với lô 1024 (đo trên audio 60 phút)
 VOICE_BAND_HZ = (250.0, 3400.0)       # Dải tần giọng nói chính (loại bass nhạc nền <250Hz & tiếng ù quạt/điều hòa)
 HIGH_FRICATIVE_BAND_HZ = (2000.0, 6500.0)  # Dải phụ âm xát vô thanh (s, x, th, kh, ph, ch, tr, f, sh, h)
 
@@ -149,6 +149,9 @@ def compute_spectral_bands(
     v_lo, v_hi = (int(v_bins[0]), int(v_bins[-1]) + 1) if len(v_bins) > 0 else (1, len(freqs))
     h_lo, h_hi = (int(h_bins[0]), int(h_bins[-1]) + 1) if len(h_bins) > 0 else (1, len(freqs))
 
+    # Chỉ tính năng lượng các bin thuộc 2 băng cần dùng
+    lo, hi = min(v_lo, h_lo), max(v_hi, h_hi)
+
     # Hệ số Parseval cho phổ một phía rfft (bỏ DC/Nyquist nên nhân 2 / N^2)
     inv_scale = (2.0 / float(frame_size * frame_size)) / ((_INT16_SCALE * _INT16_SCALE) if is_int16 else 1.0)
 
@@ -159,10 +162,10 @@ def compute_spectral_bands(
         seg = audio_samples[s0:s1]
         frames = np.lib.stride_tricks.sliding_window_view(seg, frame_size)[::hop_size]
         windowed = frames.astype(np.float32, copy=False) * window
-        spec = np.fft.rfft(windowed, axis=1)
+        spec = np.fft.rfft(windowed, axis=1)[:, lo:hi]
         power = spec.real * spec.real + spec.imag * spec.imag
-        voice_rms[f0:f1] = np.sqrt(np.maximum(0.0, np.sum(power[:, v_lo:v_hi], axis=1) * inv_scale)).astype(np.float32)
-        high_rms[f0:f1] = np.sqrt(np.maximum(0.0, np.sum(power[:, h_lo:h_hi], axis=1) * inv_scale)).astype(np.float32)
+        voice_rms[f0:f1] = np.sqrt(np.maximum(0.0, np.sum(power[:, v_lo - lo:v_hi - lo], axis=1) * inv_scale)).astype(np.float32)
+        high_rms[f0:f1] = np.sqrt(np.maximum(0.0, np.sum(power[:, h_lo - lo:h_hi - lo], axis=1) * inv_scale)).astype(np.float32)
 
     return voice_rms, high_rms
 

@@ -580,9 +580,10 @@ class AcousticAligner:
                 return _finalize(vad_dwell, max(drop_ratio, drop_ratio_thresh), True, (lo + hi) / 2.0)
             return _finalize(0.0, drop_ratio, False, (s_idx + k) * hop)
         l, r = k, k
-        while l > 0 and win[l - 1] <= floor_thresh:
+        levels = win.tolist()  # đọc từng phần tử của mảng NumPy trong vòng lặp chậm hơn list nhiều lần
+        while l > 0 and levels[l - 1] <= floor_thresh:
             l -= 1
-        while r < len(win) - 1 and win[r + 1] <= floor_thresh:
+        while r < len(levels) - 1 and levels[r + 1] <= floor_thresh:
             r += 1
         dwell_sec = (r - l + 1) * hop
         # Chỉ xét độ dài đáy, không bù bằng "hình chữ U" theo đạo hàm: bù kiểu đó làm đáy 70ms vẫn qua ngưỡng 120ms,

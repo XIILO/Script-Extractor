@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import numpy as np
+import pytest
 
 from src.audio.acoustic_inspector import inspect_subtitles_with_acoustics
 from src.audio.envelope import create_envelope
@@ -181,3 +182,47 @@ def test_word_probability_roundtrips_shift_store_and_acoustic_inspector(tmp_path
     assert len(rep["blocks"]) == 1
     assert rep["blocks"][0]["block_words"][0]["probability"] == 0.92
     assert rep["blocks"][0]["low_confidence_words"] == [{"word": "chào", "start_ms": 950, "probability": 0.14}]
+
+
+@pytest.mark.parametrize("dtype", ["int16", "float32"])
+def test_spectral_bands_match_frame_by_frame_reference(dtype):
+    """Chia lô và cắt bin chỉ để nhanh hơn: phải khớp cách tính từng khung, kể cả tại chỗ nối các lô."""
+    from src.audio import envelope as E
+    frame, hop = E.DEFAULT_FRAME_SIZE, E.DEFAULT_HOP_SIZE
+    n_frames = 2 * E._SPECTRAL_CHUNK_FRAMES + 3
+    pcm = np.random.default_rng(7).normal(0, 0.1, (n_frames - 1) * hop + frame + 11)
+    x = (pcm * 32767).astype(np.int16) if dtype == "int16" else pcm.astype(np.float32)
+    voice, high = E.compute_spectral_bands(x)
+    assert len(voice) == len(high) == n_frames and voice.dtype == high.dtype == np.float32
+
+    hann = np.hanning(frame)
+    window = hann / np.sqrt(np.mean(hann * hann))
+    freqs = np.fft.rfftfreq(frame, 1.0 / E.SAMPLE_RATE)
+    scale = 32768.0 if dtype == "int16" else 1.0
+    power = np.array([np.abs(np.fft.rfft(x[i * hop:i * hop + frame] / scale * window)) ** 2 for i in range(n_frames)])
+    for got, (lo_hz, hi_hz) in ((voice, E.VOICE_BAND_HZ), (high, E.HIGH_FRICATIVE_BAND_HZ)):
+        band = (freqs >= lo_hz) & (freqs <= hi_hz)
+        np.testing.assert_allclose(got, np.sqrt(power[:, band].sum(axis=1) * 2.0 / frame ** 2), rtol=1e-4)
+
+
+def test_spectral_bands_audio_shorter_than_one_frame():
+    from src.audio import envelope as E
+    for n in (0, E.DEFAULT_FRAME_SIZE - 1):
+        voice, high = E.compute_spectral_bands(np.zeros(n, np.int16))
+        assert voice.tolist() == high.tolist() == [0.0]
+
+
+@pytest.mark.parametrize("quiet_hops, is_pause", [(4, False), (16, True)])
+def test_measure_boundary_dwell_covers_whole_dip(quiet_hops, is_pause):
+    """Độ dài đáy phải bằng đúng đoạn lặng giữa 2 từ, tâm cắt nằm giữa đoạn đó."""
+    from src.audio.envelope import AcousticEnvelope
+    rms = np.full(120, 0.2, np.float32)
+    rms[95:] = 0.001  # im lặng sau lời thoại để sàn nhiễu được ước lượng đúng
+    lo = 50 - quiet_hops // 2
+    rms[lo:lo + quiet_hops] = 0.001
+    env = AcousticEnvelope(rms=rms, hop_sec=0.01, duration_sec=1.2)
+    dwell, drop, is_u, cut = AcousticAligner._measure_boundary(
+        Word(start=0.1, end=0.5, word=" a", probability=1.0), Word(start=0.5, end=0.9, word=" b", probability=1.0),
+        env, 0.12, 0.45)
+    assert dwell == pytest.approx(quiet_hops * 0.01) and drop > 0.9 and is_u is is_pause
+    assert cut == pytest.approx((lo + (quiet_hops - 1) / 2) * 0.01)
