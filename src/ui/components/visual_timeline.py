@@ -344,7 +344,7 @@ class VisualTimelineCanvas(QWidget):
     def _is_clip_locked(self, clip: dict) -> bool:
         if bool(clip.get("locked", False)):
             return True
-        return any(t.locked for t in self.sequence.tracks_of(clip))
+        return any(t.locked and any(c is clip for c in t.clips) for t in self.sequence.tracks)
 
     def _active_caption_track(self) -> Track:
         act = getattr(self.sequence, "active_caption_track", None)
@@ -394,6 +394,9 @@ class VisualTimelineCanvas(QWidget):
     def _is_clip_disabled(self, clip: dict) -> bool:
         if bool(clip.get("disabled", False)):
             return True
+        # tracks_of() quét mọi clip: gọi cho từng clip khi vẽ/hít mốc thành O(n²), chỉ cần khi có track đang tắt
+        if not any(self._is_track_disabled(t) for t in self.sequence.tracks):
+            return False
         tracks = self.sequence.tracks_of(clip)
         return bool(tracks) and all(self._is_track_disabled(t) for t in tracks)
 
@@ -1716,10 +1719,11 @@ class VisualTimelineCanvas(QWidget):
             else []
         )
         for c in self.sequence.all_clips():
-            if self._is_clip_disabled(c):
+            markers = c.get("markers")
+            if not markers or self._is_clip_disabled(c):
                 continue
             sp = clip_speed(c)
-            for m in c.get("markers", []):
+            for m in markers:
                 g1 = c["start_ms"] + m["start"] / sp
                 if g1 <= c["end_ms"]:
                     out.append((m, c, g1, min(float(c["end_ms"]), c["start_ms"] + m["end"] / sp)))
