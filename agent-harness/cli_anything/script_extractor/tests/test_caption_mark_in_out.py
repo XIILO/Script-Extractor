@@ -325,6 +325,13 @@ def test_inline_caption_edit_auto_syncs_timeline_preview_and_undo():
         inline2 = editor._inline_caption_editor
         assert inline2 is not None and inline2.isWindow() and inline2.isVisible()
         assert inline2.windowFlags() & Qt.Tool
+        # Ô sửa thế chỗ phụ đề đang hiện (cùng khung, chênh vài px cho con trỏ), phụ đề gốc tạm ẩn
+        assert abs(inline2.width() - preview_anchor.width()) <= 6
+        assert abs(inline2.height() - preview_anchor.height()) <= 3
+        assert abs(inline2.geometry().center().x() - preview_anchor.center().x()) <= 3
+        assert abs(inline2.geometry().bottom() - preview_anchor.bottom()) <= 3
+        assert not studio.video_preview._subtitle_label.isVisible()
+        assert not studio.video_preview._sub_overlay.isVisible()
         inline2.setPlainText("Xin chào từ preview")
         QTest.keyClick(inline2, Qt.Key_Return)
         app.processEvents()
@@ -332,6 +339,7 @@ def test_inline_caption_edit_auto_syncs_timeline_preview_and_undo():
         assert editor.vm.blocks[0].text == "Xin chào từ preview"
         assert canvas.sub_texts[0] == "Xin chào từ preview"
         assert studio.video_preview._current_text == "Xin chào từ preview"
+        assert studio.video_preview._subtitle_label.isVisible()   # sửa xong phụ đề hiện lại
     finally:
         if editor._inline_caption_editor is not None:
             editor._inline_caption_editor.cancel()
@@ -409,4 +417,40 @@ def test_inline_editor_wears_caption_block_shape_and_follows_view():
             ed.deleteLater()
         canvas.close()
         canvas.deleteLater()
+        app.processEvents()
+
+
+def test_subtitle_edit_box_matches_floating_subtitle_and_grows_with_text():
+    """Khung ô sửa trên trang video trùng phụ đề nổi; co giãn theo chữ nhưng giữ tâm, mép đáy và không vượt vùng hình."""
+    from src.ui.components.video_preview import VideoPreviewWidget
+
+    app = _get_app()
+    preview = VideoPreviewWidget()
+    try:
+        preview.resize(900, 600)
+        preview.show()
+        preview._stack.setCurrentIndex(1)
+        for text in ("Là 3456", "Dòng một\nDòng hai dài hơn"):
+            preview.set_subtitle_text(text)
+            app.processEvents()
+            shown = preview._sub_overlay.geometry()
+            box = preview.subtitle_edit_box(text)[0]
+            assert abs(box.width() - shown.width()) <= 4 and abs(box.height() - shown.height()) <= 2
+            assert abs(box.center().x() - shown.center().x()) <= 2 and abs(box.bottom() - shown.bottom()) <= 2
+
+        small = preview.subtitle_edit_box("Ngắn")[0]
+        long = preview.subtitle_edit_box("rất nhiều chữ " * 40)[0]
+        assert small.width() < long.width() <= preview.width() * 0.8
+        assert long.height() > small.height() and abs(long.bottom() - small.bottom()) <= 1
+        assert preview.subtitle_edit_box("")[0].width() > 24          # xoá hết chữ vẫn còn chỗ gõ
+        assert preview.subtitle_edit_box("a\n")[0].height() > small.height()  # Shift+Enter thấy ngay dòng mới
+
+        preview.set_subtitle_editing(True)
+        preview.set_subtitle_text("Câu kế tiếp khi đang phát")
+        assert not preview._sub_overlay.isVisible()
+        preview.set_subtitle_editing(False)
+        assert preview._sub_overlay.isVisible()
+    finally:
+        preview.close()
+        preview.deleteLater()
         app.processEvents()

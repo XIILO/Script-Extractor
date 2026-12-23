@@ -7,8 +7,8 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QPlainTextEdit, QMessageBox, QFileDialog,
     QStackedWidget, QApplication, QFrame
 )
-from PySide6.QtCore import QEvent, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics
+from PySide6.QtCore import QEvent, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QPainter
 
 from src.core.types import SubtitleBlock
 from src.core.event_bus import event_bus
@@ -29,52 +29,112 @@ class _InlineCaptionEditor(QPlainTextEdit):
 
     Trên timeline (attach_to_block), ô mượn đúng khung, màu, font và vị trí chữ của khối: người dùng thấy như
     đang gõ thẳng vào khối. Ô chỉ nới ra khi khối quá hẹp hoặc nhiều dòng, và bám theo khối khi zoom/cuộn.
+    Trên preview (attach_to_subtitle), ô thế chỗ phụ đề nổi: cùng cỡ chữ, nền mờ, căn giữa, co giãn theo chữ.
 
     Enter hoặc rời focus: lưu; Esc: huỷ; Shift+Enter: xuống dòng.
     """
 
     edit_finished = Signal(object)  # str = lưu, None = huỷ
 
+    _subtitle_look = None     # event() có thể chạy ngay trong super().__init__()
     BLOCK_BORDER = 2
     BLOCK_TEXT_X = 5          # Chữ trong khối vẽ tại x + 5 (visual_timeline.paintEvent)
     BLOCK_COMFORT_W = 120     # Khối hẹp hơn mức này thì ô nới theo chữ...
     BLOCK_MAX_GROW_W = 220    # ...nhưng không quá mức này; dài hơn thì cuộn ngang trong ô
 
-    def __init__(self, text: str, parent=None, *, preview: bool = False, font: QFont | None = None):
+    def __init__(self, text: str, parent=None):
         super().__init__(parent)
         self._done = False
         self._canvas = None
+        self._preview = None
         self._block_idx = -1
         self._block_rect = QRect()
         self.setObjectName("captionInlineEditor")
         self.setPlainText(text or "")
         self.setTabChangesFocus(True)
-        self.setLineWrapMode(QPlainTextEdit.WidgetWidth if preview else QPlainTextEdit.NoWrap)
+        self.setLineWrapMode(QPlainTextEdit.NoWrap)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.NoFrame)
-        self.document().setDocumentMargin(2)
-        if font is not None:
-            self.setFont(font)
+        self.document().setDocumentMargin(0)
         self._focus_timer = QTimer(self)
         self._focus_timer.setSingleShot(True)
         self._focus_timer.setInterval(0)
         self._focus_timer.timeout.connect(self._activate)
         self._focus_timer.start()
-        if preview:
-            # Bám sát phụ đề nổi trên video: nền tối, chữ trắng, viền mảnh.
-            self.setStyleSheet(
-                "QPlainTextEdit#captionInlineEditor { background-color: rgb(12, 12, 16); color: #ffffff; "
-                f"border: 1px solid {theme.color('primary')}; border-radius: 6px; padding: 4px 8px; "
-                f"selection-background-color: {theme.color('primary')}; "
-                f"selection-color: {theme.color('on_primary')}; }}"
-            )
+
+    def attach_to_subtitle(self, preview):
+        """Thế chỗ phụ đề đang hiện trên preview. QVideoWidget là bề mặt GPU nên ô phải là cửa sổ nổi trong suốt."""
+        self._preview = preview
+        self.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.viewport().setAutoFillBackground(False)
+        self.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        option = self.document().defaultTextOption()
+        option.setAlignment(Qt.AlignHCenter)
+        self.document().setDefaultTextOption(option)
+        _rect, font, bg, radius, pad_x, pad_y = preview.subtitle_edit_box(self.toPlainText())
+        self.setFont(font)
+        self._subtitle_look = (bg, radius)
+        self.setViewportMargins(pad_x, pad_y, pad_x, 0)
+        # Chữ trắng trên nền mờ như phụ đề thật, không theo màu ô nhập của app
+        self.setStyleSheet(
+            "QPlainTextEdit#captionInlineEditor { "
+            "background: transparent; border: none; min-height: 0px; padding: 0px; color: #ffffff; "
+            f"font-size: {font.pixelSize()}px; font-weight: {int(font.weight())}; "
+            "selection-background-color: rgba(255, 255, 255, 80); selection-color: #ffffff; }"
+        )
+        # Con trỏ gốc của Qt vẽ bằng phép đảo màu, gần như vô hình trên cửa sổ trong suốt: tắt đi và tự vẽ màu trắng
+        self.setCursorWidth(0)
+        self._caret_on = True
+        self._caret_timer = QTimer(self)
+        self._caret_timer.timeout.connect(self._blink_caret)
+        flash_ms = QApplication.cursorFlashTime()
+        if flash_ms > 0:
+            self._caret_timer.start(flash_ms // 2)
+        self.cursorPositionChanged.connect(self._show_caret)
+        self.textChanged.connect(self._fit_to_subtitle)
+        self._fit_to_subtitle()
+
+    def event(self, event):
+        # Cửa sổ trong suốt không được QSS vẽ nền: tự vẽ nền mờ bo góc như phụ đề, thêm viền mảnh báo đang sửa
+        if event.type() == QEvent.Paint and self._subtitle_look is not None:
+            bg, radius = self._subtitle_look
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setPen(theme.qcolor("primary"))
+            painter.setBrush(bg)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+            painter.end()
+            return True
+        return super().event(event)
+
+    def _blink_caret(self):
+        self._caret_on = not self._caret_on
+        self.viewport().update()
+
+    def _show_caret(self):
+        self._caret_on = True
+        if self._caret_timer.isActive():
+            self._caret_timer.start()  # vừa gõ/di chuyển thì con trỏ luôn hiện, đếm lại nhịp nháy
+        self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._preview is not None and self._caret_on and self.hasFocus():
+            caret = self.cursorRect()
+            painter = QPainter(self.viewport())
+            painter.fillRect(caret.x(), caret.y() + 1, 2, caret.height() - 2, Qt.white)
+            painter.end()
+
+    def _fit_to_subtitle(self):
+        if not self._done and self._preview is not None:
+            self.setGeometry(self._preview.subtitle_edit_box(self.toPlainText())[0])
 
     def attach_to_block(self, canvas, block_idx: int):
         """Khoác hình dạng của khối phụ đề `block_idx` trên timeline và bám theo khối đó cho tới khi sửa xong."""
         font, fill, selection, text, border = canvas.caption_edit_style()
         self._canvas, self._block_idx = canvas, block_idx
-        self.document().setDocumentMargin(0)
         self.setFont(font)
         # Kiểu QPlainTextEdit chung của app có bo góc, đệm, min-height và cỡ chữ riêng: phải ghi đè hết
         self.setStyleSheet(
@@ -124,11 +184,15 @@ class _InlineCaptionEditor(QPlainTextEdit):
         self.setViewportMargins(side, max(0, (height - 1 - text_h) // 2 - self.BLOCK_BORDER), side, 0)
         self.setGeometry(x, rect.y(), width, height)
 
-    def _detach_from_block(self):
+    def _detach(self):
         if self._canvas is not None:
             self._follow_timer.stop()
             self._canvas.removeEventFilter(self)
             self._canvas = None
+        if self._preview is not None:
+            self._caret_timer.stop()
+            self._preview.set_subtitle_editing(False)
+            self._preview = None
 
     def _activate(self):
         if self._done:
@@ -142,9 +206,11 @@ class _InlineCaptionEditor(QPlainTextEdit):
             return
         self._done = True
         self._focus_timer.stop()
-        self._detach_from_block()
         self.hide()
-        self.edit_finished.emit(text)
+        try:
+            self.edit_finished.emit(text)
+        finally:
+            self._detach()  # Sau khi lưu: phụ đề preview hiện lại thẳng với chữ mới, không nháy chữ cũ
 
     def commit(self):
         if not self._done:
@@ -961,48 +1027,21 @@ class ScriptEditorPanel(QWidget):
             return -1
         return full_idx
 
-    def _preview_editor_geometry(self, anchor) -> tuple[int, int, int, int]:
-        """Vị trí ô sửa inline bám sát hộp phụ đề trên preview."""
-        preview_widget = getattr(self.media_studio, "video_preview", None)
-        if anchor is None and preview_widget is not None:
-            anchor = preview_widget.subtitle_anchor_rect()
-        if anchor is None:
-            return 0, 0, 280, 40
-        w = max(int(anchor.width()) + 16, 260)
-        h = max(int(anchor.height()) + 10, 40)
-        x = int(anchor.center().x()) - w // 2
-        y = int(anchor.top()) - 4
-        screen = QApplication.screenAt(anchor.center()) or QApplication.primaryScreen()
-        if screen is not None:
-            avail = screen.availableGeometry()
-            w = min(w, max(200, avail.width() - 16))
-            x = max(avail.left() + 8, min(x, avail.right() - w - 8))
-            if y + h > avail.bottom():
-                y = max(avail.top() + 8, int(anchor.top()) - h - 8)
-            y = max(avail.top() + 8, y)
-        return int(x), int(y), int(w), int(h)
-
-    def _start_inline_caption_edit(self, full_idx: int, anchor=None, *, preview: bool, clean_idx: int = -1):
+    def _start_inline_caption_edit(self, full_idx: int, *, preview: bool, clean_idx: int = -1):
         if not (0 <= full_idx < len(self.vm.blocks)):
             return
         if self._inline_caption_editor is not None:
             self._inline_caption_editor.commit()
         blk = self.vm.blocks[full_idx]
         if preview:
-            x, y, w, h = self._preview_editor_geometry(anchor)
-            preview_widget = getattr(self.media_studio, "video_preview", None)
-            font = QFont(preview_widget.font() if preview_widget is not None else self.font())
-            font.setWeight(QFont.Weight.Medium)
-            px = int(round((preview_widget.height() if preview_widget is not None else 360) * 0.032))
-            font.setPixelSize(max(12, min(22, px)))
-            editor = _InlineCaptionEditor(blk.text, self.window() or self, preview=True, font=font)
-            editor.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint)
-            editor.setAttribute(Qt.WA_ShowWithoutActivating, False)
-            editor.setGeometry(x, y, w, h)
+            preview_widget = self.media_studio.video_preview
+            editor = _InlineCaptionEditor(blk.text, self.window() or self)
+            editor.attach_to_subtitle(preview_widget)
             editor.edit_finished.connect(self._on_inline_caption_finished)
             self._inline_caption_editor = editor
             self._inline_edit_idx = full_idx
             editor.show()
+            preview_widget.set_subtitle_editing(True)
             editor.raise_()
             editor.activateWindow()
         else:
@@ -1043,7 +1082,7 @@ class ScriptEditorPanel(QWidget):
             return
         full_idx = self._caption_edit_target(idx)
         if full_idx != -1:
-            self._start_inline_caption_edit(full_idx, anchor, preview=True)
+            self._start_inline_caption_edit(full_idx, preview=True)
 
     def _on_timeline_caption_edit_requested(self, clean_index: int, anchor=None):
         if clean_index < 0:
