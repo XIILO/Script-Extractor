@@ -1208,7 +1208,7 @@ def test_cli_split_merge_block_edit_options_and_words_source_json(tmp_path):
     out_split = str(tmp_path / "split.json")
     r = _invoke([
         "--json", "--subtitle", str(src), "subtitle", "split", "0",
-        "--at-ms", "1650", "--align-target", "right", "--offset-start-ms", "-50", "--no-capitalize",
+        "--at-ms", "1650", "--align-target", "right", "--offset-start-ms", "-50", "--no-capitalize", "--no-snap-gap",
         "-o", out_split,
     ])
     assert r.exit_code == 0, r.output
