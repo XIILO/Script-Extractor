@@ -9,7 +9,7 @@ from typing import Callable, Iterable, Sequence, Any, Tuple
 from src.core.logger import logger, get_log_dir
 from src.core.types import ProcessingOptions, shift_words, TranscriptionSegment, LANGUAGE_MULTI, LANGUAGE_AUTO_VAD
 from src.core.utils import clean_unicode_path
-from src.engines.base_engine import BaseWhisperEngine, TranscriptionCancelled
+from src.engines.base_engine import BaseSpeechEngine, TranscriptionCancelled
 from src.processors.chunk_builder import ChunkBuilder
 from src.processors.subtitle_formatter import SubtitleFormatter
 from src.processors.acoustic_aligner import AcousticAligner
@@ -46,7 +46,7 @@ def _noop(*_args, **_kwargs) -> None:
 class SubtitleService:
     """Điều phối pipeline: kiểm tra media -> transcribe -> chia khối -> xuất sidecar (và bản ghép nếu bật)."""
 
-    def __init__(self, engine: BaseWhisperEngine, chunk_builder: ChunkBuilder):
+    def __init__(self, engine: BaseSpeechEngine, chunk_builder: ChunkBuilder):
         self._engine = engine
         self._chunk_builder = chunk_builder
         self._writers: dict[str, Callable[[Any, Iterable[dict]], None]] = {

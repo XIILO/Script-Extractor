@@ -1789,3 +1789,83 @@ def test_cli_settings_show_reloads_and_reports_config_path(tmp_path, monkeypatch
     broken = backend.get_settings()
     assert broken["config_read_ok"] is False
     assert broken["config_error"]
+
+
+# ---------------------------------------------------------------------------
+# Ổ cắm engine nhận giọng nói (src/engines/model_manager.py: ENGINE_SPECS)
+# ---------------------------------------------------------------------------
+def _register_fake_engine(monkeypatch):
+    """Đăng ký thêm một loại model giả, chỉ trả chữ + mốc câu (không mốc từng từ, không điểm tin cậy)."""
+    from src.core.types import TranscriptionInfo, TranscriptionSegment
+    from src.engines import model_manager as mm
+    from src.engines.base_engine import BaseSpeechEngine
+
+    class FakeEngine(BaseSpeechEngine):
+        released = 0
+
+        def transcribe(self, audio_path, options, on_progress=None, cancel_event=None):
+            return [TranscriptionSegment(0.2, 1.8, "Xin chào các bạn.")], TranscriptionInfo("vi", 2.0)
+
+        def release(self):
+            self.released += 1
+
+    spec = mm.EngineSpec("Fake", "fake", "fake.onnx", FakeEngine)
+    monkeypatch.setattr(mm, "ENGINE_SPECS", (*mm.ENGINE_SPECS, spec))
+    return mm, FakeEngine
+
+
+def _make_model_dir(root, *parts, marker):
+    folder = root.joinpath(*parts)
+    folder.mkdir(parents=True)
+    (folder / marker).write_bytes(b"x")
+    return str(folder)
+
+
+def test_model_manager_picks_engine_by_model_type(tmp_path, monkeypatch):
+    mm, FakeEngine = _register_fake_engine(monkeypatch)
+    root = tmp_path / "thư mục model"
+    whisper_dir = _make_model_dir(root, "ctranslate2", "Whisper_v3", "small", marker="model.bin")
+    fake_dir = _make_model_dir(root, "fake", "Nhà A", "bản 1", marker="fake.onnx")
+
+    mgr = mm.ModelManager(str(root))
+    assert mgr.scan_available_models() == {
+        "CTranslate2 - Whisper_v3 - small": {"path": whisper_dir},
+        "Fake - Nhà A - bản 1": {"path": fake_dir},
+    }
+
+    mgr.release()  # chưa nạp engine nào: không được lỗi, không tạo engine thừa
+    assert mgr._engine is None
+
+    fake = mgr.get_engine(fake_dir)
+    assert isinstance(fake, FakeEngine) and mgr.get_engine(fake_dir) is fake and fake.released == 0
+    whisper = mgr.get_engine(whisper_dir)
+    assert isinstance(whisper, WhisperEngine) and fake.released == 1  # đổi loại phải trả VRAM của engine cũ
+    # Đường dẫn trống/không nhận ra: về engine mặc định, giữ nguyên engine đang có
+    assert mgr.get_engine() is whisper and mgr.get_engine(str(tmp_path / "khong_co")) is whisper
+
+
+def test_scan_models_in_custom_dir_without_engine_subfolder(tmp_path, monkeypatch):
+    mm, _ = _register_fake_engine(monkeypatch)
+    _make_model_dir(tmp_path, "small", marker="model.bin")
+    _make_model_dir(tmp_path, "la", marker="fake.onnx")
+    assert set(mm.ModelManager(str(tmp_path)).scan_available_models()) == {
+        "CTranslate2 - General - small", "Fake - General - la"}
+
+
+def test_subtitle_service_accepts_engine_without_word_timestamps(tmp_path, monkeypatch):
+    import wave
+
+    from src.core.types import ProcessingOptions
+    from src.processors.chunk_builder import ChunkBuilder
+    from src.services.subtitle_service import SubtitleService
+
+    _, FakeEngine = _register_fake_engine(monkeypatch)
+    wav = tmp_path / "tiếng nói.wav"
+    with wave.open(str(wav), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(16000)
+        f.writeframes(b"\x00\x00" * 32000)
+    opts = ProcessingOptions(language_code="vi", forced_alignment=False)
+    chunks, _dur = SubtitleService(FakeEngine(), ChunkBuilder()).transcribe_to_chunks(str(wav), opts)
+    assert " ".join(c["text"] for c in chunks).split() == "Xin chào các bạn.".split()

@@ -1,13 +1,29 @@
 # -*- coding: utf-8 -*-
 import os
+from dataclasses import dataclass
+from typing import Callable
 from src.core.logger import logger
-from src.engines.base_engine import MODEL_MARKER_FILE
+from src.engines.base_engine import MODEL_MARKER_FILE, BaseSpeechEngine
 from src.engines.whisper_engine import WhisperEngine
 
-CTRANSLATE2_MODELS_DIRNAME = "ctranslate2"
 SNAPSHOTS_DIRNAME = "snapshots"
 DEFAULT_MODEL_GROUP = "General"
-MODEL_ARCHITECTURE_LABEL = "CTranslate2"
+
+
+@dataclass(frozen=True)
+class EngineSpec:
+    """Một loại model nhận giọng nói: tìm ở đâu, nhận ra bằng tệp nào, chạy bằng engine nào."""
+    label: str          # Phần đầu của khóa model đã lưu trong cài đặt/preset: không đổi sau khi phát hành
+    models_subdir: str  # Thư mục con trong models/
+    marker_file: str    # Tệp chỉ loại model này mới có, dùng để nhận dạng thư mục model
+    create: Callable[[], BaseSpeechEngine]
+
+
+# Thêm loại model mới = viết một engine theo BaseSpeechEngine rồi thêm một dòng ở đây. Dòng đầu là engine mặc định.
+ENGINE_SPECS: tuple[EngineSpec, ...] = (
+    EngineSpec("CTranslate2", "ctranslate2", MODEL_MARKER_FILE, WhisperEngine),
+)
+
 
 class ModelManager:
     """
@@ -17,7 +33,8 @@ class ModelManager:
     
     def __init__(self, models_dir: str):
         self.models_dir = models_dir
-        self._engine = None
+        self._engine: BaseSpeechEngine | None = None
+        self._engine_spec: EngineSpec | None = None
 
     @staticmethod
     def _build_label(architecture: str, family: str, variant: str) -> str:
@@ -87,16 +104,22 @@ class ModelManager:
 
     def scan_available_models(self) -> dict[str, dict[str, str]]:
         mapping: dict[str, dict[str, str]] = {}
-        ct2_dir = os.path.join(self.models_dir, CTRANSLATE2_MODELS_DIRNAME)
-        if not os.path.isdir(ct2_dir) and os.path.isdir(self.models_dir):
+        roots = {spec: os.path.join(self.models_dir, spec.models_subdir) for spec in ENGINE_SPECS}
+        if os.path.isdir(self.models_dir) and not any(os.path.isdir(root) for root in roots.values()):
             # Thư mục model tùy chỉnh (System Settings) có thể chứa thẳng các model, không có lớp ctranslate2/
-            ct2_dir = self.models_dir
-        logger.info(f"Đang quét tìm các Model CTranslate2 trong thư mục: '{ct2_dir}'")
-        if not os.path.exists(ct2_dir):
-            logger.warning(f"Thư mục chứa Model không tồn tại: '{ct2_dir}'")
-            return mapping
+            roots = dict.fromkeys(ENGINE_SPECS, self.models_dir)
+        for spec, root in roots.items():
+            self._scan_engine_models(spec, root, mapping)
+        logger.info(f"Đã hoàn tất quét Model. Tổng số Model phát hiện: {len(mapping)}")
+        return mapping
 
-        stack = [ct2_dir]
+    def _scan_engine_models(self, spec: EngineSpec, root_dir: str, mapping: dict[str, dict[str, str]]) -> None:
+        logger.info(f"Đang quét tìm các Model {spec.label} trong thư mục: '{root_dir}'")
+        if not os.path.exists(root_dir):
+            logger.warning(f"Thư mục chứa Model không tồn tại: '{root_dir}'")
+            return
+
+        stack = [root_dir]
         while stack:
             curr_dir = stack.pop()
             try:
@@ -104,14 +127,14 @@ class ModelManager:
                     has_marker = False
                     subdirs = []
                     for entry in entries:
-                        if entry.is_file() and entry.name == MODEL_MARKER_FILE:
+                        if entry.is_file() and entry.name == spec.marker_file:
                             has_marker = True
                         elif entry.is_dir() and not entry.name.startswith('.'):
                             subdirs.append(entry.path)
                     
                     if has_marker:
-                        display_root, runtime_root = self._normalize_snapshot_model_dir(curr_dir, MODEL_MARKER_FILE)
-                        rel_path = os.path.relpath(display_root, ct2_dir)
+                        display_root, runtime_root = self._normalize_snapshot_model_dir(curr_dir, spec.marker_file)
+                        rel_path = os.path.relpath(display_root, root_dir)
                         parts = [p for p in rel_path.split(os.sep) if p and p != "."]
                         if len(parts) >= 2:
                             family = parts[0]
@@ -123,7 +146,7 @@ class ModelManager:
                             family = DEFAULT_MODEL_GROUP
                             variant = os.path.basename(display_root)
                         
-                        label = self._build_label(MODEL_ARCHITECTURE_LABEL, family, variant)
+                        label = self._build_label(spec.label, family, variant)
                         self._add_model(mapping, label, runtime_root)
                         logger.info(f"  + Tìm thấy Model hợp lệ: [{label}] -> '{runtime_root}'")
                     else:
@@ -132,10 +155,24 @@ class ModelManager:
                 logger.error(f"Lỗi đọc thư mục trong quá trình quét model '{curr_dir}': {ex}")
                 continue
 
-        logger.info(f"Đã hoàn tất quét Model. Tổng số Model phát hiện: {len(mapping)}")
-        return mapping
+    @staticmethod
+    def spec_for_model(model_path: str) -> EngineSpec:
+        """Loại engine của một thư mục model; không nhận ra thì trả engine mặc định để nó tự báo lỗi đường dẫn."""
+        if model_path:
+            for spec in ENGINE_SPECS:
+                if os.path.isfile(os.path.join(model_path, spec.marker_file)):
+                    return spec
+        return ENGINE_SPECS[0]
 
-    def get_engine(self) -> WhisperEngine:
-        if self._engine is None:
-            self._engine = WhisperEngine()
+    def get_engine(self, model_path: str = "") -> BaseSpeechEngine:
+        """Engine chạy được `model_path`. Chỉ giữ một engine: đổi loại thì giải phóng engine cũ để không chiếm VRAM."""
+        spec = self.spec_for_model(model_path)
+        if self._engine is None or spec is not self._engine_spec:
+            self.release()
+            self._engine, self._engine_spec = spec.create(), spec
         return self._engine
+
+    def release(self) -> None:
+        """Giải phóng model đang nằm trong RAM/VRAM (nếu có)."""
+        if self._engine is not None:
+            self._engine.release()

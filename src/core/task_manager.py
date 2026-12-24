@@ -133,7 +133,7 @@ class TranscriptionTaskManager(QObject):
         if self.is_running:
             return
 
-        engine = self.model_manager.get_engine()
+        engine = self.model_manager.get_engine(options.model_size)
         
         self._worker = TranscriptionWorker(
             engine=engine,
@@ -166,4 +166,4 @@ class TranscriptionTaskManager(QObject):
             if self._worker:
                 self._worker.wait()
         
-        self.model_manager.get_engine().release()
+        self.model_manager.release()

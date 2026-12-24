@@ -670,7 +670,7 @@ def transcribe_media(
     if lang != "auto":
         opts = SubtitleService.options_for_language(opts, lang)
 
-    engine = mgr.get_engine()
+    engine = mgr.get_engine(model_path)
     service = SubtitleService(engine=engine, chunk_builder=ChunkBuilder())
     if lang_regions and (start_ms is not None or end_ms is not None):
         raise ValueError("--lang-region và --start-ms/--end-ms không dùng chung được; chọn một.")
