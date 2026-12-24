@@ -18,7 +18,9 @@ from src.ui.components.update_controller import UpdateController
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
 from src.core.version import APP_VERSION
+from src.processors.subtitle_translator import TARGET_LANGUAGES
 from src.services.llm_api_service import LLMAPIService, LLM_PROVIDERS
+from src.services.local_llm import MODEL_LABEL
 
 # Kích thước chuẩn chung cho các ô nhập / combobox / nút ở cột phải để thẳng trục dọc
 CONTROL_W = T.SETTINGS_CONTROL_W
@@ -662,7 +664,7 @@ class SystemSettingsDialog(QDialog):
         top_lay.addWidget(lbl_title)
         lbl_sub = QLabel(
             "Cấu hình các lõi AI dùng trong app: Whisper (nhận dạng giọng nói) và LLM "
-            "(Trợ lý AI, Rechunk ngữ nghĩa, Marker AI).",
+            "(Trợ lý AI, Dịch phụ đề, Rechunk ngữ nghĩa, Marker AI).",
             top,
         )
         lbl_sub.setObjectName("settingsHint")
@@ -785,6 +787,21 @@ class SystemSettingsDialog(QDialog):
         self.lbl_llm_status.setWordWrap(True)
         self.lbl_llm_status.hide()
         lay.addWidget(self.lbl_llm_status)
+
+        self.cmb_tr_language = QComboBox()
+        for code, label in TARGET_LANGUAGES:
+            self.cmb_tr_language.addItem(label, code)
+        self.cmb_tr_engine = QComboBox()
+        self.cmb_tr_engine.addItem(f"Trên máy này ({MODEL_LABEL})", "builtin")
+        self.cmb_tr_engine.addItem("Nhà cung cấp LLM ở trên", "provider")
+        self.cmb_tr_output = QComboBox()
+        self.cmb_tr_output.addItem("Thay ngay trong kịch bản", "replace")
+        self.cmb_tr_output.addItem("Lưu thành tệp SRT mới", "srt")
+        self._add_group(lay, "Dịch phụ đề", [
+            self._row("Dịch sang", "Lệnh dịch trong menu chạy thẳng theo các lựa chọn này.", self.cmb_tr_language),
+            self._row("Dịch bằng", "Trên máy này: chạy không cần mạng, lần đầu phải tải model.", self.cmb_tr_engine),
+            self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z.", self.cmb_tr_output),
+        ])
 
     def _llm_config_base_dir(self) -> str:
         return self._llm_base_dir or self.manager.base_dir
@@ -1330,6 +1347,10 @@ class SystemSettingsDialog(QDialog):
         elif idx == AI_PAGE_INDEX:
             self.txt_model_dir.setText(cfg.custom_models_dir)
             self._load_llm_config()
+            for combo, value in ((self.cmb_tr_language, cfg.translate_language),
+                                 (self.cmb_tr_engine, cfg.translate_engine),
+                                 (self.cmb_tr_output, cfg.translate_output)):
+                combo.setCurrentIndex(max(0, combo.findData(value)))
         elif idx == RECHUNK_PAGE_INDEX:
             rc = self.manager.get_rechunk_config(
                 has_audio=True,
@@ -1572,6 +1593,9 @@ class SystemSettingsDialog(QDialog):
             cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
         if self._page_built[AI_PAGE_INDEX]:
             cfg.custom_models_dir = self.txt_model_dir.text().strip()
+            cfg.translate_language = self.cmb_tr_language.currentData()
+            cfg.translate_engine = self.cmb_tr_engine.currentData()
+            cfg.translate_output = self.cmb_tr_output.currentData()
         if self._page_built[RECHUNK_PAGE_INDEX]:
             mode_map = {0: "smart", 1: "text", 2: "llm"}
             rc_mode = mode_map.get(self.rc_mode_group.checkedId(), "smart")

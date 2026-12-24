@@ -2303,7 +2303,7 @@ class AppWindow(QMainWindow):
             scope_map["all"] = (None, f"Toàn bộ kịch bản ({scopes['all_count']} câu)")
             default_scope = scope_info if scope_info in scope_map else next(iter(scope_map))
             self._show_page(1)
-            panel._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
+            panel._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope, ask=False)
             return
         elif action == "align_mms":
             panel._action_align_mms(target_indices=target_indices, scope_label=scope_info)

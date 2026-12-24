@@ -145,7 +145,7 @@ class StudioMenuManager:
         self.act_rechunk.triggered.connect(lambda: self.win.script_editor_panel._open_rechunk_dialog())
         self.win.addAction(self.act_rechunk)
 
-        self.act_translate = QAction("Dịch phụ đề...", self.win)
+        self.act_translate = QAction("Dịch phụ đề", self.win)
         self.act_translate.triggered.connect(lambda: self.win.translate_subtitles())
         self.win.addAction(self.act_translate)
 

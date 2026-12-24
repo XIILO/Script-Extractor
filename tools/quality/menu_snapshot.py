@@ -71,7 +71,10 @@ def _tree(menu: QMenu, depth: int = 0) -> list:
 def _canvas():
     global _app
     _app = QApplication.instance() or QApplication([])
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
     from src.ui.components.visual_timeline import VisualTimelineCanvas
+    # Nhãn menu có phần lấy từ cài đặt (ngôn ngữ dịch...): dùng mặc định để snapshot không lệ thuộc máy đang chạy
+    SystemSettingsManager().settings = SystemSettings()
     c = VisualTimelineCanvas()
     c.sequence.audio_main.clips = [
         {"path": "a.mp4", "start_ms": 0, "end_ms": 30_000, "has_video": True, "has_audio": True},

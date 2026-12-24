@@ -363,7 +363,8 @@ def test_translate_command_writes_new_file_with_original_timing(tmp_path, monkey
     from types import SimpleNamespace
 
     from PySide6.QtCore import QEventLoop, QTimer
-    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QWidget
+    from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
     from src.core.types import SubtitleBlock
     from src.services import local_llm
     from src.services.llm_api_service import LLMAPIService
@@ -382,7 +383,7 @@ def test_translate_command_writes_new_file_with_original_timing(tmp_path, monkey
         asked.append(suggested)
         return str(dst), ""
 
-    monkeypatch.setattr(tc.TranslateDialog, "exec", lambda self: QDialog.Accepted)
+    monkeypatch.setattr(SystemSettingsManager(), "settings", SystemSettings(translate_output="srt"))
     monkeypatch.setattr(QFileDialog, "getSaveFileName", _save_dialog)
     monkeypatch.setattr(local_llm, "missing_bytes", lambda: 0)
     monkeypatch.setattr(local_llm, "ensure_running", lambda: ("http://127.0.0.1:5/v1", "k"))
@@ -465,15 +466,16 @@ def test_translate_selected_blocks_replaces_text_in_one_undo_step(monkeypatch):
     vm = ScriptEditorViewModel()
     vm.load_blocks_direct([SubtitleBlock.from_seconds(i, i + 0.9, t) for i, t in enumerate(("một", "hai", "ba", "bốn"))], "t")
     vm.blocks[3].locked = True
-    from PySide6.QtWidgets import QDialog, QWidget
+    from PySide6.QtWidgets import QWidget
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
     win = QWidget()
     win.script_editor_panel = SimpleNamespace(vm=vm, commit_pending_edits=lambda: None, apply_block_texts=vm.replace_block_texts)
-    monkeypatch.setattr(tc.TranslateDialog, "exec", lambda self: QDialog.Accepted)
+    monkeypatch.setattr(SystemSettingsManager(), "settings", SystemSettings(translate_language="ja"))
     monkeypatch.setattr(tc.local_llm, "missing_bytes", lambda: 0)
     sent, changed = [], []
 
-    def _run(self, rows, _language, _config, _builtin, dst, on_result):
-        assert dst is None  # chọn khối thì mặc định thay tại chỗ, không hỏi nơi lưu
+    def _run(self, rows, language, _config, builtin, dst, on_result):
+        assert (language, builtin, dst) == ("Tiếng Nhật", True, None)  # chạy thẳng theo cài đặt, không hỏi gì
         sent.extend(r[2] for r in rows)
         vm.blocks[2].text = "ba sửa"  # kịch bản đổi trong lúc dịch: câu này không được ghi đè
         on_result(TranslationResult([f"EN {r[2]}" for r in rows]))
@@ -502,12 +504,77 @@ def test_caption_menu_offers_translate_for_selection():
     for locked in (False, True):
         menu = QMenu()
         populate_caption_edit_menu(menu, {"all_count": 5, "selected": {1, 2}, "selected_label": "2 câu đang chọn"},
-                                   lambda *a: calls.append(a), is_locked=locked)
-        act = next(a for a in menu.actions() if a.text() == "Dịch phụ đề (2 câu đang chọn)...")
+                                   lambda *a: calls.append(a), is_locked=locked, translate_language="vi")
+        act = next(a for a in menu.actions() if a.text() == "Dịch sang Tiếng Việt (2 câu đang chọn)")
         assert act.isEnabled() is not locked
         act.trigger()
     assert calls == [("translate", {1, 2}, "2 câu đang chọn")]
     app.processEvents()
+
+
+def test_translate_settings_live_in_llm_page_and_survive_old_files(tmp_path, monkeypatch):
+    """Lựa chọn dịch nằm ở Cài đặt -> LLM: lưu/đọc lại được; tệp cũ thiếu khoá hoặc giá trị lạ vẫn mở bình thường."""
+    from PySide6.QtWidgets import QApplication
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.processors.subtitle_translator import target_language
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+
+    app = QApplication.instance() or QApplication([])
+    mgr = SystemSettingsManager()
+    path = tmp_path / "config" / "system_settings.json"
+    path.parent.mkdir()
+    path.write_text('{"translate_engine": 5, "translate_language": "xx"}', encoding="utf-8")
+    monkeypatch.setattr(mgr, "config_path", str(path))
+    monkeypatch.setattr(mgr, "settings", SystemSettings())
+    mgr.load()
+    assert (mgr.settings.translate_engine, mgr.settings.translate_output) == ("builtin", "replace")
+    assert target_language(mgr.settings.translate_language)[0] == "en"
+
+    dlg = SystemSettingsDialog(None, ai_panel=None, start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+    combos = (dlg.cmb_tr_language, dlg.cmb_tr_engine, dlg.cmb_tr_output)
+    assert [c.currentData() for c in combos] == ["en", "builtin", "replace"]
+    for combo, value in zip(combos, ("ko", "provider", "srt")):
+        combo.setCurrentIndex(combo.findData(value))
+    dlg._action_save()
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert [saved[k] for k in ("translate_language", "translate_engine", "translate_output")] == ["ko", "provider", "srt"]
+    dlg.deleteLater()
+    app.processEvents()
+
+
+def test_rechunk_from_menu_runs_directly_and_only_asks_when_media_missing(monkeypatch):
+    from types import SimpleNamespace
+
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.ui.panels.scripteditor import panel as panel_mod
+
+    cards, runs = [], []
+
+    class _Card:
+        def __init__(self, **_kw):
+            self.open_settings_requested = SimpleNamespace(connect=lambda _f: None)
+
+    fake = SimpleNamespace(
+        vm=SimpleNamespace(blocks=[1, 2, 3], is_rechunking=False), editor_stack=SimpleNamespace(currentIndex=lambda: 1),
+        link_sources_interactively=None, rechunk_settings_requested=SimpleNamespace(emit=None),
+        inline_card=SimpleNamespace(present=lambda d, on_accept: cards.append(d)),
+        _apply_rechunk=lambda cfg, targets, label: runs.append((cfg["mode"], targets, label)))
+    monkeypatch.setattr(panel_mod, "RechunkEngineDialog", _Card)
+    scope_map = {"selected": ({0, 1}, "2 câu đang chọn"), "all": (None, "Toàn bộ")}
+
+    def _open(audio, ask, **rechunk):
+        cards.clear(), runs.clear()
+        settings = SystemSettings()
+        settings.rechunk_config.update(rechunk)
+        monkeypatch.setattr(SystemSettingsManager(), "settings", settings)
+        fake._get_active_audio_sources = lambda: audio
+        panel_mod.ScriptEditorPanel._open_rechunk_dialog(fake, scope_map, "selected", ask=ask)
+        return len(cards), list(runs)
+
+    assert _open(["a.wav"], False) == (0, [("smart", {0, 1}, "2 câu đang chọn")])
+    assert _open([], False) == (1, [])  # nhịp thở cần âm thanh: hiện thẻ để liên kết media
+    assert _open([], False, mode="text", use_mms_align=False) == (0, [("text", {0, 1}, "2 câu đang chọn")])
+    assert _open(["a.wav"], True) == (1, [])  # nút trên thanh công cụ vẫn cho chọn phạm vi
 
 
 def test_local_llm_server_options(tmp_path, monkeypatch):

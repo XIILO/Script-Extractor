@@ -54,6 +54,12 @@ def build_rechunk_runtime_config(
     return cfg
 
 
+def rechunk_needs_media(has_audio: bool) -> bool:
+    """Cấu hình đang lưu cần âm thanh (nhịp thở / căn mốc từng từ) mà kịch bản chưa có media nguồn."""
+    rc = SystemSettingsManager().settings.rechunk_config
+    return not has_audio and (rc.get("mode", "smart") == "smart" or bool(rc.get("use_mms_align", True)))
+
+
 def format_rechunk_summary(cfg: Dict[str, Any]) -> tuple[str, str]:
     """Trả về (tiêu đề phương pháp, dòng tóm tắt thông số) hiển thị gọn trong thẻ chạy Rechunk."""
     mode = str(cfg.get("mode", "smart"))
@@ -239,16 +245,7 @@ class RechunkEngineDialog(QDialog):
         title, detail = format_rechunk_summary(cfg)
         self.lbl_summary_title.setText(title)
         self.lbl_summary_detail.setText(detail)
-        rc_raw = SystemSettingsManager().settings.rechunk_config
-        need_audio = (
-            not self.has_audio
-            and self._link_source is not None
-            and (
-                rc_raw.get("mode", "smart") == "smart"
-                or bool(rc_raw.get("use_mms_align", True))
-            )
-        )
-        self.btn_link_source.setVisible(need_audio)
+        self.btn_link_source.setVisible(self._link_source is not None and rechunk_needs_media(self.has_audio))
 
     def _on_scope_changed(self, _idx: int):
         if self.cmb_scope is not None:

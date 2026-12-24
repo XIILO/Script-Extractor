@@ -20,7 +20,9 @@ from src.ui.components.virtual_list import VirtualListManager
 from src.ui.components.empty_state import EmptyState
 from src.ui.components.panel_footer import PanelFooter
 from src.ui.panels.scripteditor.toolbar import ScriptEditorToolbar
-from src.ui.panels.scripteditor.rechunk_dialog import RechunkEngineDialog
+from src.ui.panels.scripteditor.rechunk_dialog import (
+    RechunkEngineDialog, build_rechunk_runtime_config, rechunk_needs_media,
+)
 from src.ui.theme_manager import theme
 
 
@@ -443,7 +445,7 @@ class ScriptEditorPanel(QWidget):
                 scope_map["in_out"] = (set(scopes["in_out"]), io_lbl)
             scope_map["all"] = (None, f"Toàn bộ kịch bản ({scopes['all_count']} câu)")
             default_scope = scope_info if scope_info in scope_map else next(iter(scope_map))
-            self._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
+            self._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope, ask=False)
         elif action == "align_mms":
             self._action_align_mms(target_indices=target_indices, scope_label=scope_info)
         elif action == "translate":
@@ -494,6 +496,7 @@ class ScriptEditorPanel(QWidget):
             cut_shortcut=key_of("razor_cut"),
             merge_shortcut=key_of("join_blocks"),
             snap_gap_ms=int(getattr(SystemSettingsManager().settings, "snap_gap_ms", 800)),
+            translate_language=SystemSettingsManager().settings.translate_language,
         )
 
         menu.addSeparator()
@@ -620,7 +623,8 @@ class ScriptEditorPanel(QWidget):
         return scope_map, default_scope
 
     def _open_rechunk_dialog(self, scope_map: dict[str, tuple[set[int] | None, str]] | None = None,
-                             default_scope: str | None = None):
+                             default_scope: str | None = None, ask: bool = True):
+        """ask=False: phạm vi đã chọn ngay trên menu nên chạy thẳng; thẻ chỉ hiện khi còn thiếu media nguồn."""
         if not self.vm.blocks: return
         if self.vm.is_rechunking:
             event_bus.notify.emit("info", "Đang tái cấu trúc, vui lòng chờ xong lượt trước.", 2000)
@@ -634,9 +638,15 @@ class ScriptEditorPanel(QWidget):
         elif default_scope is None or default_scope not in scope_map:
             default_scope = next(iter(scope_map))
 
+        has_audio = bool(self._get_active_audio_sources())
+        if not ask and not rechunk_needs_media(has_audio):
+            targets, label = scope_map[default_scope]
+            self._apply_rechunk(build_rechunk_runtime_config(has_audio=has_audio, scope=default_scope), targets, label)
+            return
+
         scope_options = [(k, lbl) for k, (_idx, lbl) in scope_map.items()]
         default_label = scope_map[default_scope][1]
-        dialog = RechunkEngineDialog(has_audio=bool(self._get_active_audio_sources()),
+        dialog = RechunkEngineDialog(has_audio=has_audio,
                                      link_source=self.link_sources_interactively,
                                      scope_text=default_label,
                                      scope_options=scope_options,

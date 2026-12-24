@@ -1,69 +1,22 @@
 # -*- coding: utf-8 -*-
-"""Lệnh 'Dịch phụ đề...': chọn ngôn ngữ, tải model tích hợp nếu thiếu, dịch nền rồi thay trong kịch bản hoặc ghi SRT mới."""
+"""Lệnh dịch phụ đề: chạy thẳng theo Cài đặt -> Cấu hình AI -> LLM, dịch nền rồi thay trong kịch bản hoặc ghi SRT mới."""
 from __future__ import annotations
 
 import os
 import threading
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QFileDialog
 
 from src.core.event_bus import event_bus
-from src.processors.subtitle_translator import TARGET_LANGUAGES, translate_texts
+from src.core.system_settings import SystemSettingsManager
+from src.processors.subtitle_translator import target_language, translate_texts
 from src.services import local_llm
 from src.services.llm_api_service import BUILTIN_BASE_URL, BUILTIN_PROVIDER_ID, LLMAPIService
-from src.ui import design_tokens as T
 from src.ui.background import run_in_background
 from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog, ThemedProgressDialog
 
 REQUEST_TIMEOUT_SEC = 120.0
-
-
-class TranslateDialog(QDialog):
-    """Chọn ngôn ngữ đích, nơi dịch (model tích hợp hoặc nhà cung cấp trong Cài đặt) và nơi đặt kết quả."""
-
-    def __init__(self, count: int, config: dict, in_place: bool, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Dịch phụ đề")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 18, 20, 16)
-        lay.setSpacing(T.SPACING_MD)
-        form = QFormLayout()
-        form.setSpacing(T.SPACING_MD)
-        self.cmb_language = QComboBox(self)
-        for code, label in TARGET_LANGUAGES:
-            self.cmb_language.addItem(label, code)
-        self.cmb_engine = QComboBox(self)
-        self.cmb_engine.addItem(f"Trên máy này ({local_llm.MODEL_LABEL})", BUILTIN_PROVIDER_ID)
-        if config["provider"] != BUILTIN_PROVIDER_ID:
-            preset = LLMAPIService.get_llm_provider(config["provider"])
-            self.cmb_engine.addItem(f"{preset['label']}: {config['model_name']}", config["provider"])
-        self.cmb_output = QComboBox(self)
-        self.cmb_output.addItem("Thay ngay trong kịch bản", True)
-        self.cmb_output.addItem("Lưu thành tệp SRT mới", False)
-        self.cmb_output.setCurrentIndex(0 if in_place else 1)
-        for combo in (self.cmb_language, self.cmb_engine, self.cmb_output):
-            combo.setFixedSize(T.SETTINGS_CONTROL_W, T.SETTINGS_CONTROL_H)
-        form.addRow("Dịch sang", self.cmb_language)
-        form.addRow("Dịch bằng", self.cmb_engine)
-        form.addRow("Kết quả", self.cmb_output)
-        lay.addLayout(form)
-        hint = QLabel(f"{count} câu, giữ nguyên mốc thời gian. Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z. Nên đọc lại trước khi dùng.", self)
-        hint.setObjectName("settingsHint")
-        hint.setWordWrap(True)
-        lay.addWidget(hint)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        btn_cancel = QPushButton("Hủy", self)
-        btn_cancel.clicked.connect(self.reject)
-        btn_ok = QPushButton("Dịch", self)
-        btn_ok.setObjectName("primaryButton")
-        btn_ok.setDefault(True)
-        btn_ok.clicked.connect(self.accept)
-        for btn in (btn_cancel, btn_ok):
-            btn.setFixedHeight(T.CONTROL_HEIGHT + 4)
-            row.addWidget(btn)
-        lay.addLayout(row)
 
 
 class TranslateController(QObject):
@@ -107,13 +60,11 @@ class TranslateController(QObject):
         if not rows:
             event_bus.notify.emit("info", "Không có câu nào để dịch.", 2500)
             return
+        settings = SystemSettingsManager().settings
+        code, language = target_language(settings.translate_language)
         config = LLMAPIService.load_llm_config()
-        dlg = TranslateDialog(len(rows), config, target_indices is not None, self._win)
-        if dlg.exec() != QDialog.Accepted:
-            return
-        code, language = dlg.cmb_language.currentData(), dlg.cmb_language.currentText()
-        builtin = dlg.cmb_engine.currentData() == BUILTIN_PROVIDER_ID
-        in_place = dlg.cmb_output.currentData()
+        builtin = settings.translate_engine != "provider" or config["provider"] == BUILTIN_PROVIDER_ID
+        in_place = settings.translate_output != "srt"
         if in_place:
             rows = {i: b for i, b in rows.items() if not b.locked and not b.disabled}
             if not rows:

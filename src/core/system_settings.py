@@ -165,6 +165,10 @@ class SystemSettings:
     # 'out' = kéo đuôi khối trước, 'in' = kéo đầu khối sau, 'center' = chia đôi khoảng hở
     snap_gap_ms: int = 800
     snap_mode: str = "out"
+    # Dịch phụ đề (Cài đặt -> Cấu hình AI -> LLM): lệnh trong menu chạy thẳng theo các giá trị này
+    translate_language: str = "en"        # mã trong subtitle_translator.TARGET_LANGUAGES
+    translate_engine: str = "builtin"     # 'builtin' = model trên máy | 'provider' = nhà cung cấp LLM đã cấu hình
+    translate_output: str = "replace"     # 'replace' = thay trong kịch bản | 'srt' = lưu tệp SRT mới
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'
     srt_drop_placement: str = "ask"
     # DEPRECATED: app chỉ còn MỘT theme sáng. Giữ khoá để bản main.py/code cũ còn đọc

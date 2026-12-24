@@ -17,6 +17,12 @@ TARGET_LANGUAGES = (
     ("fr", "Tiếng Pháp"), ("de", "Tiếng Đức"), ("es", "Tiếng Tây Ban Nha"), ("th", "Tiếng Thái"),
 )
 
+
+def target_language(code: str) -> tuple[str, str]:
+    """(mã, tên) ngôn ngữ đích; mã lạ (sửa tay tệp cài đặt) thì về ngôn ngữ đầu danh sách."""
+    return next((item for item in TARGET_LANGUAGES if item[0] == code), TARGET_LANGUAGES[0])
+
+
 _LINE_RE = re.compile(r"^\s*\**(\d+)\s*[.):]\**\s*(.+?)\s*$")
 
 

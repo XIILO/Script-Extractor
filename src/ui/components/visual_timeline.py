@@ -3471,6 +3471,7 @@ class VisualTimelineCanvas(QWidget):
             return
         from PySide6.QtWidgets import QMenu
         from src.ui.icons import get_icon
+        from src.core.system_settings import SystemSettingsManager
         from src.ui.components.caption_menu import populate_caption_edit_menu
 
         target_menu = menu if inline_primary else QMenu("Biên tập phụ đề", menu)
@@ -3491,6 +3492,7 @@ class VisualTimelineCanvas(QWidget):
             can_cut_at_playhead=can_cut,
             is_locked=is_locked,
             snap_gap_ms=self._snap_gap_ms(),
+            translate_language=SystemSettingsManager().settings.translate_language,
         )
 
         if include_clip_select:

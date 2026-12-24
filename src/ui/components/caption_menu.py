@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 from PySide6.QtWidgets import QMenu
+from src.processors.subtitle_translator import target_language
 from src.ui.icons import get_icon
 from src.ui.components.menu_text import EMPTY, NEED_TWO, NO_IO, RECOMMENDED
 
@@ -13,6 +14,7 @@ def populate_caption_edit_menu(
     merge_shortcut: str = "Ctrl+J",
     is_locked: bool = False,
     snap_gap_ms: int = 800,
+    translate_language: str = "en",
 ):
     """
     Dựng các thao tác biên tập phụ đề dùng chung giữa Caption Track và Tab Biên tập kịch bản:
@@ -137,7 +139,7 @@ def populate_caption_edit_menu(
 
     act_translate = menu.addAction(
         get_icon("globe", "text_secondary"),
-        f"Dịch phụ đề ({smart_label})...",
+        f"Dịch sang {target_language(translate_language)[1]} ({smart_label})",
         lambda: on_action("translate", smart_indices, smart_label),
     )
     if is_locked:
