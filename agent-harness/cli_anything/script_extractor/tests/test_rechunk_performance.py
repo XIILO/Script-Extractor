@@ -854,14 +854,15 @@ def test_in_out_region_jobs_respects_marked_language_regions_and_clip_lang():
 
 def test_prompt_echo_filtered_and_no_synthetic_prompt_when_dtw_off():
     from src.core.types import ProcessingOptions
+    from src.engines.whisper_engine import WhisperEngine
     from src.processors.text_sanitizer import TextSanitizer
 
     # Khi tắt DTW (mặc định với MMS-300M), không bơm câu dẫn mẫu (tránh Whisper v3 turbo nhại lại prompt)
     opts_mms = ProcessingOptions(language_code="vi", word_timestamps=False, custom_initial_prompt="")
-    assert opts_mms.initial_prompt is None
+    assert WhisperEngine._build_initial_prompt(opts_mms) is None
     # Từ khoá người dùng tự nhập vẫn được truyền đầy đủ
     opts_custom = ProcessingOptions(language_code="vi", word_timestamps=False, custom_initial_prompt="Premiere Pro")
-    assert opts_custom.initial_prompt == "Premiere Pro"
+    assert WhisperEngine._build_initial_prompt(opts_custom) == "Premiere Pro"
 
     # Bộ lọc TextSanitizer luôn chặn câu nhại lại prompt hệ thống
     assert TextSanitizer.is_hallucination("Xác, dấu câu rõ ràng, ngữ pháp hoàn chỉnh.") is True

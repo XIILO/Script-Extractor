@@ -107,15 +107,18 @@ def _sync_boundary_defaults() -> None:
     from src.core.types import ProcessingOptions
     from src.core.utils import physical_cpu_cores
     d = ProcessingOptions()
-    fields = {
+    common = {
         "pause_ms": "line_break_pause_duration_ms", "max_words": "max_words", "max_lines": "max_lines",
-        "off_start": "timestamp_offset_start", "off_end": "timestamp_offset_end", "beam_size": "beam_size",
-        "temperature": "temperature", "hallucination": "hallucination_silence_threshold",
-        "repetition_penalty": "repetition_penalty", "ngram": "no_repeat_ngram_size",
+        "off_start": "timestamp_offset_start", "off_end": "timestamp_offset_end",
         "vad_silence": "min_silence_duration_ms",
     }
-    for key, field in fields.items():
-        PARAM_BOUNDARIES[key] = dataclasses.replace(PARAM_BOUNDARIES[key], default_val=getattr(d, field))
+    whisper = {
+        "beam_size": "beam_size", "temperature": "temperature", "hallucination": "hallucination_silence_threshold",
+        "repetition_penalty": "repetition_penalty", "ngram": "no_repeat_ngram_size",
+    }
+    for source, fields in ((d, common), (d.whisper, whisper)):
+        for key, field in fields.items():
+            PARAM_BOUNDARIES[key] = dataclasses.replace(PARAM_BOUNDARIES[key], default_val=getattr(source, field))
     # Ô số luồng không hiện được 0 (= tự động): khởi tạo bằng đúng số nhân thật mà 0 sẽ chọn
     PARAM_BOUNDARIES["cpu_threads"] = dataclasses.replace(PARAM_BOUNDARIES["cpu_threads"], default_val=physical_cpu_cores())
 

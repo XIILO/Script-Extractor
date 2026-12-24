@@ -36,7 +36,7 @@ class BaseSpeechEngine(ABC):
     """
     Giao kèo trừu tượng cho mọi Speech-to-Text Engine mà SubtitleService điều phối (đăng ký ở model_manager.ENGINE_SPECS).
 
-    - `options.model_size` là đường dẫn thư mục model. Trường nào engine không hỗ trợ (beam_size, temperature...) thì bỏ qua.
+    - `options.model_size` là đường dẫn thư mục model. `options.whisper` là của riêng Whisper, engine khác bỏ qua.
     - Segment tính bằng giây trên audio đưa vào. `words`, `no_speech_prob`, `avg_logprob` để None nếu model không có:
       forced alignment (MMS) tự dựng mốc từng từ từ `text`.
     - `transcribe` phải ném TranscriptionCancelled khi cancel_event được đặt, không trả kết quả dở dang.

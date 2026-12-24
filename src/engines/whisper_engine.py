@@ -11,6 +11,7 @@ from src.core.utils import physical_cpu_cores
 from src.audio import media_io
 
 from src.core.types import (
+    PUNCTUATION_PROMPT_MAP,
     ProcessingOptions,
     TranscriptionSegment,
     TranscriptionInfo,
@@ -278,20 +279,39 @@ class WhisperEngine(BaseCTranslate2Engine):
         return list(dict.fromkeys(candidates))
 
     @staticmethod
+    def _build_initial_prompt(options: ProcessingOptions) -> str | None:
+        prompt = options.custom_initial_prompt.strip()
+        # Chỉ ghép câu dẫn dấu câu khi chỉ định rõ ngôn ngữ đơn lẻ VÀ đang bật word_timestamps (DTW có
+        # hallucination_silence_threshold bảo vệ). Khi tắt DTW (mặc định với MMS-300M), Whisper v3 tự sinh dấu câu
+        # đầy đủ và không bơm câu dẫn mẫu để tránh model nhại lại prompt ở đoạn lặng / khác ngôn ngữ.
+        if (
+            options.whisper.punctuation_enhanced
+            and options.word_timestamps
+            and options.language_code
+            and not options.multilingual
+            and not options.auto_vad_language
+        ):
+            p_prompt = PUNCTUATION_PROMPT_MAP.get(options.language_code.lower())
+            if p_prompt:
+                prompt = f"{p_prompt} {prompt}".strip()
+        return prompt if prompt else None
+
+    @staticmethod
     def _build_whisper_kwargs(options: ProcessingOptions) -> dict:
         # Không dùng Silero VAD nội bộ của faster-whisper; VAD chạy hoàn toàn qua FireRedVAD (clip_timestamps)
         vad_params = None
+        whisper = options.whisper
 
-        without_ts = bool(options.without_timestamps)
-        temperatures = FALLBACK_TEMPERATURES if options.temperature_fallback else options.temperature
+        without_ts = bool(whisper.without_timestamps)
+        temperatures = FALLBACK_TEMPERATURES if whisper.temperature_fallback else whisper.temperature
         max_temp = max(temperatures) if isinstance(temperatures, (tuple, list)) else float(temperatures)
         # faster-whisper chỉ reset prompt khi nhiệt độ thử lại > ngưỡng này. Trước đây thử tới 0.4 với ngưỡng 0.5 nên
         # không bao giờ reset: 1 cửa sổ lặp vòng thành prompt cho cửa sổ sau và lặp tới hết file (file 34 phút chỉ
         # đúng 10 phút đầu). Ngưỡng phải nhỏ hơn nhiệt độ cao nhất thì reset mới xảy ra được.
-        reset_temp = float(_opt(options.prompt_reset_on_temperature, 0.5))
+        reset_temp = float(_opt(whisper.prompt_reset_on_temperature, 0.5))
         if max_temp > 0 and reset_temp >= max_temp:
             reset_temp = max_temp / 2.0
-        condition_prev = bool(options.condition_on_previous_text)
+        condition_prev = bool(whisper.condition_on_previous_text)
         if condition_prev and not (isinstance(temperatures, (tuple, list)) and max_temp > reset_temp):
             # Không có nhiệt độ thử lại nào vượt ngưỡng reset -> ngữ cảnh lặp không bao giờ bị xóa và lan tới hết file.
             # Chặn ở engine để CLI / preset cũ cũng an toàn (GUI đã khóa công tắc này khi tắt dự phòng).
@@ -299,33 +319,34 @@ class WhisperEngine(BaseCTranslate2Engine):
             condition_prev = False
         use_word_ts = not without_ts and bool(options.word_timestamps)
         kwargs = {
-            "beam_size": max(1, int(_opt(options.beam_size, 5))),
-            "best_of": max(1, int(_opt(options.best_of, 5))),
+            "beam_size": max(1, int(_opt(whisper.beam_size, 5))),
+            "best_of": max(1, int(_opt(whisper.best_of, 5))),
             "temperature": temperatures,
             "condition_on_previous_text": condition_prev,
             "prompt_reset_on_temperature": reset_temp,
-            "repetition_penalty": float(_opt(options.repetition_penalty, 1.0)),
-            "no_repeat_ngram_size": max(0, int(_opt(options.no_repeat_ngram_size, 3))),
-            "compression_ratio_threshold": options.compression_ratio_threshold,
-            "log_prob_threshold": options.log_prob_threshold,
-            "no_speech_threshold": options.no_speech_threshold,
+            "repetition_penalty": float(_opt(whisper.repetition_penalty, 1.0)),
+            "no_repeat_ngram_size": max(0, int(_opt(whisper.no_repeat_ngram_size, 3))),
+            "compression_ratio_threshold": whisper.compression_ratio_threshold,
+            "log_prob_threshold": whisper.log_prob_threshold,
+            "no_speech_threshold": whisper.no_speech_threshold,
             "without_timestamps": without_ts,
             "word_timestamps": use_word_ts,
             "vad_filter": False,
             # faster-whisper chỉ áp dụng hallucination_silence_threshold khi word_timestamps=True
             "hallucination_silence_threshold": (
-                float(_opt(options.hallucination_silence_threshold, 2.0)) if use_word_ts else None
+                float(_opt(whisper.hallucination_silence_threshold, 2.0)) if use_word_ts else None
             ),
             "vad_parameters": vad_params,
-            "suppress_blank": bool(_opt(options.suppress_blank, DEFAULT_SUPPRESS_BLANK)),
-            "suppress_tokens": WhisperEngine._sanitize_suppress_tokens(options.suppress_tokens),
+            "suppress_blank": bool(_opt(whisper.suppress_blank, DEFAULT_SUPPRESS_BLANK)),
+            "suppress_tokens": WhisperEngine._sanitize_suppress_tokens(whisper.suppress_tokens),
         }
         if options.multilingual:
             kwargs["multilingual"] = True
         elif options.language_code is not None:
             kwargs["language"] = options.language_code
-        if options.initial_prompt is not None:
-            kwargs["initial_prompt"] = options.initial_prompt
+        initial_prompt = WhisperEngine._build_initial_prompt(options)
+        if initial_prompt is not None:
+            kwargs["initial_prompt"] = initial_prompt
         return kwargs
 
     def transcribe(

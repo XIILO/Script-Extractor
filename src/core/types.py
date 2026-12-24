@@ -89,24 +89,9 @@ WHISPER_LANGUAGE_OPTIONS = {
 
 
 @dataclass(frozen=True)
-class ProcessingOptions:
-    multilingual: bool = False  # faster-whisper multilingual: dò ngôn ngữ lại cho từng đoạn thay vì 1 lần đầu file
-    auto_vad_language: bool = False  # Dùng VAD tách đoạn thoại + detect_language() để tự gom vùng ngôn ngữ
-    break_mode: str = "natural"
-    connect_outputs: bool = False
-    language_code: str | None = None
-    output_format: str = "srt"
-    max_words: int = 15
-    max_lines: int = 2
+class WhisperOptions:
+    """Tham số giải mã chỉ Whisper hiểu. Chỉ WhisperEngine đọc; engine khác có nhóm tham số riêng thì khai báo tương tự."""
     punctuation_enhanced: bool = True
-    model_label: str = ""
-    model_size: str = ""
-    device: str = "auto"  # auto = GPU nếu có, không thì CPU (engine tự hạ cấp)
-    
-    timestamp_offset_start: float = 0.0
-    # Giữ đuôi phụ đề thêm 2000ms (2s) sau từ cuối: đủ thời gian đọc, vẫn không chồng khối sau (chunker tự kẹp)
-    timestamp_offset_end: float = 2.0
-
     beam_size: int = 5
     best_of: int = 5
     temperature: float = 0.0
@@ -122,12 +107,48 @@ class ProcessingOptions:
     log_prob_threshold: float | None = -1.0
     no_speech_threshold: float | None = 0.6
     without_timestamps: bool = False
+    suppress_blank: bool = True
+    suppress_tokens: list[int] | str | None = field(default_factory=lambda: [-1])
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "WhisperOptions":
+        """Lấy các khóa của Whisper trong cấu hình phẳng, bỏ qua khóa lạ."""
+        valid_fields = {f.name for f in fields(cls)}
+        clean_data = {k: v for k, v in data.items() if k in valid_fields}
+        if clean_data.get("hallucination_silence_threshold") is not None:
+            try:
+                clean_data["hallucination_silence_threshold"] = float(clean_data["hallucination_silence_threshold"])
+            except (ValueError, TypeError):
+                clean_data["hallucination_silence_threshold"] = 2.0
+        return cls(**clean_data)
+
+    def __post_init__(self):
+        if self.hallucination_silence_threshold is not None:
+            object.__setattr__(self, 'hallucination_silence_threshold', float(self.hallucination_silence_threshold))
+
+
+@dataclass(frozen=True)
+class ProcessingOptions:
+    multilingual: bool = False  # faster-whisper multilingual: dò ngôn ngữ lại cho từng đoạn thay vì 1 lần đầu file
+    auto_vad_language: bool = False  # Dùng VAD tách đoạn thoại + detect_language() để tự gom vùng ngôn ngữ
+    break_mode: str = "natural"
+    connect_outputs: bool = False
+    language_code: str | None = None
+    output_format: str = "srt"
+    max_words: int = 15
+    max_lines: int = 2
+    model_label: str = ""
+    model_size: str = ""
+    device: str = "auto"  # auto = GPU nếu có, không thì CPU (engine tự hạ cấp)
+    
+    timestamp_offset_start: float = 0.0
+    # Giữ đuôi phụ đề thêm 2000ms (2s) sau từ cuối: đủ thời gian đọc, vẫn không chồng khối sau (chunker tự kẹp)
+    timestamp_offset_end: float = 2.0
+
     min_silence_duration_ms: int = 120
     speech_pad_ms: int = 300
     vad_threshold: float = 0.50
-    suppress_blank: bool = True
-    suppress_tokens: list[int] | str | None = field(default_factory=lambda: [-1])
-    custom_initial_prompt: str = ""
+    custom_initial_prompt: str = ""  # Từ khóa gợi ý người dùng nhập; engine nào không nhận gợi ý thì bỏ qua
     capitalize_first_letter: bool = False
     capitalize_each_word: bool = False
     uppercase_all: bool = False
@@ -143,7 +164,9 @@ class ProcessingOptions:
     add_metadata: bool = False
     audio_normalization: bool = False
     forced_alignment: bool = True
-    
+
+    whisper: WhisperOptions = field(default_factory=WhisperOptions)
+
     @classmethod
     def from_dict(cls, data: dict) -> "ProcessingOptions":
         clean_data = dict(data)
@@ -163,39 +186,10 @@ class ProcessingOptions:
         if "vad_min_silence_duration_ms" in clean_data:
             clean_data["min_silence_duration_ms"] = clean_data["vad_min_silence_duration_ms"]
 
-        if "hallucination_silence_threshold" in clean_data and clean_data["hallucination_silence_threshold"] is not None:
-            try:
-                clean_data["hallucination_silence_threshold"] = float(clean_data["hallucination_silence_threshold"])
-            except (ValueError, TypeError):
-                clean_data["hallucination_silence_threshold"] = 2.0
-
-        valid_fields = {f.name for f in fields(cls)}
+        # Preset/cài đặt lưu phẳng (mọi khóa cùng cấp): tách phần của Whisper ở đây để tệp cũ vẫn đọc được
+        valid_fields = {f.name for f in fields(cls)} - {"whisper"}
         filtered_data = {k: v for k, v in clean_data.items() if k in valid_fields}
-
-        return cls(**filtered_data)
-
-    def __post_init__(self):
-        if self.hallucination_silence_threshold is not None:
-            object.__setattr__(self, 'hallucination_silence_threshold', float(self.hallucination_silence_threshold))
-      
-    @property
-    def initial_prompt(self) -> str | None:
-        prompt = self.custom_initial_prompt.strip()
-        # Chỉ ghép câu dẫn dấu câu khi chỉ định rõ ngôn ngữ đơn lẻ VÀ đang bật word_timestamps (DTW có
-        # hallucination_silence_threshold bảo vệ). Khi tắt DTW (mặc định với MMS-300M), Whisper v3 tự sinh dấu câu
-        # đầy đủ và không bơm câu dẫn mẫu để tránh model nhại lại prompt ở đoạn lặng / khác ngôn ngữ.
-        if (
-            self.punctuation_enhanced
-            and self.word_timestamps
-            and self.language_code
-            and not self.multilingual
-            and not self.auto_vad_language
-        ):
-            lang_key = self.language_code.lower()
-            p_prompt = PUNCTUATION_PROMPT_MAP.get(lang_key)
-            if p_prompt:
-                prompt = f"{p_prompt} {prompt}".strip()
-        return prompt if prompt else None
+        return cls(**filtered_data, whisper=WhisperOptions.from_dict(clean_data))
 
 
 @dataclass(frozen=True)

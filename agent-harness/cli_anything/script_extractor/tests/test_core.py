@@ -665,7 +665,7 @@ def test_cli_lang_region_and_range_conflicts(tmp_path):
 # ---------------------------------------------------------------------------
 # Chọn ngôn ngữ khi nói lẫn (src/services/subtitle_service.py, src/engines/whisper_engine.py)
 # ---------------------------------------------------------------------------
-from src.core.types import ProcessingOptions, TranscriptionInfo, TranscriptionSegment, Word  # noqa: E402
+from src.core.types import ProcessingOptions, TranscriptionInfo, TranscriptionSegment, WhisperOptions, Word  # noqa: E402
 from src.engines.whisper_engine import WhisperEngine  # noqa: E402
 from src.processors.chunk_builder import ChunkBuilder  # noqa: E402
 from src.services.subtitle_service import SubtitleService  # noqa: E402
@@ -894,15 +894,18 @@ def test_find_probe_model_uses_small_sibling_only_when_present(tmp_path):
     assert WhisperEngine.find_probe_model("") is None
 
 
+def _whisper_kwargs(**whisper):
+    return WhisperEngine._build_whisper_kwargs(ProcessingOptions(whisper=WhisperOptions(**whisper)))
+
+
 def test_prompt_reset_is_reachable_with_condition_on_previous_text():
     """Lỗi file 34 phút: thử lại tới 0.4 mà ngưỡng reset 0.5 -> 1 cửa sổ lặp kéo lặp tới hết file."""
-    kw = WhisperEngine._build_whisper_kwargs(ProcessingOptions(condition_on_previous_text=True, temperature_fallback=True))
+    kw = _whisper_kwargs(condition_on_previous_text=True, temperature_fallback=True)
     assert max(kw["temperature"]) > kw["prompt_reset_on_temperature"]  # faster-whisper reset khi temp > ngưỡng
     assert kw["temperature"][0] == 0.0
-    kw = WhisperEngine._build_whisper_kwargs(ProcessingOptions(condition_on_previous_text=True, temperature_fallback=True,
-                                                               prompt_reset_on_temperature=5.0))
+    kw = _whisper_kwargs(condition_on_previous_text=True, temperature_fallback=True, prompt_reset_on_temperature=5.0)
     assert max(kw["temperature"]) > kw["prompt_reset_on_temperature"]  # ngưỡng cấu hình sai vẫn được hạ xuống
-    kw = WhisperEngine._build_whisper_kwargs(ProcessingOptions(temperature_fallback=False, temperature=0.0))
+    kw = _whisper_kwargs(temperature_fallback=False, temperature=0.0)
     assert kw["temperature"] == 0.0
 
 
@@ -1035,10 +1038,9 @@ def test_lossless_cut_av1_falls_back_to_encoder_stream(tmp_path):
 
 def test_condition_prev_is_blocked_without_temperature_fallback():
     """Tắt dự phòng nhiệt độ + nhớ ngữ cảnh = ngữ cảnh lặp không bao giờ xóa -> engine phải tắt nhớ ngữ cảnh."""
-    kw = WhisperEngine._build_whisper_kwargs(ProcessingOptions(condition_on_previous_text=True, temperature_fallback=False,
-                                                               temperature=0.0))
+    kw = _whisper_kwargs(condition_on_previous_text=True, temperature_fallback=False, temperature=0.0)
     assert kw["condition_on_previous_text"] is False
-    kw = WhisperEngine._build_whisper_kwargs(ProcessingOptions(condition_on_previous_text=True, temperature_fallback=True))
+    kw = _whisper_kwargs(condition_on_previous_text=True, temperature_fallback=True)
     assert kw["condition_on_previous_text"] is True
 
 
@@ -1869,3 +1871,22 @@ def test_subtitle_service_accepts_engine_without_word_timestamps(tmp_path, monke
     opts = ProcessingOptions(language_code="vi", forced_alignment=False)
     chunks, _dur = SubtitleService(FakeEngine(), ChunkBuilder()).transcribe_to_chunks(str(wav), opts)
     assert " ".join(c["text"] for c in chunks).split() == "Xin chào các bạn.".split()
+
+
+def test_whisper_options_are_separate_but_old_flat_presets_still_load():
+    """Tham số giải mã nằm riêng trong options.whisper; preset/cài đặt cũ lưu phẳng vẫn đọc đúng."""
+    import dataclasses
+
+    common = {f.name for f in dataclasses.fields(ProcessingOptions)}
+    assert not common & {f.name for f in dataclasses.fields(WhisperOptions)}
+
+    opts = ProcessingOptions.from_dict({
+        "max_words": 9, "beam_size": 8, "temperature_fallback": False, "hallucination_silence_threshold": "1.5",
+        "khoa_la": 1, "whisper": "giá trị lạ",
+    })
+    assert opts.max_words == 9
+    assert opts.whisper == WhisperOptions(beam_size=8, temperature_fallback=False, hallucination_silence_threshold=1.5)
+    assert ProcessingOptions.from_dict({}) == ProcessingOptions()
+    assert ProcessingOptions.from_dict({"hallucination_silence_threshold": "hỏng"}).whisper == WhisperOptions()
+    # Đổi trường chung (service làm liên tục khi chia vùng ngôn ngữ) không được làm mất phần của Whisper
+    assert dataclasses.replace(opts, word_timestamps=False).whisper is opts.whisper

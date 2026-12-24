@@ -146,11 +146,11 @@ class WhisperConfigViewModel(QObject):
         model_path = self.available_models.get(model_label, {}).get("path", "") if self.available_models else ""
 
         try:
-            effective_hallucination = float(raw_ui.get("hallucination_threshold", _D.hallucination_silence_threshold))
+            effective_hallucination = float(raw_ui.get("hallucination_threshold", _D.whisper.hallucination_silence_threshold))
         except (TypeError, ValueError):
-            effective_hallucination = _D.hallucination_silence_threshold
+            effective_hallucination = _D.whisper.hallucination_silence_threshold
         if effective_hallucination <= 0.0:
-            effective_hallucination = _D.hallucination_silence_threshold
+            effective_hallucination = _D.whisper.hallucination_silence_threshold
 
         raw_lang_lbl = raw_ui.get("language")
         if raw_lang_lbl in WHISPER_LANGUAGE_OPTIONS:
@@ -188,13 +188,13 @@ class WhisperConfigViewModel(QObject):
             "word_timestamps": True,
             "forced_alignment": bool(raw_ui.get("forced_alignment", _D.forced_alignment)),
             "add_metadata": False,
-            "beam_size": raw_ui.get("beam_size", _D.beam_size),
-            "temperature": raw_ui.get("temperature", _D.temperature),
-            "temperature_fallback": raw_ui.get("temp_fallback", _D.temperature_fallback),
+            "beam_size": raw_ui.get("beam_size", _D.whisper.beam_size),
+            "temperature": raw_ui.get("temperature", _D.whisper.temperature),
+            "temperature_fallback": raw_ui.get("temp_fallback", _D.whisper.temperature_fallback),
             "hallucination_silence_threshold": effective_hallucination,
-            "repetition_penalty": float(raw_ui.get("repetition_penalty", _D.repetition_penalty)),
-            "no_repeat_ngram_size": int(raw_ui.get("no_repeat_ngram_size", _D.no_repeat_ngram_size)),
-            "condition_on_previous_text": bool(raw_ui.get("condition_on_previous_text", _D.condition_on_previous_text)),
+            "repetition_penalty": float(raw_ui.get("repetition_penalty", _D.whisper.repetition_penalty)),
+            "no_repeat_ngram_size": int(raw_ui.get("no_repeat_ngram_size", _D.whisper.no_repeat_ngram_size)),
+            "condition_on_previous_text": bool(raw_ui.get("condition_on_previous_text", _D.whisper.condition_on_previous_text)),
             "audio_normalization": False,
             # Khi bật MMS-300M (mặc định), Whisper tắt DTW và tập trung nhả chữ; DTW + hallucination_silence_threshold
             # tự động kích hoạt dự phòng cho ngôn ngữ phi-Latin hoặc khi tắt MMS.
@@ -203,9 +203,9 @@ class WhisperConfigViewModel(QObject):
             "vad_threshold": float(raw_ui.get("vad_threshold", _D.vad_threshold)),
             "vad_min_silence_duration_ms": int(raw_ui.get("vad_silence_ms", _D.min_silence_duration_ms)),
             "speech_pad_ms": int(raw_ui.get("speech_pad_ms", _D.speech_pad_ms)),
-            "no_speech_threshold": _D.no_speech_threshold,
-            "log_prob_threshold": _D.log_prob_threshold,
-            "compression_ratio_threshold": _D.compression_ratio_threshold,
+            "no_speech_threshold": _D.whisper.no_speech_threshold,
+            "log_prob_threshold": _D.whisper.log_prob_threshold,
+            "compression_ratio_threshold": _D.whisper.compression_ratio_threshold,
             "custom_initial_prompt": raw_ui.get("initial_prompt", "").strip()
         }
 
@@ -260,13 +260,13 @@ class WhisperConfigViewModel(QObject):
             "off_end": int(round(_safe_float(config.get("timestamp_offset_end"), _D.timestamp_offset_end) * 1000)),
             "language_label": lang_label,
             "formats": ["srt"],
-            "beam_size": _safe_int(config.get("beam_size"), _D.beam_size),
-            "temperature": _safe_float(config.get("temperature"), _D.temperature),
-            "temp_fallback": bool(config.get("temperature_fallback", _D.temperature_fallback)),
-            "hallucination": _safe_float(config.get("hallucination_silence_threshold"), _D.hallucination_silence_threshold),
-            "repetition_penalty": _safe_float(config.get("repetition_penalty"), _D.repetition_penalty),
-            "ngram": _safe_int(config.get("no_repeat_ngram_size"), _D.no_repeat_ngram_size),
-            "condition_prev": bool(config.get("condition_on_previous_text", _D.condition_on_previous_text)),
+            "beam_size": _safe_int(config.get("beam_size"), _D.whisper.beam_size),
+            "temperature": _safe_float(config.get("temperature"), _D.whisper.temperature),
+            "temp_fallback": bool(config.get("temperature_fallback", _D.whisper.temperature_fallback)),
+            "hallucination": _safe_float(config.get("hallucination_silence_threshold"), _D.whisper.hallucination_silence_threshold),
+            "repetition_penalty": _safe_float(config.get("repetition_penalty"), _D.whisper.repetition_penalty),
+            "ngram": _safe_int(config.get("no_repeat_ngram_size"), _D.whisper.no_repeat_ngram_size),
+            "condition_prev": bool(config.get("condition_on_previous_text", _D.whisper.condition_on_previous_text)),
             "prompt": str(config.get("custom_initial_prompt", _D.custom_initial_prompt) or ""),
             "vad_enabled": bool(config.get("vad_filter", _D.vad_filter)),
             "vad_model_label": self._find_label(VAD_MODELS, config.get("vad_model")) or self._find_label(VAD_MODELS, _D.vad_model),
