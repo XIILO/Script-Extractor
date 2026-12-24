@@ -326,6 +326,7 @@ class AppWindow(QMainWindow):
         self.script_editor_panel.autoedit_transition_requested.connect(self._action_transition_to_autoedit)
         self.script_editor_panel.regenerate_requested.connect(self._handle_regenerate_request)
         self.script_editor_panel.rechunk_settings_requested.connect(self._open_rechunk_settings)
+        self.script_editor_panel.translate_requested.connect(self.translate_subtitles)
         event_bus.script_modified.connect(self._sync_primary_action_state)
         script_page = self._wrap_page(self.script_editor_panel, toolbar=self.script_editor_panel.toolbar)
         self.script_editor_panel.vm.dirty_changed.connect(
@@ -2307,6 +2308,11 @@ class AppWindow(QMainWindow):
         elif action == "align_mms":
             panel._action_align_mms(target_indices=target_indices, scope_label=scope_info)
             return
+        elif action == "translate":
+            # Timeline không vẽ khối metadata nên chỉ số của nó phải đổi sang chỉ số trong kịch bản
+            self.translate_subtitles(None if target_indices is None else
+                                     {panel._clean_to_full_block_index(int(i)) for i in target_indices})
+            return
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             panel._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)
@@ -2839,12 +2845,13 @@ class AppWindow(QMainWindow):
         self.queue_panel._update_control_states()
         self._sync_primary_action_state()
 
-    def translate_subtitles(self) -> None:
-        """Chỉnh sửa ▸ Kịch bản ▸ Dịch phụ đề..."""
+    def translate_subtitles(self, target_indices: set[int] | None = None) -> None:
+        """Dịch phụ đề: các khối chỉ định (menu chuột phải) hoặc toàn bộ (Chỉnh sửa ▸ Kịch bản)."""
         if self._translator is None:
             from src.ui.components.translate_controller import TranslateController
             self._translator = TranslateController(self)
-        self._translator.start()
+            self._translator.script_changed.connect(lambda: QTimer.singleShot(0, self.timeline_history.commit))
+        self._translator.start(target_indices)
 
     def _open_rechunk_settings(self) -> None:
         from src.ui.components.system_settings_dialog import RECHUNK_PAGE_INDEX

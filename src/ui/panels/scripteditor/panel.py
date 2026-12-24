@@ -242,6 +242,7 @@ class ScriptEditorPanel(QWidget):
     ai_panel_toggle_requested = Signal()
     autoedit_transition_requested = Signal()
     rechunk_settings_requested = Signal()
+    translate_requested = Signal(object)  # tập chỉ số khối, None = toàn bộ
     regenerate_requested = Signal(int, int)
 
     def __init__(self, media_studio=None, parent=None):
@@ -445,6 +446,8 @@ class ScriptEditorPanel(QWidget):
             self._open_rechunk_dialog(scope_map=scope_map, default_scope=default_scope)
         elif action == "align_mms":
             self._action_align_mms(target_indices=target_indices, scope_label=scope_info)
+        elif action == "translate":
+            self.translate_requested.emit(target_indices)
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             self._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)
@@ -807,6 +810,18 @@ class ScriptEditorPanel(QWidget):
             all_locked = track_locked or (bool(valid_sel) and all(getattr(b, "locked", False) for b in valid_sel))
             return f"{len(sel)} câu đang chọn", all_locked
         return "Toàn bộ", track_locked
+
+    def commit_pending_edits(self) -> None:
+        """Đưa chữ đang gõ dở trên danh sách khối vào kịch bản trước khi một lệnh đọc nội dung các khối."""
+        if self.editor_stack.currentIndex() == 0:
+            self.vm.update_blocks_cache(self.virtual_list.get_blocks())
+
+    def apply_block_texts(self, changes: dict[int, str]) -> int:
+        """Thay chữ các khối (một bước Ctrl+Z), cập nhật cả chế độ soạn thảo văn bản nếu đang mở."""
+        count = self.vm.replace_block_texts(changes)
+        if self.editor_stack.currentIndex() == 1:
+            self._set_doc_editor_text(self.vm._build_document_text())
+        return count
 
     def _apply_case_transform(self, mode: str, target_indices: set[int] | None = None, scope_label: str | None = None):
         if not self.vm.blocks:

@@ -20,6 +20,7 @@ def populate_caption_edit_menu(
     - Gộp khối phụ đề (tự nhận diện đang chọn / vùng In-Out)
     - Snap khít phụ đề (< 800ms)
     - Tái cấu trúc (Rechunk)
+    - Dịch phụ đề
     - Chuẩn hoá văn bản (kiểu chữ + dọn từ đệm)
     """
     all_count = scopes.get("all_count", 0)
@@ -133,6 +134,14 @@ def populate_caption_edit_menu(
     if is_locked:
         rechunk_sub.setEnabled(False)
     menu.addMenu(rechunk_sub)
+
+    act_translate = menu.addAction(
+        get_icon("globe", "text_secondary"),
+        f"Dịch phụ đề ({smart_label})...",
+        lambda: on_action("translate", smart_indices, smart_label),
+    )
+    if is_locked:
+        act_translate.setEnabled(False)
 
     act_align_mms = menu.addAction(
         get_icon("waveform", "text_secondary"),

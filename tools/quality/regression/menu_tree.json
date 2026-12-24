@@ -93,6 +93,10 @@
    ]
   ],
   [
+   "Dịch phụ đề (2 câu đang chọn)...",
+   true
+  ],
+  [
    "Căn lại mốc từng từ (2 câu đang chọn)",
    true
   ],
@@ -199,6 +203,10 @@
      true
     ]
    ]
+  ],
+  [
+   "Dịch phụ đề (In/Out (1 câu))...",
+   true
   ],
   [
    "Căn lại mốc từng từ (In/Out (1 câu))",
@@ -327,6 +335,10 @@
      false
     ]
    ]
+  ],
+  [
+   "Dịch phụ đề (2 câu đang chọn)...",
+   false
   ],
   [
    "Căn lại mốc từng từ (2 câu đang chọn)",

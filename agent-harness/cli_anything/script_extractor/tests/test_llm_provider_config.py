@@ -374,7 +374,8 @@ def test_translate_command_writes_new_file_with_original_timing(tmp_path, monkey
     src.write_text("gốc", encoding="utf-8")
     win = QWidget()
     blocks = [SubtitleBlock("00:00:01,000", "00:00:02,500", "xin chào"), SubtitleBlock("00:00:03,000", "00:00:04,000", "tạm biệt")]
-    win.script_editor_panel = SimpleNamespace(vm=SimpleNamespace(blocks=blocks, current_file_path=str(src)))
+    win.script_editor_panel = SimpleNamespace(
+        vm=SimpleNamespace(blocks=blocks, current_file_path=str(src)), commit_pending_edits=lambda: None)
     asked = []
 
     def _save_dialog(_parent, _title, suggested, _filter):
@@ -448,3 +449,62 @@ def test_local_llm_stop_interrupts_loading_without_waiting(monkeypatch):
     assert not worker.is_alive()
     assert len(spawned) == 1 and spawned[0].poll() is not None
     assert getattr(errors[0], "is_cancellation", False)
+
+
+def test_translate_selected_blocks_replaces_text_in_one_undo_step(monkeypatch):
+    """Menu chuột phải: chỉ các khối đang chọn đổi chữ, mốc giữ nguyên, khối khoá bỏ qua, hoàn tác một lần là về như cũ."""
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QApplication
+    from src.core.types import SubtitleBlock
+    from src.processors.subtitle_translator import TranslationResult
+    from src.ui.components import translate_controller as tc
+    from src.ui.viewmodels.script_editor_vm import ScriptEditorViewModel
+
+    app = QApplication.instance() or QApplication([])
+    vm = ScriptEditorViewModel()
+    vm.load_blocks_direct([SubtitleBlock.from_seconds(i, i + 0.9, t) for i, t in enumerate(("một", "hai", "ba", "bốn"))], "t")
+    vm.blocks[3].locked = True
+    from PySide6.QtWidgets import QDialog, QWidget
+    win = QWidget()
+    win.script_editor_panel = SimpleNamespace(vm=vm, commit_pending_edits=lambda: None, apply_block_texts=vm.replace_block_texts)
+    monkeypatch.setattr(tc.TranslateDialog, "exec", lambda self: QDialog.Accepted)
+    monkeypatch.setattr(tc.local_llm, "missing_bytes", lambda: 0)
+    sent, changed = [], []
+
+    def _run(self, rows, _language, _config, _builtin, dst, on_result):
+        assert dst is None  # chọn khối thì mặc định thay tại chỗ, không hỏi nơi lưu
+        sent.extend(r[2] for r in rows)
+        vm.blocks[2].text = "ba sửa"  # kịch bản đổi trong lúc dịch: câu này không được ghi đè
+        on_result(TranslationResult([f"EN {r[2]}" for r in rows]))
+
+    monkeypatch.setattr(tc.TranslateController, "_run", _run)
+    ctl = tc.TranslateController(win)
+    ctl.script_changed.connect(lambda: changed.append(1))
+    before = [(b.start, b.end) for b in vm.blocks]
+    ctl.start({1, 2, 3})
+
+    assert sent == ["hai", "ba"]
+    assert [b.text for b in vm.blocks] == ["một", "EN hai", "ba sửa", "bốn"]
+    assert [(b.start, b.end) for b in vm.blocks] == before and changed == [1]
+    vm.undo(0)
+    assert vm.blocks[1].text == "hai"
+    win.deleteLater()
+    app.processEvents()
+
+
+def test_caption_menu_offers_translate_for_selection():
+    from PySide6.QtWidgets import QApplication, QMenu
+    from src.ui.components.caption_menu import populate_caption_edit_menu
+
+    app = QApplication.instance() or QApplication([])
+    calls = []
+    for locked in (False, True):
+        menu = QMenu()
+        populate_caption_edit_menu(menu, {"all_count": 5, "selected": {1, 2}, "selected_label": "2 câu đang chọn"},
+                                   lambda *a: calls.append(a), is_locked=locked)
+        act = next(a for a in menu.actions() if a.text() == "Dịch phụ đề (2 câu đang chọn)...")
+        assert act.isEnabled() is not locked
+        act.trigger()
+    assert calls == [("translate", {1, 2}, "2 câu đang chọn")]
+    app.processEvents()

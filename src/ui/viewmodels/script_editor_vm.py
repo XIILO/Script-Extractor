@@ -9,7 +9,7 @@ import bisect
 import copy
 import tempfile
 import unicodedata
-from typing import Any, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from PySide6.QtCore import QObject, Signal, QTimer, QThreadPool
 
@@ -977,6 +977,10 @@ class ScriptEditorViewModel(QObject):
             if new_txt != block.text:
                 changes[idx] = new_txt
 
+        return self.replace_block_texts(changes)
+
+    def replace_block_texts(self, changes: Dict[int, str]) -> int:
+        """Thay chữ nhiều khối trong một bước hoàn tác, giữ mốc thời gian. Trả số khối đã đổi."""
         # Chỉ ghi lịch sử hoàn tác khi thật sự đổi: không thì Ctrl+Z "không làm gì"
         if changes:
             self.save_snapshot()
