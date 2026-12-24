@@ -27,7 +27,7 @@ LLM_PROVIDERS = (
         "id": BUILTIN_PROVIDER_ID, "label": "Tích hợp sẵn (Gemma 4 E2B)",
         "base_url": BUILTIN_BASE_URL, "default_model": "gemma-4-e2b",
         "requires_key": False, "is_local": True,
-        "hint": "Chạy ngay trên máy, không cần LM Studio. Lần gọi đầu mất vài giây để nạp model; tự tắt sau 10 phút không dùng.",
+        "hint": "Chạy ngay trên máy, không cần LM Studio. Lần gọi đầu mất vài giây để nạp model; tự tắt sau 5 phút không dùng.",
     },
     {
         "id": "lm_studio", "label": "LM Studio (tự host)",

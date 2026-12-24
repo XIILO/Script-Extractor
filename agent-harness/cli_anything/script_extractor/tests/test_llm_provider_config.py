@@ -508,3 +508,47 @@ def test_caption_menu_offers_translate_for_selection():
         act.trigger()
     assert calls == [("translate", {1, 2}, "2 câu đang chọn")]
     app.processEvents()
+
+
+def test_local_llm_server_options(tmp_path, monkeypatch):
+    from src.services import local_llm
+    from src.services.llm_api_service import BUILTIN_TIMEOUT_SEC
+
+    for physical, logical, expected in ((4, 8, 6), (2, 4, 2), (8, 16, 8), (24, 32, 8), (4, 4, 4)):
+        monkeypatch.setattr(local_llm, "physical_cpu_cores", lambda p=physical: p)
+        monkeypatch.setattr(local_llm, "logical_cpu_cores", lambda n=logical: n)
+        assert local_llm._thread_count() == expected
+    # Hẹn giờ tắt tính từ lúc bắt đầu gọi: ngắn hơn giờ chờ thì sẽ cắt ngang câu trả lời
+    assert local_llm.IDLE_STOP_SEC > BUILTIN_TIMEOUT_SEC
+
+    seen = []
+    monkeypatch.setattr(local_llm, "_log_path", lambda: str(tmp_path / "llm.log"))
+    monkeypatch.setattr(local_llm, "_tie_to_app", lambda _p: None)
+    monkeypatch.setattr(local_llm.subprocess, "Popen", lambda cmd, **_k: seen.append(cmd))
+    local_llm._spawn(False)
+    cmd = seen[0]
+    assert cmd[cmd.index("--cache-ram") + 1] == "0"      # không để RAM phình theo số lượt gọi
+    assert cmd[cmd.index("--device") + 1] == "none"
+    assert cmd[cmd.index("--host") + 1] == "127.0.0.1"
+
+
+def test_marker_fixer_matches_real_llm_call_signature(monkeypatch):
+    """Từng truyền messages=/timeout= mà fetch_ai_sync không nhận: tính năng luôn lỗi khi chạy thật."""
+    import inspect
+
+    from src.core.types import SubtitleBlock
+    from src.processors.marker_ai_fixer import fix_subtitles_with_marker_comments
+    from src.services.llm_api_service import LLMAPIService
+
+    signature = inspect.signature(LLMAPIService.fetch_ai_sync)
+
+    def _fake(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        assert "TARGET_BLOCKS" in bound.arguments["user_prompt"]
+        return '[{"id": 0, "text": "học từ sustainable"}]'
+
+    monkeypatch.setattr(LLMAPIService, "fetch_ai_sync", staticmethod(_fake))
+    blocks, stats = fix_subtitles_with_marker_comments(
+        [SubtitleBlock.from_seconds(0, 2, "học từ sút tên nơ bồ")],
+        [{"start_ms": 0, "end_ms": 2000, "name": "M", "note": "sửa thành sustainable"}])
+    assert blocks[0].text == "học từ sustainable" and stats["blocks_modified"] == 1

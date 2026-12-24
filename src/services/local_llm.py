@@ -26,7 +26,7 @@ from typing import Callable, Optional
 
 from src.core.logger import logger
 from src.core.types import RuntimePaths
-from src.core.utils import physical_cpu_cores
+from src.core.utils import logical_cpu_cores, physical_cpu_cores
 
 MODEL_LABEL = "Gemma 4 E2B"
 MODEL_FILENAME = "gemma-4-E2B-it-Q4_K_M.gguf"
@@ -48,7 +48,12 @@ _RUNTIME_FILE_RE = re.compile(
 _DISCRETE_GPU_RE = re.compile(r"nvidia|geforce|quadro|\brtx\b|radeon\s*(\(tm\)\s*)?(rx|pro)\b|\barc\b.*\b[ab]\d{3}", re.IGNORECASE)
 
 START_TIMEOUT_SEC = 180.0
-IDLE_STOP_SEC = 600.0
+# Nạp lại chỉ mất ~4 giây nên tắt sớm để trả RAM; phải dài hơn BUILTIN_TIMEOUT_SEC để không cắt ngang lượt đang trả lời
+IDLE_STOP_SEC = 300.0
+
+# Dịch chỉ cần ~500 token, nhưng AI Chat có thể nhận cả kịch bản dài; 8192 chỉ tốn thêm ~40 MB so với 2048 và không chậm hơn
+CONTEXT_TOKENS = 8192
+MAX_REPLY_TOKENS = 2048  # Model nhỏ đôi khi lặp mãi một câu: chặn ở đây thay vì chạy tới hết giờ chờ
 
 
 class LocalLLMCancelled(Exception):
@@ -160,6 +165,7 @@ _endpoint: tuple[str, str] = ("", "")
 _idle_timer: Optional[threading.Timer] = None
 _job_handle = None
 _CREATE_NO_WINDOW = 0x08000000
+_BELOW_NORMAL_PRIORITY = 0x00004000  # Model dùng gần hết CPU: nhường giao diện, phát video và chương trình khác
 
 
 def _log_path() -> str:
@@ -209,6 +215,14 @@ def _has_discrete_gpu() -> bool:
     return any(_DISCRETE_GPU_RE.search(line) for line in out.splitlines() if ":" in line)
 
 
+def _thread_count() -> int:
+    """
+    Chừa 2 luồng cho giao diện. Đo trên i5-1135G7 (4 nhân/8 luồng), 3 vòng xen kẽ: 6 luồng viết 16,3 token/s, 4 luồng
+    14,8, 8 luồng không hơn 6. Trần 8 vì khi đó tốc độ bị chặn bởi băng thông RAM chứ không phải số nhân.
+    """
+    return min(8, max(physical_cpu_cores(), logical_cpu_cores() - 2))
+
+
 def _spawn(use_gpu: bool) -> tuple[subprocess.Popen, str, str]:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -216,12 +230,15 @@ def _spawn(use_gpu: bool) -> tuple[subprocess.Popen, str, str]:
     # Khóa ngẫu nhiên: trang web/chương trình khác trên máy không gọi ké được máy chủ nội bộ này
     key = secrets.token_hex(16)
     cmd = [server_path(), "-m", model_path(), "--host", "127.0.0.1", "--port", str(port), "--api-key", key,
-           "-c", "8192", "-np", "1", "-t", str(physical_cpu_cores()), "--jinja",
+           "-c", str(CONTEXT_TOKENS), "-n", str(MAX_REPLY_TOKENS), "-np", "1", "-t", str(_thread_count()),
+           # Bộ đệm prompt mặc định phình ~7 MB mỗi lượt gọi, tới 8 GB; ở đây mỗi lượt là một nội dung mới nên vô ích
+           "--cache-ram", "0", "--ctx-checkpoints", "0", "--no-ui", "--jinja",
            # Gemma 4 mặc định viết ra cả phần suy nghĩ: chậm gấp nhiều lần và lẫn vào bản dịch
            "--chat-template-kwargs", '{"enable_thinking":false}']
     cmd += ["-ngl", "99"] if use_gpu else ["-ngl", "0", "--device", "none"]
     with open(_log_path(), "wb") as log:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=_CREATE_NO_WINDOW)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                creationflags=_CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY)
     _tie_to_app(proc)
     return proc, f"http://127.0.0.1:{port}", key
 
