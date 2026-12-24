@@ -134,12 +134,10 @@ def fix_subtitles_with_marker_comments(
             base_url=base_url,
             model_name=model_name,
             api_key=api_key,
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+            system_prompt=sys_prompt,
+            user_prompt=user_prompt,
             temperature=0.1,
-            timeout=60,
+            timeout_sec=60.0,
         )
         corrections = _parse_corrections_json(raw_reply)
         regions_processed += 1
