@@ -20,8 +20,8 @@ from src.ui.components.collapsible_section import CollapsibleSection
 from src.ui.components.scrub_spinbox import ScrubSpinBox
 
 # Kích thước chuẩn chung cho toàn bộ control cột phải trong tab Cấu hình AI (thẳng hàng với Thư mục model)
-AI_CONTROL_W = 260
-AI_CONTROL_H = 32
+AI_CONTROL_W = T.SETTINGS_CONTROL_W
+AI_CONTROL_H = T.SETTINGS_CONTROL_H
 
 
 class WhisperPanel(BaseConfigPanel):

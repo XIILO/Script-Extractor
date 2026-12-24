@@ -21,8 +21,8 @@ from src.core.version import APP_VERSION
 from src.services.llm_api_service import LLMAPIService, LLM_PROVIDERS
 
 # Kích thước chuẩn chung cho các ô nhập / combobox / nút ở cột phải để thẳng trục dọc
-CONTROL_W = 200
-CONTROL_H = 32
+CONTROL_W = T.SETTINGS_CONTROL_W
+CONTROL_H = T.SETTINGS_CONTROL_H
 
 # (icon, tên trang) - thứ tự = chỉ số trang trong pages
 SETTINGS_PAGES = (
@@ -361,8 +361,9 @@ class SystemSettingsDialog(QDialog):
         self._start_page = start_page
         self.setObjectName("settingsDialog")
         self.setWindowTitle("Cài đặt")
-        self.resize(760, 560)
-        self.setMinimumSize(680, 480)
+        # Đủ rộng để phần tên + mô tả bên trái không bị cột điều khiển ép thành nhiều dòng hẹp
+        self.resize(840, 560)
+        self.setMinimumSize(760, 480)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
         self.manager = SystemSettingsManager()
         self._shortcut_edits: dict[str, QKeySequenceEdit] = {}
@@ -591,15 +592,18 @@ class SystemSettingsDialog(QDialog):
         """Chuẩn hoá điều khiển trong cùng khối: lấy control RỘNG NHẤT làm mốc.
 
         Trước đây mỗi loại một cỡ (segmented ~230px, ô số 200px) nên cột điều khiển so le,
-        không thẳng hàng. Nay mọi control cùng khối cùng bề rộng và cùng chiều cao chuẩn.
+        không thẳng hàng. Nay mọi control tối thiểu rộng CONTROL_W như tab Cấu hình AI.
         """
         controls = [c for c in (cls._row_control(row) for row in rows)
                     if isinstance(c, cls.WIDENABLE_CONTROLS)]
-        if len(controls) < 2:
+        if not controls:
             return
         target = max(CONTROL_W, min(max(c.sizeHint().width() for c in controls), 360))
         for control in controls:
-            control.setFixedSize(target, CONTROL_H)
+            control.setFixedWidth(target)
+            # Nút phân đoạn có khung đệm quanh nút: ép về CONTROL_H là cắt mất mép dưới
+            if not isinstance(control, SegmentedControl):
+                control.setFixedHeight(CONTROL_H)
 
     @staticmethod
     def _row(title: str, desc: str, control: QWidget) -> QWidget:
@@ -612,6 +616,7 @@ class SystemSettingsDialog(QDialog):
         text_box.setSpacing(2)
         lbl = QLabel(title, row)
         lbl.setObjectName("settingsRowTitle")
+        lbl.setWordWrap(True)  # tên dài (tab Phím tắt) không được đẩy điều khiển tràn khỏi khung
         text_box.addWidget(lbl)
         if desc:
             lbl_desc = QLabel(desc, row)
@@ -672,15 +677,15 @@ class SystemSettingsDialog(QDialog):
         top_lay.addWidget(self.seg_ai_type, 0, Qt.AlignLeft)
 
         model_box = QWidget()
-        model_box.setFixedSize(260, 32)
+        model_box.setFixedSize(CONTROL_W, CONTROL_H)
         model_lay = QHBoxLayout(model_box)
         model_lay.setContentsMargins(0, 0, 0, 0)
         model_lay.setSpacing(6)
         self.txt_model_dir = QLineEdit(model_box)
         self.txt_model_dir.setPlaceholderText("models/ trong thư mục ứng dụng")
-        self.txt_model_dir.setFixedSize(192, 32)
+        self.txt_model_dir.setFixedHeight(CONTROL_H)
         btn_browse = QPushButton("Chọn...", model_box)
-        btn_browse.setFixedSize(62, 32)
+        btn_browse.setFixedSize(62, CONTROL_H)
         btn_browse.setCursor(Qt.PointingHandCursor)
         btn_browse.clicked.connect(self._action_browse_model_dir)
         model_lay.addWidget(self.txt_model_dir)

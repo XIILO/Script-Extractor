@@ -1087,3 +1087,36 @@ def test_cli_attach_captions_rejects_unknown_track(tmp_path):
         assert False, "Expected ValueError"
     except ValueError as ex:
         assert "C9" in str(ex)
+
+
+def test_settings_controls_share_ai_tab_width_and_never_overflow():
+    """Ô nhập ở mọi tab Cài đặt rộng bằng tab Cấu hình AI, không bị cắt và không tràn khung kể cả ở cỡ cửa sổ nhỏ nhất."""
+    from PySide6.QtWidgets import QApplication, QFrame, QKeySequenceEdit, QScrollArea
+
+    from src.ui.components.segmented_control import SegmentedControl
+    from src.ui.components.system_settings_dialog import SETTINGS_PAGES, SystemSettingsDialog
+    from src.ui.panels.whisper_panel import AI_CONTROL_W
+
+    app = QApplication.instance() or QApplication([])
+    dlg = SystemSettingsDialog(None, ai_panel=None, start_page=0)
+    try:
+        dlg.resize(dlg.minimumSize())
+        dlg.show()
+        for idx in range(len(SETTINGS_PAGES)):
+            dlg._on_nav_changed(idx)
+            app.processEvents()
+            page = dlg.pages.widget(idx)
+            for card in page.findChildren(QFrame, "settingsCard"):
+                for i in range(card.layout().count()):
+                    control = dlg._row_control(card.layout().itemAt(i).widget())
+                    if isinstance(control, dlg.WIDENABLE_CONTROLS):
+                        assert control.width() == AI_CONTROL_W, (SETTINGS_PAGES[idx], control)
+                    if isinstance(control, SegmentedControl):
+                        assert all(control.rect().contains(b.geometry()) for b in control.group.buttons())  # nút không bị cắt
+            if isinstance(page, QScrollArea):
+                assert page.widget().width() <= page.viewport().width(), SETTINGS_PAGES[idx]
+        assert dlg.findChildren(QKeySequenceEdit)  # tab Phím tắt (từng tràn mép phải) đã thực sự được dựng
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        app.processEvents()

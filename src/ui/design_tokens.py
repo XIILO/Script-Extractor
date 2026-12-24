@@ -175,6 +175,9 @@ LEGACY_RADIUS_MAP = {"3px": "4px", "5px": "6px", "7px": "8px", "10px": "12px"}
 # Khung app
 SIDEBAR_WIDTH = 200
 SIDEBAR_WIDTH_COLLAPSED = 56
+# Ô nhập / combobox / nút ở cột phải của mọi tab trong hộp thoại Cài đặt (kể cả tab Cấu hình AI): sửa ở đây là đổi tất cả
+SETTINGS_CONTROL_W = 260
+SETTINGS_CONTROL_H = 32
 CONTROL_HEIGHT = 28    # Nút/ô nhập mặc định (mật độ desktop)
 # Mốc ngang chung cho MỌI bảng trong panel bên (Media Pool, Lịch sử xuất):
 # chữ header bắt đầu 12px; icon dòng bắt đầu ~16px.
