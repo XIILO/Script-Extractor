@@ -145,6 +145,10 @@ class StudioMenuManager:
         self.act_rechunk.triggered.connect(lambda: self.win.script_editor_panel._open_rechunk_dialog())
         self.win.addAction(self.act_rechunk)
 
+        self.act_translate = QAction("Dịch phụ đề...", self.win)
+        self.act_translate.triggered.connect(lambda: self.win.translate_subtitles())
+        self.win.addAction(self.act_translate)
+
         self.act_restore_orig = QAction("Khôi phục kịch bản gốc ban đầu", self.win)
         self.act_restore_orig.triggered.connect(lambda: self.win.script_editor_panel._restore_original())
         self.win.addAction(self.act_restore_orig)
@@ -358,6 +362,7 @@ class StudioMenuManager:
         self.act_del_block.setEnabled(not is_running and has_script and len(sel_indices) >= 1)
         self.act_find.setEnabled(not is_running and has_script)
         self.act_rechunk.setEnabled(not is_running and has_script)
+        self.act_translate.setEnabled(not is_running and has_script)
         self.act_restore_orig.setEnabled(not is_running and has_script)
         menu_script.addAction(self.act_razor)
         menu_script.addAction(self.act_split)
@@ -366,6 +371,7 @@ class StudioMenuManager:
         menu_script.addSeparator()
         menu_script.addAction(self.act_find)
         menu_script.addAction(self.act_rechunk)
+        menu_script.addAction(self.act_translate)
         menu_script.addAction(self.act_restore_orig)
 
     def _sync_view_menu(self):

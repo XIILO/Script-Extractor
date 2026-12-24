@@ -1,0 +1,111 @@
+# -*- coding: utf-8 -*-
+"""
+Dịch phụ đề bằng LLM, giữ nguyên số câu (mỗi câu gốc = đúng một câu dịch) nên mốc thời gian không phải tính lại.
+"""
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass, field
+from typing import Callable, List, Optional
+
+BATCH_SIZE = 10     # Đủ ngữ cảnh để dịch liền mạch mà model nhỏ chưa bắt đầu bỏ/gộp dòng
+CONTEXT_LINES = 2   # Câu liền trước gửi kèm để hiểu câu bị ngắt giữa chừng (không dịch lại)
+
+TARGET_LANGUAGES = (
+    ("en", "Tiếng Anh"), ("vi", "Tiếng Việt"), ("zh", "Tiếng Trung"), ("ja", "Tiếng Nhật"), ("ko", "Tiếng Hàn"),
+    ("fr", "Tiếng Pháp"), ("de", "Tiếng Đức"), ("es", "Tiếng Tây Ban Nha"), ("th", "Tiếng Thái"),
+)
+
+_LINE_RE = re.compile(r"^\s*\**(\d+)\s*[.):]\**\s*(.+?)\s*$")
+
+
+class TranslationCancelled(Exception):
+    is_cancellation = True
+
+
+@dataclass
+class TranslationResult:
+    texts: List[str]
+    # Chỉ số câu model không trả về dù đã hỏi lại: giữ chữ gốc để không mất câu
+    failed: List[int] = field(default_factory=list)
+
+
+def _build_prompt(lines: List[str], context: List[str], language: str) -> str:
+    parts = [
+        f"Dịch {len(lines)} câu phụ đề sau sang {language}, tự nhiên như lời nói.",
+        "- Trả về đúng số dòng, mỗi dòng dạng 'số. bản dịch', không thêm lời dẫn hay giải thích.",
+        "- Không gộp, không tách, không bỏ câu nào, kể cả câu cụt vì câu sau nói tiếp.",
+        f"- Câu đã là {language} thì chép lại nguyên văn.",
+        f"- Bản dịch chỉ dùng {language}; từ đang được giảng nghĩa thì giữ nguyên, phần nghĩa diễn đạt bằng từ khác.",
+    ]
+    if context:
+        parts.append("\nCâu ngay trước (chỉ để hiểu ngữ cảnh, KHÔNG dịch):\n" + "\n".join(context))
+    parts.append("\nCần dịch:\n" + "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1)))
+    return "\n".join(parts)
+
+
+def _parse_reply(reply: str, count: int) -> dict[int, str]:
+    """Lấy các dòng 'n. chữ' hợp lệ; số trùng thì giữ dòng đầu, số ngoài khoảng thì bỏ."""
+    found: dict[int, str] = {}
+    for line in (reply or "").splitlines():
+        match = _LINE_RE.match(line)
+        if match and 1 <= int(match.group(1)) <= count:
+            found.setdefault(int(match.group(1)) - 1, match.group(2))
+    return found
+
+
+def _keep_two_lines(source: str, translated: str) -> str:
+    """Câu gốc hiển thị 2 dòng thì ngắt bản dịch ở khoảng trắng gần giữa nhất."""
+    if "\n" not in source.strip():
+        return translated
+    spaces = [m.start() for m in re.finditer(" ", translated)]
+    if not spaces:
+        return translated
+    cut = min(spaces, key=lambda p: abs(p - len(translated) / 2))
+    return f"{translated[:cut]}\n{translated[cut + 1:]}"
+
+
+def translate_texts(
+    texts: List[str],
+    language: str,
+    ask: Callable[[str], str],
+    on_progress: Optional[Callable[[int, int], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> TranslationResult:
+    """`ask(prompt) -> trả lời`. Câu thiếu trong cụm được hỏi lại riêng một lần; vẫn thiếu thì giữ chữ gốc và báo."""
+    flat = [" ".join(t.split()) for t in texts]
+    out = list(texts)
+    failed: List[int] = []
+    todo = [i for i, t in enumerate(flat) if t]
+
+    def _ask(indices: List[int]) -> dict[int, str]:
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranslationCancelled()
+        first = indices[0]
+        context = [t for t in flat[max(0, first - CONTEXT_LINES):first] if t]
+        try:
+            reply = ask(_build_prompt([flat[i] for i in indices], context, language))
+        except Exception as ex:
+            # Hủy giữa lượt làm đứt kết nối tới model: đó là hủy, không phải lỗi
+            if cancel_event is not None and cancel_event.is_set():
+                raise TranslationCancelled() from ex
+            raise
+        return {indices[k]: v for k, v in _parse_reply(reply, len(indices)).items()}
+
+    for start in range(0, len(todo), BATCH_SIZE):
+        batch = todo[start:start + BATCH_SIZE]
+        got = _ask(batch)
+        for i in batch:
+            text = got.get(i) or _ask([i]).get(i)
+            if text:
+                out[i] = _keep_two_lines(texts[i], text)
+            else:
+                failed.append(i)
+        if on_progress:
+            on_progress(min(start + BATCH_SIZE, len(todo)), len(todo))
+    if cancel_event is not None and cancel_event.is_set():
+        raise TranslationCancelled()
+    if todo and len(failed) == len(todo):
+        raise RuntimeError("Model không trả về câu dịch nào. Hãy thử model khác trong Cài đặt ▸ Cấu hình AI.")
+    return TranslationResult(out, failed)

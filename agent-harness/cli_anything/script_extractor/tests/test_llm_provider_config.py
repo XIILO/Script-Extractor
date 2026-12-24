@@ -226,3 +226,225 @@ def test_ai_settings_page_exposes_llm_provider_controls(tmp_path):
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+# ---------------------------------------------------------------------------
+# Model tích hợp sẵn (src/services/local_llm.py) và Dịch phụ đề
+# ---------------------------------------------------------------------------
+def _echo_translator(prompts, skip=()):
+    """LLM giả: dịch 'câu' thành 'EN câu', kèm lời dẫn như model thật; bỏ sót các câu trong `skip` khi dịch theo cụm."""
+    def ask(prompt):
+        prompts.append(prompt)
+        lines = prompt.split("Cần dịch:\n")[1].splitlines()
+        out = ["Đây là bản dịch:"]
+        for line in lines:
+            num, text = line.split(". ", 1)
+            if text not in skip or (len(lines) == 1 and skip[text] == "retry"):
+                out.append(f"{num}. EN {text}")
+        return "\n".join(out)
+    return ask
+
+
+def test_translate_keeps_count_retries_missing_and_reports_failures():
+    from src.processors.subtitle_translator import BATCH_SIZE, translate_texts
+
+    texts = [f"câu {i}" for i in range(BATCH_SIZE + 3)]
+    texts[2] = "dòng một\ndòng hai"
+    texts[5] = "   "
+    prompts, seen = [], []
+    ask = _echo_translator(prompts, {"câu 3": "retry", "câu 7": "never"})
+    result = translate_texts(texts, "Tiếng Anh", ask, lambda done, total: seen.append((done, total)))
+
+    assert len(result.texts) == len(texts)
+    assert result.texts[0] == "EN câu 0" and result.texts[-1] == f"EN câu {BATCH_SIZE + 2}"
+    assert result.texts[2].count("\n") == 1  # câu gốc 2 dòng -> bản dịch 2 dòng
+    assert result.texts[3] == "EN câu 3"      # thiếu trong cụm, hỏi lại thì được
+    assert result.texts[5] == "   "           # câu trống không gửi đi
+    assert result.failed == [7] and result.texts[7] == "câu 7"  # vẫn thiếu: giữ chữ gốc và báo
+    assert seen[-1] == (len(texts) - 1, len(texts) - 1)
+    assert "KHÔNG dịch" not in prompts[0] and "KHÔNG dịch" in prompts[-1]  # cụm sau có ngữ cảnh câu trước
+
+
+def test_translate_stops_when_cancelled():
+    import threading
+
+    from src.processors.subtitle_translator import TranslationCancelled, translate_texts
+
+    cancel = threading.Event()
+
+    def ask(_prompt):
+        cancel.set()
+        return "1. x"
+
+    with pytest.raises(TranslationCancelled):
+        translate_texts(["a"], "Tiếng Anh", ask, cancel_event=cancel)
+
+    def broken(_prompt):
+        raise RuntimeError("đứt kết nối")
+
+    with pytest.raises(TranslationCancelled):  # hủy làm đứt kết nối: vẫn là hủy
+        cancel.clear()
+        translate_texts(["a"], "Tiếng Anh", lambda p: (cancel.set(), broken(p)), cancel_event=cancel)
+    with pytest.raises(RuntimeError, match="đứt kết nối"):  # không hủy: lỗi thật phải được báo
+        translate_texts(["a"], "Tiếng Anh", broken, cancel_event=threading.Event())
+
+
+def test_translate_refuses_result_without_any_translation():
+    from src.processors.subtitle_translator import translate_texts
+
+    with pytest.raises(RuntimeError):
+        translate_texts(["a", "b"], "Tiếng Anh", lambda _p: "Xin lỗi, tôi không làm được.")
+    assert translate_texts([], "Tiếng Anh", lambda _p: "").texts == []
+
+
+def test_builtin_provider_resolves_only_its_own_address(monkeypatch):
+    from src.services import local_llm
+    from src.services.llm_api_service import BUILTIN_BASE_URL, BUILTIN_PROVIDER_ID, LLMAPIService
+
+    monkeypatch.setattr(local_llm, "ensure_running", lambda: ("http://127.0.0.1:5/v1", "khoa"))
+    assert LLMAPIService._resolve_endpoint(BUILTIN_BASE_URL, "") == ("http://127.0.0.1:5/v1", "khoa")
+    assert LLMAPIService._resolve_endpoint("http://localhost:1234/v1", "k") == ("http://localhost:1234/v1", "k")
+    assert LLMAPIService.infer_llm_provider_id(BUILTIN_BASE_URL) == BUILTIN_PROVIDER_ID
+
+
+def test_local_llm_uses_only_discrete_gpu():
+    from src.services.local_llm import _DISCRETE_GPU_RE
+
+    for name in ("NVIDIA GeForce RTX 3060", "AMD Radeon RX 6600", "AMD Radeon(TM) RX 7600", "Intel(R) Arc(TM) A770 Graphics"):
+        assert _DISCRETE_GPU_RE.search(name), name
+    for name in ("Intel(R) Iris(R) Xe Graphics", "Intel(R) UHD Graphics 770", "AMD Radeon(TM) Graphics"):
+        assert not _DISCRETE_GPU_RE.search(name), name
+
+
+def test_local_llm_download_rejects_corrupt_file_and_installs_only_runtime(tmp_path, monkeypatch):
+    import contextlib
+    import hashlib
+    import io
+    import zipfile
+
+    import httpx
+    from src.services import local_llm
+
+    root = tmp_path / "thư mục model"
+    monkeypatch.setattr(local_llm, "llm_dir", lambda: str(root))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in ("llama-server.exe", "ggml-cpu-x64.dll", "llama.dll", "llama-bench.exe", "ggml-rpc.dll", "../llama-common.dll"):
+            zf.writestr(name, b"x")
+    served = {local_llm.RUNTIME_URL: buf.getvalue(), local_llm.MODEL_URL: b"model"}
+    monkeypatch.setattr(local_llm, "RUNTIME_SIZE_BYTES", len(buf.getvalue()))
+    monkeypatch.setattr(local_llm, "RUNTIME_SHA256", hashlib.sha256(buf.getvalue()).hexdigest())
+    monkeypatch.setattr(local_llm, "MODEL_SIZE_BYTES", 5)
+
+    class _Resp:
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            pass
+
+        def iter_bytes(self, _n):
+            yield self._data
+
+    monkeypatch.setattr(httpx, "stream", lambda _m, url, **_k: contextlib.nullcontext(_Resp(served[url])))
+
+    with pytest.raises(IOError):  # SHA-256 của model giả không khớp
+        local_llm.download()
+    assert sorted(os.listdir(root / "runtime")) == ["ggml-cpu-x64.dll", "llama-common.dll", "llama-server.exe", "llama.dll"]
+    assert os.listdir(root) == ["runtime"] and not local_llm.is_available()  # không để lại tệp dở
+
+    monkeypatch.setattr(local_llm, "MODEL_SHA256", hashlib.sha256(b"model").hexdigest())
+    seen = []
+    local_llm.download(seen.append)
+    assert local_llm.is_available() and local_llm.missing_bytes() == 0 and seen[-1] == 1.0
+
+
+def test_translate_command_writes_new_file_with_original_timing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QWidget
+    from src.core.types import SubtitleBlock
+    from src.services import local_llm
+    from src.services.llm_api_service import LLMAPIService
+    from src.ui.components import translate_controller as tc
+
+    app = QApplication.instance() or QApplication([])
+    src, dst = tmp_path / "bài 1.srt", tmp_path / "bài 1.en.srt"
+    src.write_text("gốc", encoding="utf-8")
+    win = QWidget()
+    blocks = [SubtitleBlock("00:00:01,000", "00:00:02,500", "xin chào"), SubtitleBlock("00:00:03,000", "00:00:04,000", "tạm biệt")]
+    win.script_editor_panel = SimpleNamespace(vm=SimpleNamespace(blocks=blocks, current_file_path=str(src)))
+    asked = []
+
+    def _save_dialog(_parent, _title, suggested, _filter):
+        asked.append(suggested)
+        return str(dst), ""
+
+    monkeypatch.setattr(tc.TranslateDialog, "exec", lambda self: QDialog.Accepted)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", _save_dialog)
+    monkeypatch.setattr(local_llm, "missing_bytes", lambda: 0)
+    monkeypatch.setattr(local_llm, "ensure_running", lambda: ("http://127.0.0.1:5/v1", "k"))
+    echo = _echo_translator([])
+    monkeypatch.setattr(LLMAPIService, "fetch_ai_sync", staticmethod(lambda _b, _k, _m, _s, prompt, **_kw: echo(prompt)))
+
+    ctl = tc.TranslateController(win)
+    ctl.start()
+    loop = QEventLoop()
+    poll = QTimer()
+    poll.timeout.connect(lambda: None if ctl.is_busy else loop.quit())
+    poll.start(20)
+    QTimer.singleShot(10_000, loop.quit)
+    loop.exec()
+    poll.stop()
+
+    assert not ctl.is_busy
+    assert os.path.normpath(asked[0]) == str(dst)  # gợi ý tên mới, không phải tệp gốc
+    assert dst.read_text(encoding="utf-8").split() == (
+        "1 00:00:01,000 --> 00:00:02,500 EN xin chào 2 00:00:03,000 --> 00:00:04,000 EN tạm biệt").split()
+    assert src.read_text(encoding="utf-8") == "gốc"
+    win.deleteLater()
+    app.processEvents()
+
+
+def test_local_llm_stop_interrupts_loading_without_waiting(monkeypatch):
+    """Đóng app khi model đang nạp: stop() phải trả về ngay và luồng nạp phải báo đã huỷ, không thử lại bằng CPU."""
+    import subprocess
+    import sys
+    import threading
+    import time
+
+    from src.services import local_llm
+
+    spawned = []
+
+    def _spawn(use_gpu):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        spawned.append(proc)
+        return proc, "http://127.0.0.1:9", "k"
+
+    monkeypatch.setattr(local_llm, "_proc", None)
+    monkeypatch.setattr(local_llm, "is_available", lambda: True)
+    monkeypatch.setattr(local_llm, "_has_discrete_gpu", lambda: True)
+    monkeypatch.setattr(local_llm, "_spawn", _spawn)
+    errors = []
+
+    def _run():
+        try:
+            local_llm.ensure_running()
+        except Exception as ex:
+            errors.append(ex)
+
+    worker = threading.Thread(target=_run)
+    worker.start()
+    deadline = time.monotonic() + 10
+    while not spawned and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.1)
+    t0 = time.monotonic()
+    local_llm.stop()
+    assert time.monotonic() - t0 < 2.0
+    worker.join(10)
+    assert not worker.is_alive()
+    assert len(spawned) == 1 and spawned[0].poll() is not None
+    assert getattr(errors[0], "is_cancellation", False)

@@ -15,9 +15,20 @@ except Exception:
 
 API_CONFIG_RELATIVE_PATH = os.path.join("config", "ai_chat_api.json")
 
+# Model tích hợp chạy ở cổng ngẫu nhiên: cấu hình lưu địa chỉ tượng trưng này, lúc gọi mới đổi sang địa chỉ thật
+BUILTIN_PROVIDER_ID = "builtin"
+BUILTIN_BASE_URL = "http://builtin.localhost/v1"
+BUILTIN_TIMEOUT_SEC = 240.0  # Máy yếu chạy bằng CPU có thể mất hơn 1 phút cho một lượt trả lời
+
 # Các nhà cung cấp LLM đều nói giao thức OpenAI-compatible (/chat/completions).
 # requires_key=False: máy chủ tự host (hoặc proxy nội bộ) có thể không yêu cầu API key.
 LLM_PROVIDERS = (
+    {
+        "id": BUILTIN_PROVIDER_ID, "label": "Tích hợp sẵn (Gemma 4 E2B)",
+        "base_url": BUILTIN_BASE_URL, "default_model": "gemma-4-e2b",
+        "requires_key": False, "is_local": True,
+        "hint": "Chạy ngay trên máy, không cần LM Studio. Lần gọi đầu mất vài giây để nạp model; tự tắt sau 10 phút không dùng.",
+    },
     {
         "id": "lm_studio", "label": "LM Studio (tự host)",
         "base_url": "http://localhost:1234/v1", "default_model": "local-model",
@@ -95,6 +106,8 @@ class LLMAPIService:
     @staticmethod
     def infer_llm_provider_id(base_url: str) -> str:
         low = str(base_url or "").strip().lower()
+        if low.startswith(BUILTIN_BASE_URL):
+            return BUILTIN_PROVIDER_ID
         if ":1234" in low or "localhost:1234" in low:
             return "lm_studio"
         if ":11434" in low:
@@ -222,6 +235,14 @@ class LLMAPIService:
         return payload
 
     @staticmethod
+    def _resolve_endpoint(base_url: str, api_key: str) -> tuple[str, str]:
+        """Địa chỉ tượng trưng của model tích hợp -> bật model rồi trả địa chỉ thật; nhà cung cấp khác giữ nguyên."""
+        if not str(base_url or "").strip().lower().startswith(BUILTIN_BASE_URL):
+            return base_url, api_key
+        from src.services import local_llm
+        return local_llm.ensure_running()
+
+    @staticmethod
     def fetch_ai_stream(
         base_url: str, 
         api_key: str, 
@@ -237,6 +258,13 @@ class LLMAPIService:
         """
         if not LLMAPIService.is_available():
             token_queue.put("\n❌ Thư viện 'httpx' chưa được cài đặt trong môi trường Python.")
+            token_queue.put(None)
+            return
+
+        try:
+            base_url, api_key = LLMAPIService._resolve_endpoint(base_url, api_key)
+        except Exception as ex:
+            token_queue.put(f"\n❌ {ex}")
             token_queue.put(None)
             return
 
@@ -320,6 +348,9 @@ class LLMAPIService:
         """Gọi đồng bộ API chat completions (dùng cho luồng phụ tái cấu trúc ngữ nghĩa)."""
         if not LLMAPIService.is_available():
             raise RuntimeError("Thư viện 'httpx' chưa được cài đặt trong môi trường Python.")
+        if str(base_url or "").strip().lower().startswith(BUILTIN_BASE_URL):
+            timeout_sec = max(timeout_sec, BUILTIN_TIMEOUT_SEC)
+        base_url, api_key = LLMAPIService._resolve_endpoint(base_url, api_key)
         endpoint = base_url.strip().rstrip("/")
         if not endpoint:
             raise RuntimeError("Chưa cấu hình Base URL cho AI Chat API.")

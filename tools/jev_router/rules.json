@@ -119,6 +119,7 @@
       "files": [
         "src/processors/chunk_builder.py",
         "src/processors/semantic_rechunker.py",
+        "src/processors/subtitle_translator.py",
         "src/processors/acoustic_aligner.py",
         "src/processors/subtitle_formatter.py"
       ],

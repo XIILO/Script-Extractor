@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 import os
+import sys
 import time
 from collections import deque
 from src.services.asset_service import AssetService
@@ -351,6 +352,7 @@ class AppWindow(QMainWindow):
 
         self._footers = (self.media_footer, self.script_editor_panel.footer, self.audio_footer, self.auto_edit_panel.footer)
         self._active_plan: ExecutionPlan | None = None
+        self._translator = None  # TranslateController, tạo khi dùng lần đầu
 
         # === LẮP RÁP: PANEL BÊN -> PREVIEW CENTER (MAX) ===
         self.main_h_splitter.addWidget(self.side_panel)
@@ -2837,6 +2839,13 @@ class AppWindow(QMainWindow):
         self.queue_panel._update_control_states()
         self._sync_primary_action_state()
 
+    def translate_subtitles(self) -> None:
+        """Chỉnh sửa ▸ Kịch bản ▸ Dịch phụ đề..."""
+        if self._translator is None:
+            from src.ui.components.translate_controller import TranslateController
+            self._translator = TranslateController(self)
+        self._translator.start()
+
     def _open_rechunk_settings(self) -> None:
         from src.ui.components.system_settings_dialog import RECHUNK_PAGE_INDEX
         self._open_system_settings_dialog(RECHUNK_PAGE_INDEX)
@@ -4296,6 +4305,11 @@ class AppWindow(QMainWindow):
             event.ignore()
             return
         QApplication.instance().removeEventFilter(self)
+        if self._translator is not None:
+            self._translator.cancel()
+        local_llm = sys.modules.get("src.services.local_llm")  # chưa từng dùng thì không cần nạp
+        if local_llm is not None:
+            local_llm.stop()
         self.task_manager.clear_memory()
         self._snap_side_morph()        # Đóng giữa lúc trượt: chốt trạng thái đích trước
         self._dispose_side_morph()    # Rồi dừng + tháo slot animation trước khi hủy widget

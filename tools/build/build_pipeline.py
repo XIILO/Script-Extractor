@@ -158,7 +158,8 @@ def phase_sync_assets():
             shutil.rmtree(dst, ignore_errors=True)
         os.makedirs(dst, exist_ok=True)
         for root, dirs, files in os.walk(src):
-            dirs[:] = [d for d in dirs if d.lower() not in ["temp", "__pycache__", ".git"]]
+            # "llm": model dịch 3,4 GB, app tự tải khi người dùng bấm Dịch lần đầu (src/services/local_llm.py)
+            dirs[:] = [d for d in dirs if d.lower() not in ["temp", "__pycache__", ".git", "llm"]]
             rel_dir = os.path.relpath(root, src)
             target_dir = os.path.join(dst, rel_dir) if rel_dir != "." else dst
             os.makedirs(target_dir, exist_ok=True)

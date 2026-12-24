@@ -1,0 +1,290 @@
+# -*- coding: utf-8 -*-
+"""
+LLM tích hợp sẵn: Gemma 4 E2B (Apache 2.0) chạy bằng llama-server của llama.cpp (MIT), nằm trong <thư mục model>/llm/.
+App tự bật tiến trình khi có tính năng cần tới và tự tắt khi rảnh, nên không cần LM Studio/Ollama.
+
+Chạy bằng tiến trình riêng thay vì thư viện Python: bản vá nhẹ không phải đổi RUNTIME_ABI, và model (~3,4 GB RAM)
+trả hết bộ nhớ ngay khi tắt.
+"""
+from __future__ import annotations
+
+import atexit
+import ctypes
+import hashlib
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+from typing import Callable, Optional
+
+from src.core.logger import logger
+from src.core.types import RuntimePaths
+from src.core.utils import physical_cpu_cores
+
+MODEL_LABEL = "Gemma 4 E2B"
+MODEL_FILENAME = "gemma-4-E2B-it-Q4_K_M.gguf"
+# Ghim đúng phiên bản: repo này từng được tải lại nhiều lần với nội dung khác nhau
+MODEL_URL = ("https://huggingface.co/lmstudio-community/gemma-4-E2B-it-GGUF/resolve/"
+             "66ee44336782621c346729222021d224053ad45f/" + MODEL_FILENAME)
+MODEL_SIZE_BYTES = 3_427_877_696
+MODEL_SHA256 = "6c950d754366dd8b372fd17a40497ba5f130a46d833b4c5bccc9f6bb6382ce1e"
+
+RUNTIME_URL = "https://github.com/ggml-org/llama.cpp/releases/download/b13689/llama-b13689-bin-win-vulkan-x64.zip"
+RUNTIME_SIZE_BYTES = 31_168_276
+RUNTIME_SHA256 = "3511cbf8e60bcaa85bc11d5ad52ac5f1524992f76ff96f260975c1d8215c00f5"
+SERVER_EXE = "llama-server.exe"
+# Chỉ lấy phần llama-server cần; gói gốc còn hơn chục công cụ dòng lệnh khác
+_RUNTIME_FILE_RE = re.compile(
+    r"^(llama-server(-impl)?\.(exe|dll)|llama(-common)?\.dll|mtmd\.dll|libomp\.dll|ggml(?!-rpc)[\w-]*\.dll|LICENSE.*)$")
+
+# GPU tích hợp (Intel Iris Xe) nạp model lâu gấp 5 và đọc đầu vào chậm gấp 10 lần CPU: chỉ dùng GPU rời
+_DISCRETE_GPU_RE = re.compile(r"nvidia|geforce|quadro|\brtx\b|radeon\s*(\(tm\)\s*)?(rx|pro)\b|\barc\b.*\b[ab]\d{3}", re.IGNORECASE)
+
+START_TIMEOUT_SEC = 180.0
+IDLE_STOP_SEC = 600.0
+
+
+class LocalLLMCancelled(Exception):
+    is_cancellation = True  # run_in_background không ghi traceback lỗi cho trường hợp người dùng chủ động huỷ
+
+
+def llm_dir() -> str:
+    return os.path.join(RuntimePaths.detect().model_dir, "llm")
+
+
+def model_path() -> str:
+    return os.path.join(llm_dir(), MODEL_FILENAME)
+
+
+def server_path() -> str:
+    return os.path.join(llm_dir(), "runtime", SERVER_EXE)
+
+
+def _has_model() -> bool:
+    return os.path.isfile(model_path()) and os.path.getsize(model_path()) == MODEL_SIZE_BYTES
+
+
+def is_available() -> bool:
+    return _has_model() and os.path.isfile(server_path())
+
+
+def missing_bytes() -> int:
+    """Dung lượng còn phải tải (0 = đủ)."""
+    return (0 if _has_model() else MODEL_SIZE_BYTES) + (0 if os.path.isfile(server_path()) else RUNTIME_SIZE_BYTES)
+
+
+# ------------------------------------------------------------------ Tải về
+def _fetch(url: str, dst: str, size: int, sha256: str, on_bytes: Callable[[int], None],
+           cancel_event: Optional[threading.Event]) -> None:
+    """Tải vào .part, đúng SHA-256 mới đổi tên: tệp dở/hỏng không bao giờ được dùng."""
+    import httpx
+
+    tmp = dst + ".part"
+    digest = hashlib.sha256()
+    try:
+        with httpx.stream("GET", url, follow_redirects=True, timeout=60.0) as resp:
+            resp.raise_for_status()
+            with open(tmp, "wb") as f:
+                for chunk in resp.iter_bytes(1 << 20):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise LocalLLMCancelled()
+                    f.write(chunk)
+                    digest.update(chunk)
+                    on_bytes(len(chunk))
+        if os.path.getsize(tmp) != size or digest.hexdigest() != sha256:
+            raise IOError(f"Tệp tải về không khớp mã kiểm tra: {os.path.basename(dst)}")
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _install_runtime(zip_path: str) -> None:
+    """Giải nén vào thư mục tạm rồi đổi tên cả thư mục: không để lại bộ chạy thiếu DLL."""
+    target = os.path.dirname(server_path())
+    staging = target + ".part"
+    shutil.rmtree(staging, ignore_errors=True)
+    os.makedirs(staging)
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            name = os.path.basename(info.filename)  # bỏ đường dẫn trong gói: không ghi ra ngoài thư mục đích
+            if not info.is_dir() and _RUNTIME_FILE_RE.match(name):
+                with zf.open(info) as src, open(os.path.join(staging, name), "wb") as out:
+                    shutil.copyfileobj(src, out)
+    if not os.path.isfile(os.path.join(staging, SERVER_EXE)):
+        raise IOError(f"Gói bộ chạy thiếu {SERVER_EXE}.")
+    shutil.rmtree(target, ignore_errors=True)
+    os.replace(staging, target)
+
+
+def download(on_progress: Optional[Callable[[float], None]] = None,
+             cancel_event: Optional[threading.Event] = None) -> None:
+    """Tải phần còn thiếu (model và/hoặc bộ chạy)."""
+    total = missing_bytes()
+    if not total:
+        return
+    os.makedirs(llm_dir(), exist_ok=True)
+    if shutil.disk_usage(llm_dir()).free < total * 1.1:
+        raise IOError(f"Ổ đĩa không đủ chỗ trống (cần khoảng {total * 1.1 / 1e9:.1f} GB).")
+    done = 0
+
+    def _on_bytes(n: int) -> None:
+        nonlocal done
+        done += n
+        if on_progress:
+            on_progress(min(1.0, done / total))
+
+    if not os.path.isfile(server_path()):
+        zip_path = os.path.join(llm_dir(), "runtime.zip")
+        _fetch(RUNTIME_URL, zip_path, RUNTIME_SIZE_BYTES, RUNTIME_SHA256, _on_bytes, cancel_event)
+        try:
+            _install_runtime(zip_path)
+        finally:
+            os.remove(zip_path)
+    if not _has_model():
+        _fetch(MODEL_URL, model_path(), MODEL_SIZE_BYTES, MODEL_SHA256, _on_bytes, cancel_event)
+
+
+# ------------------------------------------------------------------ Tiến trình llama-server
+_lock = threading.Lock()
+_stop_count = 0  # tăng mỗi lần stop(): luồng đang nạp model biết mình bị dừng, không phải model hỏng
+_proc: Optional[subprocess.Popen] = None
+_endpoint: tuple[str, str] = ("", "")
+_idle_timer: Optional[threading.Timer] = None
+_job_handle = None
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def _log_path() -> str:
+    return os.path.join(tempfile.gettempdir(), "script_extractor_llm.log")
+
+
+def _tie_to_app(proc: subprocess.Popen) -> None:
+    """Gắn vào Job Object của app: app bị tắt ngang (crash, End task) thì Windows tự dọn tiến trình giữ 3,4 GB RAM."""
+    global _job_handle
+    if sys.platform != "win32":
+        return
+
+    class _Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", ctypes.c_uint32), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", ctypes.c_uint32),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", ctypes.c_uint32), ("SchedulingClass", ctypes.c_uint32)]
+
+    class _Extended(ctypes.Structure):
+        _fields_ = [("Basic", _Basic), ("IoInfo", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    k32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    if _job_handle is None:
+        handle = k32.CreateJobObjectW(None, None)
+        info = _Extended()
+        info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not handle or not k32.SetInformationJobObject(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            logger.warning("[LLM] Không tạo được Job Object; tiến trình chỉ được dọn khi app đóng bình thường.")
+            return
+        _job_handle = handle
+    if not k32.AssignProcessToJobObject(_job_handle, int(proc._handle)):
+        logger.warning(f"[LLM] Không gắn được tiến trình vào Job Object (mã {ctypes.get_last_error()}).")
+
+
+def _has_discrete_gpu() -> bool:
+    try:
+        out = subprocess.run([server_path(), "--list-devices"], capture_output=True, timeout=30,
+                             creationflags=_CREATE_NO_WINDOW).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(_DISCRETE_GPU_RE.search(line) for line in out.splitlines() if ":" in line)
+
+
+def _spawn(use_gpu: bool) -> tuple[subprocess.Popen, str, str]:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    # Khóa ngẫu nhiên: trang web/chương trình khác trên máy không gọi ké được máy chủ nội bộ này
+    key = secrets.token_hex(16)
+    cmd = [server_path(), "-m", model_path(), "--host", "127.0.0.1", "--port", str(port), "--api-key", key,
+           "-c", "8192", "-np", "1", "-t", str(physical_cpu_cores()), "--jinja",
+           # Gemma 4 mặc định viết ra cả phần suy nghĩ: chậm gấp nhiều lần và lẫn vào bản dịch
+           "--chat-template-kwargs", '{"enable_thinking":false}']
+    cmd += ["-ngl", "99"] if use_gpu else ["-ngl", "0", "--device", "none"]
+    with open(_log_path(), "wb") as log:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=_CREATE_NO_WINDOW)
+    _tie_to_app(proc)
+    return proc, f"http://127.0.0.1:{port}", key
+
+
+def _wait_ready(proc: subprocess.Popen, root: str) -> bool:
+    import httpx
+
+    deadline = time.monotonic() + START_TIMEOUT_SEC
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            if httpx.get(f"{root}/health", timeout=2.0).status_code == 200:
+                return True
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def ensure_running() -> tuple[str, str]:
+    """Bật model nếu chưa chạy; trả (base_url, api_key). Chặn vài giây tới vài chục giây: chỉ gọi ngoài luồng giao diện."""
+    global _proc, _endpoint, _idle_timer
+    with _lock:
+        if _idle_timer is not None:
+            _idle_timer.cancel()
+        if _proc is None or _proc.poll() is not None:
+            _start()
+        _idle_timer = threading.Timer(IDLE_STOP_SEC, stop)
+        _idle_timer.daemon = True
+        _idle_timer.start()
+        return _endpoint
+
+
+def _start() -> None:
+    """Gọi khi đang giữ _lock. Có GPU rời thì thử GPU trước, không được (driver cũ, thiếu VRAM) thì lùi về CPU."""
+    global _proc, _endpoint
+    if not is_available():
+        raise RuntimeError(f"Chưa cài model tích hợp ({MODEL_LABEL}). Mở Chỉnh sửa ▸ Kịch bản ▸ Dịch phụ đề để tải.")
+    stop_seen = _stop_count
+    for use_gpu in ((True, False) if _has_discrete_gpu() else (False,)):
+        device = "GPU" if use_gpu else "CPU"
+        t0 = time.monotonic()
+        _proc, root, key = _spawn(use_gpu)
+        ready = _stop_count == stop_seen and _wait_ready(_proc, root)
+        if ready:
+            _endpoint = (f"{root}/v1", key)
+            logger.info(f"[LLM] {MODEL_LABEL} sẵn sàng trên {device} sau {time.monotonic() - t0:.1f}s")
+            return
+        _proc.kill()
+        _proc.wait()
+        if _stop_count != stop_seen:
+            raise LocalLLMCancelled("Đã dừng model tích hợp.")
+        logger.warning(f"[LLM] {MODEL_LABEL} không khởi động được trên {device} (xem {_log_path()})")
+    raise RuntimeError(f"Không khởi động được {MODEL_LABEL}. Máy cần khoảng 4 GB RAM trống.")
+
+
+def stop() -> None:
+    """Tắt model, trả RAM/VRAM. Không lấy _lock: luồng giao diện gọi lúc đóng app, không được chờ model nạp xong."""
+    global _stop_count
+    _stop_count += 1
+    proc = _proc
+    if proc is not None and proc.poll() is None:
+        proc.kill()
+        proc.wait()
+
+
+atexit.register(stop)
