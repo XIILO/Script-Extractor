@@ -599,7 +599,9 @@ def transcribe_grp() -> None:
                    "'multi' (dò lại mỗi 30s). Chỉ định mã cụ thể cho kết quả tốt nhất: bật prompt dấu câu.")
 @click.option("--device", default="auto", type=click.Choice(["auto", "cuda", "cpu"]), show_default=True)
 @click.option("--compute-type", default="int8", show_default=True, help="Compute precision (int8, float16, float32).")
-@click.option("-f", "--format", "output_format", default="srt", type=click.Choice(["srt", "vtt", "txt", "json"]), show_default=True)
+@click.option("-f", "--format", "output_format", default="srt",
+              type=click.Choice(["srt", "srt_words", "vtt", "txt", "json"]), show_default=True,
+              help="srt = SRT gộp theo câu; srt_words = SRT đơn từng từ (mỗi từ 1 cue); vtt/txt/json.")
 @click.option("-o", "--output", "output_path", default=None, help="Output subtitle file path.")
 @click.option("--vad/--no-vad", "vad", default=None,
               help="Lọc FireRedVAD (mặc định theo Cài đặt; --no-vad tắt cho riêng phiên này).")
@@ -680,13 +682,14 @@ def transcribe_run_cmd(
         if not (span and sep and lang):
             raise click.UsageError(f"--lang-region '{spec}' phải có dạng IN-OUT:LANG, vd 1:00-1:42:vi")
         regions.append((TIME.convert(s_txt, None, ctx), TIME.convert(e_txt, None, ctx), lang.strip().lower()))
+    transcribe_fmt = "srt" if output_format == "srt_words" else output_format
     res = backend.transcribe_media(
         audio_path,
         model_size=model_size,
         language=language,
         device=device,
         compute_type=compute_type,
-        output_format=output_format,
+        output_format=transcribe_fmt,
         output_path=output_path,
         vad_filter=vad_filter,
         vad_threshold=vad_threshold,
@@ -706,23 +709,27 @@ def transcribe_run_cmd(
     # Giống GUI: Xong Generate là tự chia lại câu + snap theo Cài đặt → Rechunk.
     if auto_rechunk is None:
         auto_rechunk = cli_defaults.auto_rechunk_enabled()
-    if auto_rechunk and res.get("chunks"):
+    if (auto_rechunk or output_format == "srt_words") and res.get("chunks"):
+        from cli_anything.script_extractor.core.session import Session
         from src.core.types import SubtitleBlock
 
         staged = Session()
         staged.subtitle_blocks = [SubtitleBlock.from_dict(dict(c)) for c in res["chunks"]]
-        rechunk_res = sub_core.apply_app_rechunk(staged, [audio_path])
-        if rechunk_res.get("changed"):
-            res["chunks"] = sub_core._blocks_to_chunks(staged.subtitle_blocks)  # giữ đúng shape JSON của transcribe
-            res["chunk_count"] = len(staged.subtitle_blocks)
-            if res.get("output_path"):
-                sub_core.export_subtitles(staged, res["output_path"], output_format)
-        res["auto_rechunk"] = {
-            "applied": bool(rechunk_res.get("changed")),
-            "method": rechunk_res.get("method"),
-        }
+        rechunk_changed = False
+        if auto_rechunk:
+            rechunk_res = sub_core.apply_app_rechunk(staged, [audio_path])
+            rechunk_changed = bool(rechunk_res.get("changed"))
+            if rechunk_changed:
+                res["chunks"] = sub_core._blocks_to_chunks(staged.subtitle_blocks)  # giữ đúng shape JSON của transcribe
+                res["chunk_count"] = len(staged.subtitle_blocks)
+            res["auto_rechunk"] = {
+                "applied": rechunk_changed,
+                "method": rechunk_res.get("method"),
+            }
+        if res.get("output_path") and (output_format == "srt_words" or rechunk_changed):
+            sub_core.export_subtitles(staged, res["output_path"], output_format)
     # Dự án là "trạm chung chuyển": mặc định luôn để lại .sesproj + phụ đề trong track C1.
-    if auto_project and res.get("output_path") and output_format in ("srt", "vtt"):
+    if auto_project and res.get("output_path") and output_format in ("srt", "srt_words", "vtt"):
         try:
             sess = ctx.obj["session"]
             if sess.project_path:
@@ -1659,7 +1666,10 @@ def sub_ai_fix_markers_cmd(ctx: click.Context, marker_idx: int | None, save_path
 @click.option("-o", "--output", "output_path", required=True)
 @click.option("-f", "--format", "fmt", default=None,
               type=click.Choice(["srt", "srt_words", "vtt", "txt", "json"]),
-              help="srt = câu thường; srt_words = SRT từng từ (mỗi từ một cue); vtt/txt/json.")
+              help="srt = SRT gộp theo câu; srt_words = SRT đơn từng từ (mỗi từ một cue); vtt/txt/json.")
+@click.option("--scope", "scope", default="merged",
+              type=click.Choice(["merged", "per-clip"]), show_default=True,
+              help="merged = gộp 1 tệp (mặc định); per-clip = xuất mỗi clip trên timeline thành 1 tệp riêng.")
 @_range_options
 @click.option("--keep-time", is_flag=True,
               help="Giữ giờ gốc khi xuất theo khoảng (mặc định dời về 0 tại điểm In, khớp đoạn media xuất cùng vùng).")
@@ -1667,9 +1677,24 @@ def sub_ai_fix_markers_cmd(ctx: click.Context, marker_idx: int | None, save_path
               help="TXT: kèm khối Audio/Path/Createdate/Size/Length như GUI (cần media nguồn trong timeline).")
 @click.pass_context
 @_guard
-def sub_export_cmd(ctx: click.Context, output_path: str, fmt: str | None, start_ms, end_ms, marker_idx,
-                   keep_time: bool, metadata: bool) -> None:
-    """Export subtitles to .srt / SRT từng từ (srt_words) / .vtt / .txt / .json."""
+def sub_export_cmd(ctx: click.Context, output_path: str, fmt: str | None, scope: str,
+                   start_ms, end_ms, marker_idx, keep_time: bool, metadata: bool) -> None:
+    """Export subtitles to .srt (gộp) / SRT đơn từng từ (srt_words) / .vtt / .txt / .json."""
+    if scope == "per-clip":
+        if start_ms is not None or end_ms is not None or marker_idx is not None:
+            raise ValueError("--scope per-clip không dùng chung với --start/--end/--marker.")
+        res = sub_core.export_subtitles_per_clip(
+            ctx.obj["session"], output_path, fmt=fmt, rebase=not keep_time, include_metadata=metadata
+        )
+        _emit(
+            ctx,
+            res,
+            lambda: ctx.obj["skin"].success(
+                f"Exported {res['total_files']} file(s) (per-clip, {res['format']}) -> {res['output_dir']}"
+            ),
+        )
+        return
+
     s, e = _resolve_range(ctx, start_ms, end_ms, marker_idx)
     res = sub_core.export_subtitles(ctx.obj["session"], output_path, fmt=fmt, start_ms=s, end_ms=e,
                                     rebase=not keep_time, include_metadata=metadata)

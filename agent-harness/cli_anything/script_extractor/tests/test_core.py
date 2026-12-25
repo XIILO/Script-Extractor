@@ -1890,3 +1890,61 @@ def test_whisper_options_are_separate_but_old_flat_presets_still_load():
     assert ProcessingOptions.from_dict({"hallucination_silence_threshold": "hỏng"}).whisper == WhisperOptions()
     # Đổi trường chung (service làm liên tục khi chia vùng ngôn ngữ) không được làm mất phần của Whisper
     assert dataclasses.replace(opts, word_timestamps=False).whisper is opts.whisper
+
+
+def test_cli_export_per_clip_merged_and_srt_words(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from cli_anything.script_extractor.core import subtitle as sub_core
+    from cli_anything.script_extractor.core.session import Session
+    from src.core.types import SubtitleBlock, Word
+
+    sess = Session()
+    sess.subtitle_blocks = [
+        SubtitleBlock.from_seconds(
+            0.2, 1.4, "Xin chào",
+            words=[Word(0.2, 0.7, "Xin"), Word(0.8, 1.4, "chào")],
+        ),
+        SubtitleBlock.from_seconds(
+            10.5, 11.8, "Tập hai",
+            words=[Word(10.5, 11.0, "Tập"), Word(11.1, 11.8, "hai")],
+        ),
+    ]
+    sess.sequence = SimpleNamespace(
+        tracks=[
+            SimpleNamespace(
+                track_type="audio",
+                clips=[
+                    SimpleNamespace(file_path=str(tmp_path / "clip1.mp4"), start_ms=0, duration_ms=5000, disabled=False),
+                    SimpleNamespace(file_path=str(tmp_path / "clip2.mp4"), start_ms=10000, duration_ms=5000, disabled=False),
+                ],
+            )
+        ]
+    )
+
+    # 1. Gộp 1 tệp (srt & srt_words)
+    merged_srt = tmp_path / "merged.srt"
+    res_m = sub_core.export_subtitles(sess, str(merged_srt), fmt="srt")
+    assert res_m["exported_blocks"] == 2
+    merged_words = tmp_path / "merged_words.srt"
+    res_mw = sub_core.export_subtitles(sess, str(merged_words), fmt="srt_words")
+    assert res_mw["exported_blocks"] == 4
+
+    # 2. Mỗi clip 1 tệp (per-clip, rebase về 0 cho từng clip)
+    per_dir = tmp_path / "per_clip_srt"
+    res_pc = sub_core.export_subtitles_per_clip(sess, str(per_dir) + "/", fmt="srt")
+    assert res_pc["scope"] == "per-clip" and res_pc["total_files"] == 2
+    c2_body = (per_dir / "clip2.srt").read_text(encoding="utf-8")
+    assert "00:00:00,500 --> 00:00:01,800" in c2_body and "Tập hai" in c2_body
+
+    per_words_dir = tmp_path / "per_clip_words"
+    res_pw = sub_core.export_subtitles_per_clip(sess, str(per_words_dir) + "/", fmt="srt_words")
+    assert res_pw["format"] == "srt_words" and res_pw["total_files"] == 2
+    c2_words_body = (per_words_dir / "clip2.srt").read_text(encoding="utf-8")
+    assert "00:00:00,500 --> 00:00:01,000" in c2_words_body and "Tập" in c2_words_body
+
+    # 3. CLI flags: transcribe run hỗ trợ srt_words; subtitle export hỗ trợ --scope
+    r_tr = _invoke(["transcribe", "run", "--help"])
+    assert r_tr.exit_code == 0 and "srt_words" in r_tr.output
+    r_ex = _invoke(["subtitle", "export", "--help"])
+    assert r_ex.exit_code == 0 and "--scope" in r_ex.output and "per-clip" in r_ex.output

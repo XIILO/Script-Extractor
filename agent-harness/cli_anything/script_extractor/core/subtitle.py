@@ -689,3 +689,83 @@ def export_subtitles(session: Session, output_path: str, fmt: str | None = None,
         result["word_cues"] = len(chunks) - fallback_blocks
         result["fallback_blocks"] = fallback_blocks
     return result
+
+
+def export_subtitles_per_clip(
+    session: Session,
+    output_path: str,
+    fmt: str | None = None,
+    *,
+    rebase: bool = True,
+    include_metadata: bool = False,
+) -> dict[str, Any]:
+    """Xuất phụ đề tách riêng mỗi clip trên timeline thành 1 tệp (giống tùy chọn 'Mỗi clip 1 tệp' ở GUI)."""
+    clips = [
+        c
+        for tr in getattr(session.sequence, "tracks", [])
+        if getattr(tr, "track_type", "") == "audio"
+        for c in getattr(tr, "clips", [])
+        if not getattr(c, "disabled", False) and getattr(c, "duration_ms", 0) > 0
+    ]
+    if not clips:
+        raise ValueError("Dự án chưa có clip âm thanh nào đang bật trên timeline để tách theo từng clip.")
+    clips.sort(key=lambda c: int(getattr(c, "start_ms", 0)))
+
+    raw_out = str(output_path or "").strip()
+    out_abs = os.path.abspath(raw_out)
+    ext_from_path = os.path.splitext(out_abs)[1].lstrip(".").lower()
+    resolved_fmt = (fmt or ext_from_path or "srt").lower()
+    if resolved_fmt not in ("srt", "srt_words", "vtt", "txt", "json"):
+        raise ValueError(f"Unsupported subtitle format: {resolved_fmt}")
+    file_ext = "srt" if resolved_fmt == "srt_words" else resolved_fmt
+
+    is_dir_target = raw_out.endswith(("/", "\\")) or os.path.isdir(out_abs) or not ext_from_path
+    if is_dir_target:
+        out_dir = out_abs
+        prefix = ""
+    else:
+        out_dir = os.path.dirname(out_abs) or "."
+        prefix = os.path.splitext(os.path.basename(out_abs))[0] + "_"
+    os.makedirs(out_dir, exist_ok=True)
+
+    exported: list[dict[str, Any]] = []
+    skipped_empty: list[str] = []
+    used_names: dict[str, int] = {}
+
+    for idx, clip in enumerate(clips, 1):
+        src_path = getattr(clip, "file_path", "") or getattr(clip, "name", "") or f"clip_{idx}"
+        clip_stem = os.path.splitext(os.path.basename(src_path))[0] or f"clip_{idx}"
+        base_name = f"{prefix}{clip_stem}"
+        count = used_names.get(base_name.lower(), 0) + 1
+        used_names[base_name.lower()] = count
+        unique_name = base_name if count == 1 else f"{base_name}_{count}"
+        clip_out = os.path.join(out_dir, f"{unique_name}.{file_ext}")
+
+        s = int(getattr(clip, "start_ms", 0))
+        e = s + int(getattr(clip, "duration_ms", 0))
+        try:
+            res = export_subtitles(
+                session,
+                clip_out,
+                fmt=resolved_fmt,
+                start_ms=s,
+                end_ms=e,
+                rebase=rebase,
+                include_metadata=include_metadata,
+            )
+            res["clip"] = os.path.basename(src_path)
+            exported.append(res)
+        except ValueError:
+            skipped_empty.append(os.path.basename(src_path))
+
+    if not exported:
+        raise ValueError("Không có clip nào chứa phụ đề hoạt động để xuất.")
+
+    return {
+        "scope": "per-clip",
+        "format": resolved_fmt,
+        "output_dir": out_dir,
+        "exported": exported,
+        "total_files": len(exported),
+        "skipped_empty_clips": skipped_empty,
+    }
