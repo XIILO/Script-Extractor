@@ -1948,3 +1948,26 @@ def test_cli_export_per_clip_merged_and_srt_words(tmp_path):
     assert r_tr.exit_code == 0 and "srt_words" in r_tr.output
     r_ex = _invoke(["subtitle", "export", "--help"])
     assert r_ex.exit_code == 0 and "--scope" in r_ex.output and "per-clip" in r_ex.output
+
+
+def test_cjk_reconcile_merges_standalone_punctuation_no_orphan_cues():
+    """Tiếng Trung không dấu cách: dấu ',' / '。' từ Whisper không được rơi thành cue riêng hay nhân đôi ',,'."""
+    from types import SimpleNamespace
+    from src.core.types import Word
+    from src.processors.chunk_builder import ChunkBuilder
+
+    seg_text = "我每天早上七点起床,洗脸刷牙以后,然后去学校。"
+    whisper_words = [
+        Word(0.0, 0.4, "我"), Word(0.4, 0.8, "每天"), Word(0.8, 1.2, "早上"),
+        Word(1.2, 1.6, "七点"), Word(1.6, 2.35, "起床"), Word(2.35, 3.0, ","),
+        Word(3.0, 3.6, "洗脸"), Word(3.6, 4.2, "刷牙"), Word(4.2, 4.92, "以后,"),
+        Word(4.92, 5.4, "然后"), Word(5.4, 6.2, "去学校"), Word(6.2, 7.1, "。"),
+    ]
+    seg = SimpleNamespace(start=0.0, end=7.1, text=seg_text, words=whisper_words)
+    chunks = ChunkBuilder().build([seg], max_words=8, max_lines=1, language="zh", mode="srt", time_offset=0.0)
+    assert chunks
+    for c in chunks:
+        txt = c["text"].strip()
+        assert txt not in (",", "。", "，"), f"Rơi dấu câu thành cue riêng: {txt!r}"
+        assert ",," not in txt and "。。" not in txt, f"Bị nhân đôi dấu câu: {txt!r}"
+        assert not txt.startswith((",", "。", "，")), f"Dấu câu nhảy lên đầu câu sau: {txt!r}"

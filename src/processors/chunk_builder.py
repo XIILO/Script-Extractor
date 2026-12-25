@@ -83,6 +83,38 @@ class ChunkBuilder:
         return result
 
     @staticmethod
+    def _merge_standalone_punctuation(words: List[Word]) -> List[Word]:
+        """Gộp các token chỉ gồm dấu câu (vd ',', '。') vào từ đứng trước, tránh rơi thành block riêng hoặc nhân đôi."""
+        if not words:
+            return words
+        merged: List[Word] = []
+        for w in words:
+            tok = (w.word or "").strip()
+            if not tok:
+                continue
+            if not STRIP_NON_WORD_RE.sub("", tok):
+                if merged:
+                    prev = merged[-1]
+                    prev_text = prev.word.rstrip()
+                    if not prev_text.endswith(tok):
+                        merged[-1] = Word(
+                            start=prev.start,
+                            end=max(prev.end, w.end),
+                            word=prev_text + tok,
+                            probability=prev.probability,
+                        )
+                    elif w.end > prev.end:
+                        merged[-1] = Word(
+                            start=prev.start,
+                            end=w.end,
+                            word=prev.word,
+                            probability=prev.probability,
+                        )
+                continue
+            merged.append(w)
+        return merged
+
+    @staticmethod
     def _reconcile_missing_words(
         segment_text: str,
         words: List[Word],
@@ -93,7 +125,14 @@ class ChunkBuilder:
         if not segment_text:
             return words
 
-        tokens = segment_text.split() if not compact_joining else [t for t in segment_text if t.strip()]
+        words = ChunkBuilder._merge_standalone_punctuation(words)
+        if compact_joining:
+            from src.processors.acoustic_aligner import block_tokens
+            tokens = [t for t in block_tokens(segment_text)[0] if t.strip()]
+            if words and "".join(w.word.strip() for w in words) == "".join(segment_text.split()):
+                return words
+        else:
+            tokens = segment_text.split()
         if not tokens:
             return words
 
@@ -116,6 +155,11 @@ class ChunkBuilder:
 
         for t_idx, token in enumerate(tokens):
             clean_tok = STRIP_NON_WORD_RE.sub('', token).lower()
+            if not clean_tok:
+                if reconciled and not reconciled[-1].word.rstrip().endswith(token):
+                    prev = reconciled[-1]
+                    reconciled[-1] = Word(start=prev.start, end=prev.end, word=prev.word.rstrip() + token, probability=prev.probability)
+                continue
             matched = False
 
             for lookahead in range(min(3, num_whisper_words - w_idx)):
@@ -135,7 +179,7 @@ class ChunkBuilder:
                 interpolated_end = min(next_time, prev_time + safe_span)
                 reconciled.append(Word(start=prev_time, end=interpolated_end, word=token))
 
-        return reconciled if reconciled else words
+        return ChunkBuilder._merge_standalone_punctuation(reconciled if reconciled else words)
 
     @staticmethod
     def _normalize_chunk_text(
