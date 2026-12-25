@@ -327,6 +327,7 @@ class AppWindow(QMainWindow):
         self.script_editor_panel.regenerate_requested.connect(self._handle_regenerate_request)
         self.script_editor_panel.rechunk_settings_requested.connect(self._open_rechunk_settings)
         self.script_editor_panel.translate_requested.connect(self.translate_subtitles)
+        self.script_editor_panel.spellcheck_requested.connect(self.spellcheck_subtitles)
         event_bus.script_modified.connect(self._sync_primary_action_state)
         script_page = self._wrap_page(self.script_editor_panel, toolbar=self.script_editor_panel.toolbar)
         self.script_editor_panel.vm.dirty_changed.connect(
@@ -2852,6 +2853,14 @@ class AppWindow(QMainWindow):
             self._translator = TranslateController(self)
             self._translator.script_changed.connect(lambda: QTimer.singleShot(0, self.timeline_history.commit))
         self._translator.start(target_indices)
+
+    def spellcheck_subtitles(self, target_indices: set[int] | None = None) -> None:
+        """Sửa chính tả phụ đề bằng AI: các khối bôi đen (menu chuột phải) hoặc toàn bộ (Chỉnh sửa ▸ Kịch bản)."""
+        if self._translator is None:
+            from src.ui.components.translate_controller import TranslateController
+            self._translator = TranslateController(self)
+            self._translator.script_changed.connect(lambda: QTimer.singleShot(0, self.timeline_history.commit))
+        self._translator.start(target_indices, mode="spellcheck")
 
     def _open_rechunk_settings(self) -> None:
         from src.ui.components.system_settings_dialog import RECHUNK_PAGE_INDEX

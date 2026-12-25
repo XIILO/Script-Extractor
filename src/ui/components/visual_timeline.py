@@ -3493,6 +3493,7 @@ class VisualTimelineCanvas(QWidget):
             is_locked=is_locked,
             snap_gap_ms=self._snap_gap_ms(),
             translate_language=SystemSettingsManager().settings.translate_language,
+            show_spellcheck=bool(getattr(SystemSettingsManager().settings, "enable_spellcheck", True)),
         )
 
         if include_clip_select:

@@ -245,6 +245,7 @@ class ScriptEditorPanel(QWidget):
     autoedit_transition_requested = Signal()
     rechunk_settings_requested = Signal()
     translate_requested = Signal(object)  # tập chỉ số khối, None = toàn bộ
+    spellcheck_requested = Signal(object)  # tập chỉ số khối, None = toàn bộ
     regenerate_requested = Signal(int, int)
 
     def __init__(self, media_studio=None, parent=None):
@@ -450,6 +451,8 @@ class ScriptEditorPanel(QWidget):
             self._action_align_mms(target_indices=target_indices, scope_label=scope_info)
         elif action == "translate":
             self.translate_requested.emit(target_indices)
+        elif action == "spellcheck":
+            self.spellcheck_requested.emit(target_indices)
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             self._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)
@@ -497,6 +500,7 @@ class ScriptEditorPanel(QWidget):
             merge_shortcut=key_of("join_blocks"),
             snap_gap_ms=int(getattr(SystemSettingsManager().settings, "snap_gap_ms", 800)),
             translate_language=SystemSettingsManager().settings.translate_language,
+            show_spellcheck=bool(getattr(SystemSettingsManager().settings, "enable_spellcheck", True)),
         )
 
         menu.addSeparator()

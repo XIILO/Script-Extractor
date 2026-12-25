@@ -168,7 +168,9 @@ class SystemSettings:
     # Dịch phụ đề (Cài đặt -> Cấu hình AI -> LLM): lệnh trong menu chạy thẳng theo các giá trị này
     translate_language: str = "en"        # mã trong subtitle_translator.TARGET_LANGUAGES
     translate_engine: str = "builtin"     # 'builtin' = model trên máy | 'provider' = nhà cung cấp LLM đã cấu hình
+    translate_builtin_model: str = "gemma-4-e2b"  # 'gemma-4-e2b' | 'qwen3.5-4b-q4'
     translate_output: str = "replace"     # 'replace' = thay trong kịch bản | 'srt' = lưu tệp SRT mới
+    enable_spellcheck: bool = True        # Bật/tắt lệnh Sửa chính tả (AI) trong menu ngữ cảnh & menu Chỉnh sửa
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'
     srt_drop_placement: str = "ask"
     # DEPRECATED: app chỉ còn MỘT theme sáng. Giữ khoá để bản main.py/code cũ còn đọc

@@ -28,6 +28,7 @@ from src.core.logger import logger
 from src.core.types import RuntimePaths
 from src.core.utils import logical_cpu_cores, physical_cpu_cores
 
+DEFAULT_MODEL_ID = "gemma-4-e2b"
 MODEL_LABEL = "Gemma 4 E2B"
 MODEL_FILENAME = "gemma-4-E2B-it-Q4_K_M.gguf"
 # Ghim đúng phiên bản: repo này từng được tải lại nhiều lần với nội dung khác nhau
@@ -35,6 +36,47 @@ MODEL_URL = ("https://huggingface.co/lmstudio-community/gemma-4-E2B-it-GGUF/reso
              "66ee44336782621c346729222021d224053ad45f/" + MODEL_FILENAME)
 MODEL_SIZE_BYTES = 3_427_877_696
 MODEL_SHA256 = "6c950d754366dd8b372fd17a40497ba5f130a46d833b4c5bccc9f6bb6382ce1e"
+
+BUILTIN_MODELS: dict[str, dict] = {
+    "gemma-4-e2b": {
+        "label": MODEL_LABEL,
+        "filename": MODEL_FILENAME,
+        "url": MODEL_URL,
+        "size_bytes": MODEL_SIZE_BYTES,
+        "sha256": MODEL_SHA256,
+    },
+    "qwen3.5-4b-q4": {
+        "label": "Qwen 3.5 4B Q4",
+        "filename": "Qwen3.5-4B-Q4_K_M.gguf",
+        "url": ("https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/"
+                "e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf"),
+        "size_bytes": 2_740_937_888,
+        "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+    },
+}
+
+
+def resolve_model_id(model_id: str | None) -> str:
+    key = (model_id or "").strip().lower()
+    return key if key in BUILTIN_MODELS else DEFAULT_MODEL_ID
+
+
+def get_model_spec(model_id: str | None = None) -> dict:
+    key = resolve_model_id(model_id)
+    if key == DEFAULT_MODEL_ID:
+        return {
+            "id": key,
+            "label": MODEL_LABEL,
+            "filename": MODEL_FILENAME,
+            "url": MODEL_URL,
+            "size_bytes": MODEL_SIZE_BYTES,
+            "sha256": MODEL_SHA256,
+        }
+    return {"id": key, **BUILTIN_MODELS[key]}
+
+
+def list_builtin_models() -> list[dict]:
+    return [get_model_spec(k) for k in BUILTIN_MODELS]
 
 RUNTIME_URL = "https://github.com/ggml-org/llama.cpp/releases/download/b13689/llama-b13689-bin-win-vulkan-x64.zip"
 RUNTIME_SIZE_BYTES = 31_168_276
@@ -64,25 +106,28 @@ def llm_dir() -> str:
     return os.path.join(RuntimePaths.detect().model_dir, "llm")
 
 
-def model_path() -> str:
-    return os.path.join(llm_dir(), MODEL_FILENAME)
+def model_path(model_id: str | None = None) -> str:
+    return os.path.join(llm_dir(), get_model_spec(model_id)["filename"])
 
 
 def server_path() -> str:
     return os.path.join(llm_dir(), "runtime", SERVER_EXE)
 
 
-def _has_model() -> bool:
-    return os.path.isfile(model_path()) and os.path.getsize(model_path()) == MODEL_SIZE_BYTES
+def _has_model(model_id: str | None = None) -> bool:
+    spec = get_model_spec(model_id)
+    p = model_path(spec["id"])
+    return os.path.isfile(p) and os.path.getsize(p) == spec["size_bytes"]
 
 
-def is_available() -> bool:
-    return _has_model() and os.path.isfile(server_path())
+def is_available(model_id: str | None = None) -> bool:
+    return _has_model(model_id) and os.path.isfile(server_path())
 
 
-def missing_bytes() -> int:
+def missing_bytes(model_id: str | None = None) -> int:
     """Dung lượng còn phải tải (0 = đủ)."""
-    return (0 if _has_model() else MODEL_SIZE_BYTES) + (0 if os.path.isfile(server_path()) else RUNTIME_SIZE_BYTES)
+    spec = get_model_spec(model_id)
+    return (0 if _has_model(spec["id"]) else spec["size_bytes"]) + (0 if os.path.isfile(server_path()) else RUNTIME_SIZE_BYTES)
 
 
 # ------------------------------------------------------------------ Tải về
@@ -137,18 +182,25 @@ def is_downloading() -> bool:
 
 
 def download(on_progress: Optional[Callable[[float], None]] = None,
-             cancel_event: Optional[threading.Event] = None) -> None:
+             cancel_event: Optional[threading.Event] = None,
+             model_id: str | None = None) -> None:
     """Tải phần còn thiếu (model và/hoặc bộ chạy). Mỗi lúc chỉ một lượt: hai lượt cùng ghi một tệp .part sẽ hỏng tệp."""
+    spec = get_model_spec(model_id)
     if not _download_lock.acquire(blocking=False):
-        raise RuntimeError(f"{MODEL_LABEL} đang được tải.")
+        raise RuntimeError(f"{spec['label']} đang được tải.")
     try:
-        _download_missing(on_progress, cancel_event)
+        if spec["id"] == DEFAULT_MODEL_ID:
+            _download_missing(on_progress, cancel_event)
+        else:
+            _download_missing(on_progress, cancel_event, spec["id"])
     finally:
         _download_lock.release()
 
 
-def _download_missing(on_progress: Optional[Callable[[float], None]], cancel_event: Optional[threading.Event]) -> None:
-    total = missing_bytes()
+def _download_missing(on_progress: Optional[Callable[[float], None]], cancel_event: Optional[threading.Event],
+                      model_id: str | None = None) -> None:
+    spec = get_model_spec(model_id)
+    total = missing_bytes(spec["id"])
     if not total:
         return
     os.makedirs(llm_dir(), exist_ok=True)
@@ -169,14 +221,15 @@ def _download_missing(on_progress: Optional[Callable[[float], None]], cancel_eve
             _install_runtime(zip_path)
         finally:
             os.remove(zip_path)
-    if not _has_model():
-        _fetch(MODEL_URL, model_path(), MODEL_SIZE_BYTES, MODEL_SHA256, _on_bytes, cancel_event)
+    if not _has_model(spec["id"]):
+        _fetch(spec["url"], model_path(spec["id"]), spec["size_bytes"], spec["sha256"], _on_bytes, cancel_event)
 
 
 # ------------------------------------------------------------------ Tiến trình llama-server
 _lock = threading.Lock()
 _stop_count = 0  # tăng mỗi lần stop(): luồng đang nạp model biết mình bị dừng, không phải model hỏng
 _proc: Optional[subprocess.Popen] = None
+_running_model_id: Optional[str] = None
 _endpoint: tuple[str, str] = ("", "")
 _idle_timer: Optional[threading.Timer] = None
 _job_handle = None
@@ -239,17 +292,17 @@ def _thread_count() -> int:
     return min(8, max(physical_cpu_cores(), logical_cpu_cores() - 2))
 
 
-def _spawn(use_gpu: bool) -> tuple[subprocess.Popen, str, str]:
+def _spawn(use_gpu: bool, model_id: str | None = None) -> tuple[subprocess.Popen, str, str]:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     # Khóa ngẫu nhiên: trang web/chương trình khác trên máy không gọi ké được máy chủ nội bộ này
     key = secrets.token_hex(16)
-    cmd = [server_path(), "-m", model_path(), "--host", "127.0.0.1", "--port", str(port), "--api-key", key,
+    cmd = [server_path(), "-m", model_path(model_id), "--host", "127.0.0.1", "--port", str(port), "--api-key", key,
            "-c", str(CONTEXT_TOKENS), "-n", str(MAX_REPLY_TOKENS), "-np", "1", "-t", str(_thread_count()),
            # Bộ đệm prompt mặc định phình ~7 MB mỗi lượt gọi, tới 8 GB; ở đây mỗi lượt là một nội dung mới nên vô ích
            "--cache-ram", "0", "--ctx-checkpoints", "0", "--no-ui", "--jinja",
-           # Gemma 4 mặc định viết ra cả phần suy nghĩ: chậm gấp nhiều lần và lẫn vào bản dịch
+           # Gemma 4 / Qwen 3.5 mặc định viết ra cả phần suy nghĩ: chậm gấp nhiều lần và lẫn vào bản dịch
            "--chat-template-kwargs", '{"enable_thinking":false}']
     cmd += ["-ngl", "99"] if use_gpu else ["-ngl", "0", "--device", "none"]
     with open(_log_path(), "wb") as log:
@@ -273,47 +326,54 @@ def _wait_ready(proc: subprocess.Popen, root: str) -> bool:
     return False
 
 
-def ensure_running() -> tuple[str, str]:
+def ensure_running(model_id: str | None = None) -> tuple[str, str]:
     """Bật model nếu chưa chạy; trả (base_url, api_key). Chặn vài giây tới vài chục giây: chỉ gọi ngoài luồng giao diện."""
-    global _proc, _endpoint, _idle_timer
+    global _proc, _running_model_id, _endpoint, _idle_timer
     with _lock:
         if _idle_timer is not None:
             _idle_timer.cancel()
+        target_id = resolve_model_id(model_id) if model_id is not None else (_running_model_id or DEFAULT_MODEL_ID)
+        if _proc is not None and _proc.poll() is None and _running_model_id not in (None, target_id):
+            stop()
         if _proc is None or _proc.poll() is not None:
-            _start()
+            _start(target_id)
         _idle_timer = threading.Timer(IDLE_STOP_SEC, stop)
         _idle_timer.daemon = True
         _idle_timer.start()
         return _endpoint
 
 
-def _start() -> None:
+def _start(model_id: str | None = None) -> None:
     """Gọi khi đang giữ _lock. Có GPU rời thì thử GPU trước, không được (driver cũ, thiếu VRAM) thì lùi về CPU."""
-    global _proc, _endpoint
-    if not is_available():
-        raise RuntimeError(f"Chưa cài model tích hợp ({MODEL_LABEL}). Vào Cài đặt ▸ Cấu hình AI ▸ LLM, nhóm Dịch phụ đề để tải.")
+    global _proc, _running_model_id, _endpoint
+    spec = get_model_spec(model_id)
+    avail = is_available() if spec["id"] == DEFAULT_MODEL_ID else is_available(spec["id"])
+    if not avail:
+        raise RuntimeError(f"Chưa cài model tích hợp ({spec['label']}). Vào Cài đặt ▸ Cấu hình AI ▸ LLM, nhóm Dịch phụ đề để tải.")
     stop_seen = _stop_count
     for use_gpu in ((True, False) if _has_discrete_gpu() else (False,)):
         device = "GPU" if use_gpu else "CPU"
         t0 = time.monotonic()
-        _proc, root, key = _spawn(use_gpu)
+        _proc, root, key = _spawn(use_gpu) if spec["id"] == DEFAULT_MODEL_ID else _spawn(use_gpu, spec["id"])
         ready = _stop_count == stop_seen and _wait_ready(_proc, root)
         if ready:
             _endpoint = (f"{root}/v1", key)
-            logger.info(f"[LLM] {MODEL_LABEL} sẵn sàng trên {device} sau {time.monotonic() - t0:.1f}s")
+            _running_model_id = spec["id"]
+            logger.info(f"[LLM] {spec['label']} sẵn sàng trên {device} sau {time.monotonic() - t0:.1f}s")
             return
         _proc.kill()
         _proc.wait()
         if _stop_count != stop_seen:
             raise LocalLLMCancelled("Đã dừng model tích hợp.")
-        logger.warning(f"[LLM] {MODEL_LABEL} không khởi động được trên {device} (xem {_log_path()})")
-    raise RuntimeError(f"Không khởi động được {MODEL_LABEL}. Máy cần khoảng 4 GB RAM trống.")
+        logger.warning(f"[LLM] {spec['label']} không khởi động được trên {device} (xem {_log_path()})")
+    raise RuntimeError(f"Không khởi động được {spec['label']}. Máy cần khoảng 4 GB RAM trống.")
 
 
 def stop() -> None:
     """Tắt model, trả RAM/VRAM. Không lấy _lock: luồng giao diện gọi lúc đóng app, không được chờ model nạp xong."""
-    global _stop_count
+    global _stop_count, _running_model_id
     _stop_count += 1
+    _running_model_id = None
     proc = _proc
     if proc is not None and proc.poll() is None:
         proc.kill()

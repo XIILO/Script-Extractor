@@ -131,8 +131,8 @@ def test_timeline_context_menu_no_default_highlight_and_disabled_track_entry():
     assert track_menu.actions() == [], "sai đối tượng thì ẩn, không thêm mục xám"
 
 
-def test_menu_highlight_only_for_switch_items():
-    """Menu: mục thường KHÔNG tô nền khi hover/chọn; chỉ mục dạng công tắc (:checked) mới nổi bật."""
+def test_menu_highlight_hover_and_switch_items():
+    """Menu: mục thường highlight nền nhẹ khi hover/chọn; mục công tắc (:checked) dùng màu nhấn riêng; mục disabled không highlight."""
     from src.ui.theme import APP_QSS
 
     def block(head: str) -> str:
@@ -142,9 +142,11 @@ def test_menu_highlight_only_for_switch_items():
 
     assert "background: transparent;" in block("QMenu::item {")
     hover = block("QMenu::item:hover,\nQMenu::item:selected {")
-    assert "background-color: transparent;" in hover
+    assert "background-color: @{surface_high};" in hover
     checked = block("QMenu::item:checked,")
     assert "primary_container" in checked and "on_primary_container" in checked
+    disabled = block("QMenu::item:disabled,")
+    assert "background-color: transparent;" in disabled and "text_muted" in disabled
 
 
 def test_timeline_central_menu_lists_every_group_and_greys_missing_targets():

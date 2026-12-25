@@ -681,10 +681,10 @@ QMenu::item {
     background: transparent;
 }
 
-/* Mục thường: KHÔNG tô nền khi rê chuột/chọn — nền nhấn chỉ dành cho mục dạng công tắc */
+/* Mục thường: tô nền nhẹ khi rê chuột/chọn để có phản hồi rõ ràng */
 QMenu::item:hover,
 QMenu::item:selected {
-    background-color: transparent;
+    background-color: @{surface_high};
     color: @{text};
 }
 
@@ -696,7 +696,9 @@ QMenu::item:selected:checked {
     color: @{on_primary_container};
 }
 
-QMenu::item:disabled {
+QMenu::item:disabled,
+QMenu::item:disabled:hover,
+QMenu::item:disabled:selected {
     color: @{text_muted};
     background-color: transparent;
 }

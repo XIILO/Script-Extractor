@@ -15,6 +15,7 @@ def populate_caption_edit_menu(
     is_locked: bool = False,
     snap_gap_ms: int = 800,
     translate_language: str = "en",
+    show_spellcheck: bool = True,
 ):
     """
     Dựng các thao tác biên tập phụ đề dùng chung giữa Caption Track và Tab Biên tập kịch bản:
@@ -144,6 +145,15 @@ def populate_caption_edit_menu(
     )
     if is_locked:
         act_translate.setEnabled(False)
+
+    if show_spellcheck:
+        act_spellcheck = menu.addAction(
+            get_icon("check_circle", "text_secondary"),
+            f"Sửa chính tả ({smart_label})",
+            lambda: on_action("spellcheck", smart_indices, smart_label),
+        )
+        if is_locked:
+            act_spellcheck.setEnabled(False)
 
     act_align_mms = menu.addAction(
         get_icon("waveform", "text_secondary"),

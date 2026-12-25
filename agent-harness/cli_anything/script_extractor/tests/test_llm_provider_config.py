@@ -686,3 +686,167 @@ def test_marker_fixer_matches_real_llm_call_signature(monkeypatch):
         [SubtitleBlock.from_seconds(0, 2, "học từ sút tên nơ bồ")],
         [{"start_ms": 0, "end_ms": 2000, "name": "M", "note": "sửa thành sustainable"}])
     assert blocks[0].text == "học từ sustainable" and stats["blocks_modified"] == 1
+
+
+
+def test_qwen35_4b_q4_builtin_model_selection_and_restart(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.services import local_llm
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+
+    models = {m["id"]: m for m in local_llm.list_builtin_models()}
+    assert "gemma-4-e2b" in models
+    assert "qwen3.5-4b-q4" in models
+    qwen = models["qwen3.5-4b-q4"]
+    assert qwen["label"] == "Qwen 3.5 4B Q4"
+    assert qwen["filename"] == "Qwen3.5-4B-Q4_K_M.gguf"
+    assert qwen["size_bytes"] == 2_740_937_888
+    assert len(qwen["sha256"]) == 64
+
+    # Chuyển model trong Cài đặt phải cập nhật nút tải và lưu translate_builtin_model
+    app = QApplication.instance() or QApplication([])
+    cfg_file = tmp_path / "settings.json"
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    try:
+        mgr.config_path = str(cfg_file)
+        mgr.settings = SystemSettings()
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            idx_qwen = dlg.cmb_tr_engine.findData("builtin:qwen3.5-4b-q4")
+            assert idx_qwen >= 0
+            dlg.cmb_tr_engine.setCurrentIndex(idx_qwen)
+            assert "Qwen 3.5 4B Q4" in dlg.btn_tr_download.toolTip()
+            dlg._action_save()
+            assert mgr.settings.translate_engine == "builtin"
+            assert mgr.settings.translate_builtin_model == "qwen3.5-4b-q4"
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings
+
+    # Đổi sang model khác khi server đang chạy model cũ phải tự khởi động lại bằng model mới
+    spawned: list[str] = []
+
+    class _FakeProc:
+        def __init__(self):
+            self.killed = False
+
+        def poll(self):
+            return 0 if self.killed else None
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self):
+            return 0
+
+    def _fake_spawn(_use_gpu, model_id=None):
+        spawned.append(local_llm.get_model_spec(model_id)["filename"])
+        return _FakeProc(), "http://127.0.0.1:9999", "k"
+
+    monkeypatch.setattr(local_llm, "_proc", None)
+    monkeypatch.setattr(local_llm, "_running_model_id", None)
+    monkeypatch.setattr(local_llm, "is_available", lambda _mid=None: True)
+    monkeypatch.setattr(local_llm, "_has_discrete_gpu", lambda: False)
+    monkeypatch.setattr(local_llm, "_spawn", _fake_spawn)
+    monkeypatch.setattr(local_llm, "_wait_ready", lambda *_a: True)
+    try:
+        local_llm.ensure_running("gemma-4-e2b")
+        local_llm.ensure_running("qwen3.5-4b-q4")
+        assert spawned == ["gemma-4-e2b-it-Q4_K_M.gguf", "Qwen3.5-4B-Q4_K_M.gguf"] or spawned == [
+            "gemma-4-E2B-it-Q4_K_M.gguf",
+            "Qwen3.5-4B-Q4_K_M.gguf",
+        ]
+    finally:
+        local_llm.stop()
+
+
+
+def test_spellcheck_settings_toggle_menu_and_controller(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QObject
+    from PySide6.QtWidgets import QApplication, QMenu
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.core.types import SubtitleBlock
+    from src.processors.subtitle_translator import spellcheck_texts
+    from src.ui.components.caption_menu import populate_caption_edit_menu
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+    from src.ui.components.translate_controller import TranslateController
+
+    # 1. Processor spellcheck giữ nguyên số dòng, ngắt 2 dòng và chỉ sửa chính tả
+    res = spellcheck_texts(
+        ["Xin chao\ncac ban", "Hom nay troi dep"],
+        lambda _p: "1. Xin chào các bạn\n2. Hôm nay trời đẹp",
+    )
+    assert res.failed == []
+    assert "\n" in res.texts[0] and "Xin chào" in res.texts[0]
+    assert res.texts[1] == "Hôm nay trời đẹp"
+
+    # 2. Menu ngữ cảnh hiện Sửa chính tả theo vùng bôi đen hoặc toàn bộ khi bật, và ẩn khi tắt
+    _app = QApplication.instance() or QApplication([])
+    seen_actions = []
+    menu_sel = QMenu()
+    populate_caption_edit_menu(
+        menu_sel,
+        {"selected": {1}, "selected_label": "1 câu", "all_count": 3},
+        lambda act, idx, lbl: seen_actions.append((act, idx, lbl)),
+        show_spellcheck=True,
+    )
+    act_sc = next((a for a in menu_sel.actions() if a.text() == "Sửa chính tả (1 câu)"), None)
+    assert act_sc is not None
+    act_sc.trigger()
+    assert seen_actions == [("spellcheck", {1}, "1 câu")]
+
+    menu_all = QMenu()
+    populate_caption_edit_menu(menu_all, {"all_count": 3}, lambda *_a: None, show_spellcheck=True)
+    assert any(a.text() == "Sửa chính tả (Toàn bộ (3 câu))" for a in menu_all.actions())
+
+    menu_off = QMenu()
+    populate_caption_edit_menu(menu_off, {"all_count": 3}, lambda *_a: None, show_spellcheck=False)
+    assert not any("Sửa chính tả" in a.text() for a in menu_off.actions())
+
+    # 3. Cài đặt On/Off enable_spellcheck lưu/nạp đúng và Controller tôn trọng cờ này
+    cfg_file = tmp_path / "settings.json"
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    try:
+        mgr.config_path = str(cfg_file)
+        mgr.settings = SystemSettings()
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            assert dlg.chk_spellcheck.isChecked() is True
+            dlg.chk_spellcheck.setChecked(False)
+            dlg._action_save()
+            assert mgr.settings.enable_spellcheck is False
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+
+        # Khi tắt -> start(mode="spellcheck") không chạy _run
+        applied = []
+        blocks = [SubtitleBlock.from_seconds(0, 2, "Xin chao")]
+        panel = SimpleNamespace(
+            vm=SimpleNamespace(blocks=blocks, current_file_path=""),
+            commit_pending_edits=lambda: None,
+            apply_block_texts=lambda ch: applied.append(ch) or True,
+        )
+        fake_win = QObject()
+        fake_win.script_editor_panel = panel
+        ctrl = TranslateController(fake_win)
+        ran = []
+        monkeypatch.setattr(ctrl, "_run", lambda *a, **kw: ran.append((a, kw)))
+        ctrl.start(None, mode="spellcheck")
+        assert ran == []
+
+        # Khi bật -> start(None, mode="spellcheck") gọi _run với mode="spellcheck"
+        mgr.settings.enable_spellcheck = True
+        monkeypatch.setattr(ctrl, "_confirm_download", lambda *_a, **_kw: True)
+        ctrl.start({0}, mode="spellcheck")
+        assert len(ran) == 1 and ran[0][1].get("mode") == "spellcheck"
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings

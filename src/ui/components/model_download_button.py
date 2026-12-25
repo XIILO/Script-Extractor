@@ -22,10 +22,12 @@ DIAMETER = 28  # bằng chiều cao thực của ô chọn bên cạnh
 class ModelDownloadButton(QPushButton):
     _progress = Signal(int)  # phần trăm, phát từ luồng nền
 
-    def __init__(self, parent=None):
+    def __init__(self, model_id: str | None = None, parent=None):
         super().__init__(parent)
         self._cancel: threading.Event | None = None
         self._percent = 0
+        self._model_id: str | None = local_llm.resolve_model_id(model_id) if model_id else None
+        self._provider_mode = False
         inner = DIAMETER - 2  # QSS tính min/max không gồm viền 1px và đè lên setFixedSize, nên phải khai ở đây mới tròn
         self.setObjectName("modelDownloadButton")
         self.setFixedSize(DIAMETER, DIAMETER)
@@ -51,21 +53,47 @@ class ModelDownloadButton(QPushButton):
         super().showEvent(event)
         self.refresh()  # model có thể vừa được tải từ lệnh Dịch
 
+    def set_model_id(self, model_id: str | None, *, enabled: bool = True) -> None:
+        self._provider_mode = not enabled
+        self._model_id = local_llm.resolve_model_id(model_id) if model_id else None
+        self.refresh()
+
+    def _active_spec(self) -> dict:
+        if self._model_id is None:
+            return local_llm.get_model_spec(None)
+        return local_llm.get_model_spec(self._model_id)
+
+    def _missing_bytes(self) -> int:
+        if self._model_id is None:
+            return local_llm.missing_bytes()
+        return local_llm.missing_bytes(self._model_id)
+
     def refresh(self) -> None:
-        missing = local_llm.missing_bytes()
+        if self._provider_mode and not self.is_downloading:
+            self.setEnabled(False)
+            self.setCursor(Qt.ArrowCursor)
+            self.setText("")
+            self.setIcon(get_icon("import", "text_muted", 14))
+            tip = "Đang chọn nhà cung cấp LLM bên trên (không cần tải model về máy)"
+            self.setToolTip(tip)
+            self.setAccessibleName(tip)
+            self.update()
+            return
+        spec = self._active_spec()
+        missing = self._missing_bytes()
         busy = self.is_downloading
         self.setEnabled(busy or bool(missing))
         self.setCursor(Qt.PointingHandCursor if self.isEnabled() else Qt.ArrowCursor)
         self.setText(str(self._percent) if busy else "")
         if busy:
             self.setIcon(QIcon())
-            tip = f"Đang tải {local_llm.MODEL_LABEL}: {self._percent}%. Bấm để dừng."
+            tip = f"Đang tải {spec['label']}: {self._percent}%. Bấm để dừng."
         elif missing:
             self.setIcon(get_icon("import", "primary", 14))
-            tip = f"Tải {local_llm.MODEL_LABEL} ({missing / 1e9:.1f} GB) về máy"
+            tip = f"Tải {spec['label']} ({missing / 1e9:.1f} GB) về máy"
         else:
             self.setIcon(get_icon("check", "text_secondary", 14))
-            tip = f"Đã có {local_llm.MODEL_LABEL} trên máy"
+            tip = f"Đã có {spec['label']} trên máy"
         self.setToolTip(tip)
         self.setAccessibleName(tip)
         self.update()
@@ -85,6 +113,8 @@ class ModelDownloadButton(QPushButton):
     def _start(self) -> None:
         cancel = self._cancel = threading.Event()
         self._percent = 0
+        target_id = self._model_id
+        spec = self._active_spec()
         self.refresh()
 
         def _worker() -> None:
@@ -97,19 +127,24 @@ class ModelDownloadButton(QPushButton):
                     last = percent
                     self._progress.emit(percent)
 
-            local_llm.download(_report, cancel)
+            if target_id is None:
+                local_llm.download(_report, cancel)
+            else:
+                local_llm.download(_report, cancel, model_id=target_id)
 
-        run_in_background(_worker, lambda _result: self._finish(), self._finish)
+        run_in_background(_worker, lambda _result: self._finish(None, spec["label"]),
+                          lambda err: self._finish(err, spec["label"]))
 
     def _on_progress(self, percent: int) -> None:
         self._percent = percent
         self.refresh()
 
-    def _finish(self, error: Exception | None = None) -> None:
+    def _finish(self, error: Exception | None = None, model_label: str | None = None) -> None:
         self._cancel = None
         self.refresh()
+        label = model_label or self._active_spec()["label"]
         if error is None:
-            event_bus.notify.emit("success", f"Đã tải xong {local_llm.MODEL_LABEL}.", 4000)
+            event_bus.notify.emit("success", f"Đã tải xong {label}.", 4000)
         elif getattr(error, "is_cancellation", False):
             event_bus.notify.emit("info", "Đã dừng tải model.", 2500)
         else:

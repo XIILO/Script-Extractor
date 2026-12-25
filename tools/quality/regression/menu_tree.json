@@ -97,6 +97,10 @@
    true
   ],
   [
+   "Sửa chính tả (2 câu đang chọn)",
+   true
+  ],
+  [
    "Căn lại mốc từng từ (2 câu đang chọn)",
    true
   ],
@@ -206,6 +210,10 @@
   ],
   [
    "Dịch sang Tiếng Anh (In/Out (1 câu))",
+   true
+  ],
+  [
+   "Sửa chính tả (In/Out (1 câu))",
    true
   ],
   [
@@ -338,6 +346,10 @@
   ],
   [
    "Dịch sang Tiếng Anh (2 câu đang chọn)",
+   false
+  ],
+  [
+   "Sửa chính tả (2 câu đang chọn)",
    false
   ],
   [

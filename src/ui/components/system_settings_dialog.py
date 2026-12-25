@@ -21,7 +21,7 @@ from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
 from src.core.version import APP_VERSION
 from src.processors.subtitle_translator import TARGET_LANGUAGES
 from src.services.llm_api_service import LLMAPIService, LLM_PROVIDERS
-from src.services.local_llm import MODEL_LABEL
+from src.services.local_llm import list_builtin_models, resolve_model_id
 
 # Kích thước chuẩn chung cho các ô nhập / combobox / nút ở cột phải để thẳng trục dọc
 CONTROL_W = T.SETTINGS_CONTROL_W
@@ -793,9 +793,12 @@ class SystemSettingsDialog(QDialog):
         for code, label in TARGET_LANGUAGES:
             self.cmb_tr_language.addItem(label, code)
         self.cmb_tr_engine = QComboBox()
-        self.cmb_tr_engine.addItem(f"Trên máy này ({MODEL_LABEL})", "builtin")
+        for spec in list_builtin_models():
+            item_data = "builtin" if spec["id"] == "gemma-4-e2b" else f"builtin:{spec['id']}"
+            self.cmb_tr_engine.addItem(f"Trên máy này ({spec['label']})", item_data)
         self.cmb_tr_engine.addItem("Nhà cung cấp LLM ở trên", "provider")
         self.btn_tr_download = ModelDownloadButton()
+        self.cmb_tr_engine.currentIndexChanged.connect(self._on_translate_engine_changed)
         engine_box = QWidget()
         engine_box.setFixedWidth(CONTROL_W)
         engine_lay = QHBoxLayout(engine_box)
@@ -806,11 +809,24 @@ class SystemSettingsDialog(QDialog):
         self.cmb_tr_output = QComboBox()
         self.cmb_tr_output.addItem("Thay ngay trong kịch bản", "replace")
         self.cmb_tr_output.addItem("Lưu thành tệp SRT mới", "srt")
-        self._add_group(lay, "Dịch phụ đề", [
+        self.chk_spellcheck = AppleSwitch()
+        self._add_group(lay, "Dịch & Chính tả", [
             self._row("Dịch sang", "Lệnh dịch trong menu chạy thẳng theo các lựa chọn này.", self.cmb_tr_language),
             self._row("Dịch bằng", "Trên máy này: chạy không cần mạng, bấm nút tròn để tải model trước.", engine_box),
             self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z.", self.cmb_tr_output),
+            self._row("Sửa chính tả (AI)", "Bật/tắt lệnh Sửa chính tả khi bôi đen hoặc toàn bộ kịch bản.", self.chk_spellcheck),
         ])
+
+    def _on_translate_engine_changed(self) -> None:
+        if not hasattr(self, "btn_tr_download") or not hasattr(self, "cmb_tr_engine"):
+            return
+        val = str(self.cmb_tr_engine.currentData() or "builtin")
+        if val == "builtin":
+            self.btn_tr_download.set_model_id("gemma-4-e2b", enabled=True)
+        elif val.startswith("builtin:"):
+            self.btn_tr_download.set_model_id(val.split(":", 1)[1], enabled=True)
+        else:
+            self.btn_tr_download.set_model_id(None, enabled=False)
 
     def _llm_config_base_dir(self) -> str:
         return self._llm_base_dir or self.manager.base_dir
@@ -1356,10 +1372,18 @@ class SystemSettingsDialog(QDialog):
         elif idx == AI_PAGE_INDEX:
             self.txt_model_dir.setText(cfg.custom_models_dir)
             self._load_llm_config()
+            b_mid = resolve_model_id(getattr(cfg, "translate_builtin_model", None))
+            engine_val = (
+                "provider"
+                if cfg.translate_engine == "provider"
+                else ("builtin" if b_mid == "gemma-4-e2b" else f"builtin:{b_mid}")
+            )
             for combo, value in ((self.cmb_tr_language, cfg.translate_language),
-                                 (self.cmb_tr_engine, cfg.translate_engine),
+                                 (self.cmb_tr_engine, engine_val),
                                  (self.cmb_tr_output, cfg.translate_output)):
                 combo.setCurrentIndex(max(0, combo.findData(value)))
+            self.chk_spellcheck.setChecked(bool(getattr(cfg, "enable_spellcheck", True)))
+            self._on_translate_engine_changed()
         elif idx == RECHUNK_PAGE_INDEX:
             rc = self.manager.get_rechunk_config(
                 has_audio=True,
@@ -1603,8 +1627,17 @@ class SystemSettingsDialog(QDialog):
         if self._page_built[AI_PAGE_INDEX]:
             cfg.custom_models_dir = self.txt_model_dir.text().strip()
             cfg.translate_language = self.cmb_tr_language.currentData()
-            cfg.translate_engine = self.cmb_tr_engine.currentData()
+            eng_data = str(self.cmb_tr_engine.currentData() or "builtin")
+            if eng_data == "builtin":
+                cfg.translate_engine = "builtin"
+                cfg.translate_builtin_model = "gemma-4-e2b"
+            elif eng_data.startswith("builtin:"):
+                cfg.translate_engine = "builtin"
+                cfg.translate_builtin_model = resolve_model_id(eng_data.split(":", 1)[1])
+            else:
+                cfg.translate_engine = "provider"
             cfg.translate_output = self.cmb_tr_output.currentData()
+            cfg.enable_spellcheck = self.chk_spellcheck.isChecked()
         if self._page_built[RECHUNK_PAGE_INDEX]:
             mode_map = {0: "smart", 1: "text", 2: "llm"}
             rc_mode = mode_map.get(self.rc_mode_group.checkedId(), "smart")

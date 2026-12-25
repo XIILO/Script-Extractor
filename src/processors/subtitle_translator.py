@@ -72,14 +72,28 @@ def _keep_two_lines(source: str, translated: str) -> str:
     return f"{translated[:cut]}\n{translated[cut + 1:]}"
 
 
-def translate_texts(
+def _build_spellcheck_prompt(lines: List[str], context: List[str]) -> str:
+    parts = [
+        f"Sửa lỗi chính tả, dấu thanh, lỗi đánh máy và dấu câu cho {len(lines)} câu phụ đề sau.",
+        "- Trả về đúng số dòng, mỗi dòng dạng 'số. câu đã sửa', không thêm lời dẫn hay giải thích.",
+        "- Giữ nguyên ngôn ngữ gốc, nghĩa gốc và văn phong nói (tuyệt đối KHÔNG dịch sang ngôn ngữ khác).",
+        "- Không gộp, không tách, không bỏ câu nào; câu nào đã đúng chính tả thì chép lại nguyên văn.",
+    ]
+    if context:
+        parts.append("\nCâu ngay trước (chỉ để hiểu ngữ cảnh, KHÔNG sửa lại):\n" + "\n".join(context))
+    parts.append("\nCần kiểm tra chính tả:\n" + "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1)))
+    return "\n".join(parts)
+
+
+def _run_line_batches(
     texts: List[str],
-    language: str,
+    prompt_builder: Callable[[List[str], List[str]], str],
     ask: Callable[[str], str],
     on_progress: Optional[Callable[[int, int], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    empty_error_msg: str = "Model không trả về kết quả nào. Hãy thử model khác trong Cài đặt ▸ Cấu hình AI.",
 ) -> TranslationResult:
-    """`ask(prompt) -> trả lời`. Câu thiếu trong cụm được hỏi lại riêng một lần; vẫn thiếu thì giữ chữ gốc và báo."""
+    """Chạy LLM theo cụm giữ đúng số lượng câu; câu thiếu hỏi lại 1 lần, vẫn thiếu thì giữ nguyên chữ gốc."""
     flat = [" ".join(t.split()) for t in texts]
     out = list(texts)
     failed: List[int] = []
@@ -91,7 +105,7 @@ def translate_texts(
         first = indices[0]
         context = [t for t in flat[max(0, first - CONTEXT_LINES):first] if t]
         try:
-            reply = ask(_build_prompt([flat[i] for i in indices], context, language))
+            reply = ask(prompt_builder([flat[i] for i in indices], context))
         except Exception as ex:
             # Hủy giữa lượt làm đứt kết nối tới model: đó là hủy, không phải lỗi
             if cancel_event is not None and cancel_event.is_set():
@@ -113,5 +127,40 @@ def translate_texts(
     if cancel_event is not None and cancel_event.is_set():
         raise TranslationCancelled()
     if todo and len(failed) == len(todo):
-        raise RuntimeError("Model không trả về câu dịch nào. Hãy thử model khác trong Cài đặt ▸ Cấu hình AI.")
+        raise RuntimeError(empty_error_msg)
     return TranslationResult(out, failed)
+
+
+def translate_texts(
+    texts: List[str],
+    language: str,
+    ask: Callable[[str], str],
+    on_progress: Optional[Callable[[int, int], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> TranslationResult:
+    """`ask(prompt) -> trả lời`. Câu thiếu trong cụm được hỏi lại riêng một lần; vẫn thiếu thì giữ chữ gốc và báo."""
+    return _run_line_batches(
+        texts,
+        lambda lines, ctx: _build_prompt(lines, ctx, language),
+        ask,
+        on_progress=on_progress,
+        cancel_event=cancel_event,
+        empty_error_msg="Model không trả về câu dịch nào. Hãy thử model khác trong Cài đặt ▸ Cấu hình AI.",
+    )
+
+
+def spellcheck_texts(
+    texts: List[str],
+    ask: Callable[[str], str],
+    on_progress: Optional[Callable[[int, int], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
+) -> TranslationResult:
+    """Sửa chính tả từng câu bằng LLM nhưng giữ nguyên ngôn ngữ gốc, số dòng và mốc thời gian."""
+    return _run_line_batches(
+        texts,
+        _build_spellcheck_prompt,
+        ask,
+        on_progress=on_progress,
+        cancel_event=cancel_event,
+        empty_error_msg="Model không trả về câu sửa chính tả nào. Hãy thử model khác trong Cài đặt ▸ Cấu hình AI.",
+    )
