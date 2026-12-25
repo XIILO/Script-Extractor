@@ -46,7 +46,8 @@ def target_language(code: str) -> tuple[str, str]:
     return next((item for item in TARGET_LANGUAGES if item[0] == code), TARGET_LANGUAGES[0])
 
 
-_LINE_RE = re.compile(r"^\s*\**(\d+)\s*[.):]\**\s*(.+?)\s*$")
+_LINE_RE = re.compile(r"^\s*\**(\d+)\s*[.):、]\**\s*(.+?)\s*$")
+_ECHOED_NUM_RE = re.compile(r"^\s*\d+\s*[.):、]\s*")
 
 
 class TranslationCancelled(Exception):
@@ -101,8 +102,9 @@ def _build_spellcheck_prompt(lines: List[str], context: List[str]) -> str:
     parts = [
         f"Sửa lỗi chính tả, dấu thanh, lỗi đánh máy và dấu câu cho {len(lines)} câu phụ đề sau.",
         "- Trả về đúng số dòng, mỗi dòng dạng 'số. câu đã sửa', không thêm lời dẫn hay giải thích.",
+        "- Chỉ viết số thứ tự một lần ở đầu dòng, KHÔNG lặp lại số thứ tự vào nội dung câu.",
         "- Giữ nguyên ngôn ngữ gốc, nghĩa gốc và văn phong nói (tuyệt đối KHÔNG dịch sang ngôn ngữ khác).",
-        "- Không gộp, không tách, không bỏ câu nào; câu nào đã đúng chính tả thì chép lại nguyên văn.",
+        "- Không gộp, không tách, không bỏ câu nào; câu nào đã đúng chính tả thì giữ nguyên nội dung câu đó.",
     ]
     if context:
         parts.append("\nCâu ngay trước (chỉ để hiểu ngữ cảnh, KHÔNG sửa lại):\n" + "\n".join(context))
@@ -144,6 +146,12 @@ def _run_line_batches(
         for i in batch:
             text = got.get(i) or _ask([i]).get(i)
             if text:
+                if not _ECHOED_NUM_RE.match(flat[i]):
+                    while _ECHOED_NUM_RE.match(text):
+                        stripped = _ECHOED_NUM_RE.sub("", text, count=1).strip()
+                        if not stripped:
+                            break
+                        text = stripped
                 out[i] = _keep_two_lines(texts[i], text)
             else:
                 failed.append(i)

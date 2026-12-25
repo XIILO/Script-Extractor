@@ -1021,3 +1021,14 @@ def test_translation_styles_custom_and_new_track_output(tmp_path, monkeypatch):
     finally:
         mgr.config_path = orig_path
         mgr.settings = orig_settings
+
+
+def test_spellcheck_strips_echoed_line_numbers_from_llm():
+    from src.processors.subtitle_translator import spellcheck_texts
+
+    # Model nhỏ lặp lại số thứ tự ("1. 1. 我每天...") khi gốc không có số
+    res = spellcheck_texts(
+        ["我每天早上七点起床,", "1. Bước một giữ nguyên"],
+        lambda _p: "1. 1. 我每天早上七点起床,\n2. 1. Bước một giữ nguyên",
+    )
+    assert res.texts == ["我每天早上七点起床,", "1. Bước một giữ nguyên"]
