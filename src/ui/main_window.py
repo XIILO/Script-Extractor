@@ -2314,6 +2314,10 @@ class AppWindow(QMainWindow):
             self.translate_subtitles(None if target_indices is None else
                                      {panel._clean_to_full_block_index(int(i)) for i in target_indices})
             return
+        elif action == "spellcheck":
+            self.spellcheck_subtitles(None if target_indices is None else
+                                      {panel._clean_to_full_block_index(int(i)) for i in target_indices})
+            return
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
             mode_map = {"case_lower": "lower", "case_sentence": "sentence", "case_title": "title", "case_upper": "upper"}
             panel._apply_case_transform(mode_map[action], target_indices=target_indices, scope_label=scope_info)

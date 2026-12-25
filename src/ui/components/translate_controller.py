@@ -130,15 +130,16 @@ class TranslateController(QObject):
                    if changes else "Chính tả các câu đã chuẩn, không cần sửa")
         else:
             msg = f"Đã dịch {len(changes)} câu (Ctrl+Z để hoàn tác)"
-        self._report(result, indices, msg)
+        self._report(result, indices, msg, is_spellcheck=is_spellcheck)
 
     @staticmethod
-    def _report(result, indices: list[int], message: str) -> None:
+    def _report(result, indices: list[int], message: str, *, is_spellcheck: bool = False) -> None:
         if not result.failed:
             event_bus.notify.emit("success", f"{message}.", 5000)
             return
         shown = ", ".join(str(indices[k] + 1) for k in result.failed[:8]) + ("..." if len(result.failed) > 8 else "")
-        event_bus.notify.emit("warning", f"{message}. {len(result.failed)} câu chưa dịch được (câu {shown}).", 7000)
+        verb = "chưa sửa chính tả được" if is_spellcheck else "chưa dịch được"
+        event_bus.notify.emit("warning", f"{message}. {len(result.failed)} câu {verb} (câu {shown}).", 7000)
 
     def _confirm_download(self, model_id: str | None = None, *, is_spellcheck: bool = False) -> bool:
         spec = local_llm.get_model_spec(model_id)
@@ -223,9 +224,11 @@ class TranslateController(QObject):
         def _failed(err: Exception) -> None:
             _cleanup()
             if getattr(err, "is_cancellation", False):
-                event_bus.notify.emit("info", "Đã dừng dịch, không có gì thay đổi.", 3000)
+                msg = "Đã dừng sửa chính tả, không có gì thay đổi." if is_spellcheck else "Đã dừng dịch, không có gì thay đổi."
+                event_bus.notify.emit("info", msg, 3000)
             else:
-                event_bus.notify.emit("error", f"Không dịch được: {err}", 6000)
+                prefix = "Không sửa chính tả được" if is_spellcheck else "Không dịch được"
+                event_bus.notify.emit("error", f"{prefix}: {err}", 6000)
 
         run_in_background(_worker, _done, _failed)
         dlg.show()

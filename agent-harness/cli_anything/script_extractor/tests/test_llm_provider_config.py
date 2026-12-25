@@ -915,3 +915,18 @@ def test_local_llm_runtime_tuning_and_settings_ui(tmp_path, monkeypatch):
     finally:
         mgr.config_path = orig_path
         mgr.settings = orig_settings
+
+
+def test_timeline_caption_action_dispatches_spellcheck():
+    from types import SimpleNamespace
+    from src.ui.main_window import AppWindow
+
+    called = []
+    fake_win = SimpleNamespace(
+        _is_ai_busy=lambda: False,
+        script_editor_panel=SimpleNamespace(_clean_to_full_block_index=lambda i: i + 1),
+        spellcheck_subtitles=lambda idxs: called.append(idxs),
+    )
+    AppWindow._on_timeline_caption_action(fake_win, "spellcheck", {0, 2}, "selected")
+    AppWindow._on_timeline_caption_action(fake_win, "spellcheck", None, "all")
+    assert called == [{1, 3}, None]
