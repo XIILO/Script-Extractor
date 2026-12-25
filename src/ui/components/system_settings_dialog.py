@@ -19,7 +19,11 @@ from src.ui.components.update_controller import UpdateController
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS, DEFAULT_LOCAL_LLM_CONFIG
 from src.core.version import APP_VERSION
-from src.processors.subtitle_translator import TARGET_LANGUAGES
+from src.processors.subtitle_translator import (
+    BUILTIN_TRANSLATION_STYLES,
+    TARGET_LANGUAGES,
+    resolve_translation_style,
+)
 from src.services.llm_api_service import LLMAPIService, LLM_PROVIDERS
 from src.services import local_llm
 from src.services.local_llm import list_builtin_models, resolve_model_id
@@ -793,6 +797,29 @@ class SystemSettingsDialog(QDialog):
         self.cmb_tr_language = QComboBox()
         for code, label in TARGET_LANGUAGES:
             self.cmb_tr_language.addItem(label, code)
+        self._custom_translation_styles: list[dict[str, str]] = []
+        self.cmb_tr_style = QComboBox()
+        self.btn_add_tr_style = QPushButton("+")
+        self.btn_add_tr_style.setFixedSize(28, CONTROL_H)
+        self.btn_add_tr_style.setCursor(Qt.PointingHandCursor)
+        self.btn_add_tr_style.setToolTip("Thêm phong cách dịch mới")
+        self.btn_add_tr_style.clicked.connect(self._on_add_tr_style)
+        self.btn_del_tr_style = QPushButton("Xoá")
+        self.btn_del_tr_style.setFixedSize(44, CONTROL_H)
+        self.btn_del_tr_style.setCursor(Qt.PointingHandCursor)
+        self.btn_del_tr_style.setToolTip("Xoá phong cách dịch tự thêm đang chọn")
+        self.btn_del_tr_style.clicked.connect(self._on_del_tr_style)
+        self.cmb_tr_style.currentIndexChanged.connect(self._on_tr_style_changed)
+        style_box = QWidget()
+        style_box.setFixedWidth(CONTROL_W)
+        style_lay = QHBoxLayout(style_box)
+        style_lay.setContentsMargins(0, 0, 0, 0)
+        style_lay.setSpacing(6)
+        style_lay.addWidget(self.cmb_tr_style, 1)
+        style_lay.addWidget(self.btn_add_tr_style)
+        style_lay.addWidget(self.btn_del_tr_style)
+        self._reload_tr_styles("natural")
+
         self.cmb_tr_engine = QComboBox()
         for spec in list_builtin_models():
             item_data = "builtin" if spec["id"] == "gemma-4-e2b" else f"builtin:{spec['id']}"
@@ -809,12 +836,14 @@ class SystemSettingsDialog(QDialog):
         engine_lay.addWidget(self.btn_tr_download)
         self.cmb_tr_output = QComboBox()
         self.cmb_tr_output.addItem("Thay ngay trong kịch bản", "replace")
+        self.cmb_tr_output.addItem("Tạo track phụ đề mới (C2, C3...)", "new_track")
         self.cmb_tr_output.addItem("Lưu thành tệp SRT mới", "srt")
         self.chk_spellcheck = AppleSwitch()
         self._add_group(lay, "Dịch & Chính tả", [
             self._row("Dịch sang", "Lệnh dịch trong menu chạy thẳng theo các lựa chọn này.", self.cmb_tr_language),
+            self._row("Phong cách dịch", "Chọn giọng văn dịch hoặc bấm + để tự thêm phong cách riêng.", style_box),
             self._row("Dịch bằng", "Trên máy này: chạy không cần mạng, bấm nút tròn để tải model trước.", engine_box),
-            self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z.", self.cmb_tr_output),
+            self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z; Track mới giữ nguyên bản gốc.", self.cmb_tr_output),
             self._row("Sửa chính tả (AI)", "Bật/tắt lệnh Sửa chính tả khi bôi đen hoặc toàn bộ kịch bản.", self.chk_spellcheck),
         ])
 
@@ -878,6 +907,79 @@ class SystemSettingsDialog(QDialog):
             self._row("Batch size (-b)", "Kích thước lô logic khi xử lý prompt đầu vào.", self.cmb_llm_batch),
             self._row("Micro-batch (-ub)", "Kích thước lô vật lý mỗi bước tính toán (<= Batch size).", self.cmb_llm_ubatch),
         ])
+
+    def _reload_tr_styles(self, selected_id: str | None = None) -> None:
+        if not hasattr(self, "cmb_tr_style"):
+            return
+        cur = selected_id if selected_id is not None else str(self.cmb_tr_style.currentData() or "natural")
+        self.cmb_tr_style.blockSignals(True)
+        self.cmb_tr_style.clear()
+        for sid, label, instr in BUILTIN_TRANSLATION_STYLES:
+            self.cmb_tr_style.addItem(label, sid)
+            self.cmb_tr_style.setItemData(self.cmb_tr_style.count() - 1, instr, Qt.ToolTipRole)
+        for item in self._custom_translation_styles:
+            self.cmb_tr_style.addItem(f"{item['name']} (Tuỳ chỉnh)", item["id"])
+            self.cmb_tr_style.setItemData(self.cmb_tr_style.count() - 1, item["instruction"], Qt.ToolTipRole)
+        idx = self.cmb_tr_style.findData(cur)
+        self.cmb_tr_style.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cmb_tr_style.blockSignals(False)
+        self._on_tr_style_changed()
+
+    def _on_tr_style_changed(self) -> None:
+        if not hasattr(self, "btn_del_tr_style") or not hasattr(self, "cmb_tr_style"):
+            return
+        sid = str(self.cmb_tr_style.currentData() or "natural")
+        is_custom = any(item.get("id") == sid for item in self._custom_translation_styles)
+        self.btn_del_tr_style.setEnabled(is_custom)
+        tip = self.cmb_tr_style.currentData(Qt.ToolTipRole) or ""
+        self.cmb_tr_style.setToolTip(str(tip))
+
+    def _on_add_tr_style(self) -> None:
+        from PySide6.QtWidgets import QDialogButtonBox
+        import re as _re
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Thêm phong cách dịch")
+        dlg.setMinimumWidth(380)
+        form = QVBoxLayout(dlg)
+        form.setSpacing(10)
+        lbl_name = QLabel("Tên phong cách:", dlg)
+        txt_name = QLineEdit(dlg)
+        txt_name.setPlaceholderText("VD: Review công nghệ, Kể chuyện đêm khuya...")
+        lbl_instr = QLabel("Mô tả / Chỉ dẫn cho AI:", dlg)
+        txt_instr = QLineEdit(dlg)
+        txt_instr.setPlaceholderText("VD: Dùng văn phong sắc sảo, giữ nguyên thuật ngữ tiếng Anh.")
+        form.addWidget(lbl_name)
+        form.addWidget(txt_name)
+        form.addWidget(lbl_instr)
+        form.addWidget(txt_instr)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg)
+        btns.button(QDialogButtonBox.Ok).setText("Thêm")
+        btns.button(QDialogButtonBox.Cancel).setText("Huỷ")
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        form.addWidget(btns)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        name = txt_name.text().strip()
+        instr = txt_instr.text().strip()
+        if not name or not instr:
+            QMessageBox.warning(self, "Thiếu thông tin", "Vui lòng nhập cả Tên phong cách và Chỉ dẫn cho AI.")
+            return
+        slug = _re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "style"
+        existing = {s["id"] for s in self._custom_translation_styles} | {s[0] for s in BUILTIN_TRANSLATION_STYLES}
+        sid = f"custom_{slug}"
+        n = 2
+        while sid in existing:
+            sid = f"custom_{slug}_{n}"
+            n += 1
+        self._custom_translation_styles.append({"id": sid, "name": name, "instruction": instr})
+        self._reload_tr_styles(sid)
+
+    def _on_del_tr_style(self) -> None:
+        sid = str(self.cmb_tr_style.currentData() or "")
+        self._custom_translation_styles = [s for s in self._custom_translation_styles if s.get("id") != sid]
+        self._reload_tr_styles("natural")
 
     def _on_translate_engine_changed(self) -> None:
         if not hasattr(self, "btn_tr_download") or not hasattr(self, "cmb_tr_engine"):
@@ -1445,6 +1547,14 @@ class SystemSettingsDialog(QDialog):
                                  (self.cmb_tr_output, cfg.translate_output)):
                 combo.setCurrentIndex(max(0, combo.findData(value)))
             self.chk_spellcheck.setChecked(bool(getattr(cfg, "enable_spellcheck", True)))
+            self._custom_translation_styles = list(
+                self.manager._coerce("custom_translation_styles", getattr(cfg, "custom_translation_styles", []))
+            )
+            resolved_style_id, _, _ = resolve_translation_style(
+                getattr(cfg, "translate_style", "natural"),
+                self._custom_translation_styles,
+            )
+            self._reload_tr_styles(resolved_style_id)
             lcfg = self.manager._coerce("local_llm_config", getattr(cfg, "local_llm_config", DEFAULT_LOCAL_LLM_CONFIG))
             for combo, val in (
                 (self.cmb_llm_gpu_mode, lcfg.get("gpu_mode", "auto")),
@@ -1713,6 +1823,10 @@ class SystemSettingsDialog(QDialog):
             else:
                 cfg.translate_engine = "provider"
             cfg.translate_output = self.cmb_tr_output.currentData()
+            cfg.custom_translation_styles = self.manager._coerce(
+                "custom_translation_styles", self._custom_translation_styles
+            )
+            cfg.translate_style = str(self.cmb_tr_style.currentData() or "natural")
             cfg.enable_spellcheck = self.chk_spellcheck.isChecked()
             prev_lcfg = dict(getattr(cfg, "local_llm_config", {}) or {})
             new_lcfg = self.manager._coerce("local_llm_config", {

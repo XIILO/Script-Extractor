@@ -930,3 +930,94 @@ def test_timeline_caption_action_dispatches_spellcheck():
     AppWindow._on_timeline_caption_action(fake_win, "spellcheck", {0, 2}, "selected")
     AppWindow._on_timeline_caption_action(fake_win, "spellcheck", None, "all")
     assert called == [{1, 3}, None]
+
+
+def test_translation_styles_custom_and_new_track_output(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QObject
+    from PySide6.QtWidgets import QApplication
+    from src.core.sequence import Sequence
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.core.types import SubtitleBlock
+    from src.processors.subtitle_translator import (
+        BUILTIN_TRANSLATION_STYLES,
+        TranslationResult,
+        resolve_translation_style,
+        translate_texts,
+    )
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+    from src.ui.components.translate_controller import TranslateController
+
+    # 1. Preset & custom style được đưa vào prompt dịch
+    assert len(BUILTIN_TRANSLATION_STYLES) >= 4
+    custom = [{"id": "custom_tech", "name": "Tech", "instruction": "Giữ nguyên thuật ngữ AI."}]
+    sid, name, instr = resolve_translation_style("custom_tech", custom)
+    assert (sid, name, instr) == ("custom_tech", "Tech", "Giữ nguyên thuật ngữ AI.")
+
+    seen_prompts = []
+    res = translate_texts(
+        ["Hello world"], "Tiếng Việt",
+        lambda p: (seen_prompts.append(p) or "1. Xin chào thế giới"),
+        style_instruction=instr,
+    )
+    assert res.texts == ["Xin chào thế giới"]
+    assert "Giữ nguyên thuật ngữ AI." in seen_prompts[0]
+
+    # 2. Cài đặt hiển thị phong cách dịch, cho phép lưu custom style và chọn new_track ở combobox Kết quả
+    QApplication.instance() or QApplication([])
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    try:
+        mgr.config_path = str(tmp_path / "settings.json")
+        mgr.settings = SystemSettings()
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            assert dlg.cmb_tr_output.findData("new_track") >= 0
+            dlg._custom_translation_styles.append(custom[0])
+            dlg._reload_tr_styles("custom_tech")
+            dlg.cmb_tr_output.setCurrentIndex(dlg.cmb_tr_output.findData("new_track"))
+            dlg._action_save()
+            assert mgr.settings.translate_style == "custom_tech"
+            assert mgr.settings.custom_translation_styles == custom
+            assert mgr.settings.translate_output == "new_track"
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+
+        # 3. TranslateController tạo track phụ đề mới khi translate_output == 'new_track'
+        seq = Sequence("T")
+        c1 = seq.active_caption_track
+        src_blocks = [SubtitleBlock.from_seconds(0, 2, "Hello world")]
+        c1.subtitle_blocks = list(src_blocks)
+        focused = []
+        refreshed = []
+
+        class _FakeSig:
+            def emit(self):
+                refreshed.append("sig")
+
+        fake_canvas = SimpleNamespace(
+            sequence=seq,
+            add_track=lambda k: seq.add_track(k),
+            refresh_layout=lambda: refreshed.append("layout"),
+            track_state_changed=_FakeSig(),
+            update=lambda: refreshed.append("update"),
+        )
+        fake_win = QObject()
+        fake_win.script_editor_panel = SimpleNamespace(
+            vm=SimpleNamespace(blocks=src_blocks, current_file_path=""),
+            commit_pending_edits=lambda: None,
+        )
+        fake_win.media_studio = SimpleNamespace(audio_station=SimpleNamespace(timeline_canvas=fake_canvas))
+        fake_win._on_caption_track_focused = lambda tr: focused.append(tr.name)
+
+        ctrl = TranslateController(fake_win)
+        ctrl._create_new_caption_track([0], [("00:00:00,000", "00:00:02,000", "Hello world")],
+                                       TranslationResult(["Xin chào thế giới"]), "vi", "Tiếng Việt")
+        assert len([t for t in seq.tracks if t.kind == "caption"]) == 2
+        assert focused == ["C2"]
+        assert seq.active_caption_track.subtitle_blocks[0].text == "Xin chào thế giới"
+        assert c1.subtitle_blocks[0].text == "Hello world"
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings

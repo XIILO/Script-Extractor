@@ -17,6 +17,29 @@ TARGET_LANGUAGES = (
     ("fr", "Tiếng Pháp"), ("de", "Tiếng Đức"), ("es", "Tiếng Tây Ban Nha"), ("th", "Tiếng Thái"),
 )
 
+BUILTIN_TRANSLATION_STYLES = (
+    ("natural", "Tự nhiên (Lời nói)", "Tự nhiên như lời nói hằng ngày, trôi chảy, dễ nghe."),
+    ("formal", "Trang trọng / Lịch sự", "Trang trọng, lịch sự, dùng từ chuẩn mực phù hợp thuyết trình hoặc tài liệu."),
+    ("concise", "Ngắn gọn (TikTok / Reels)", "Ngắn gọn, súc tích, ưu tiên câu ngắn dễ đọc nhanh trên màn hình dọc."),
+    ("humorous", "Hài hước / Bắt trend", "Trẻ trung, dí dỏm, tự nhiên kiểu mạng xã hội nhưng không làm sai nghĩa gốc."),
+    ("educational", "Giảng dạy / Lớp học", "Rõ ràng, sư phạm, giữ nguyên thuật ngữ hoặc từ tiếng Anh đang được giảng giải."),
+)
+
+
+def resolve_translation_style(style_id: str | None, custom_styles: Optional[List[dict]] = None) -> tuple[str, str, str]:
+    """Trả về (id, tên, chỉ dẫn) của phong cách dịch; không khớp thì về mặc định 'natural'."""
+    key = (style_id or "").strip()
+    for sid, label, instruction in BUILTIN_TRANSLATION_STYLES:
+        if sid == key:
+            return sid, label, instruction
+    for item in (custom_styles or []):
+        if isinstance(item, dict) and str(item.get("id", "")).strip() == key:
+            name = str(item.get("name", "")).strip()
+            instr = str(item.get("instruction", "")).strip()
+            if name and instr:
+                return key, name, instr
+    return BUILTIN_TRANSLATION_STYLES[0]
+
 
 def target_language(code: str) -> tuple[str, str]:
     """(mã, tên) ngôn ngữ đích; mã lạ (sửa tay tệp cài đặt) thì về ngôn ngữ đầu danh sách."""
@@ -37,9 +60,11 @@ class TranslationResult:
     failed: List[int] = field(default_factory=list)
 
 
-def _build_prompt(lines: List[str], context: List[str], language: str) -> str:
+def _build_prompt(lines: List[str], context: List[str], language: str, style_instruction: str = "") -> str:
+    style_note = (style_instruction or "").strip() or "tự nhiên như lời nói."
     parts = [
-        f"Dịch {len(lines)} câu phụ đề sau sang {language}, tự nhiên như lời nói.",
+        f"Dịch {len(lines)} câu phụ đề sau sang {language}.",
+        f"- Phong cách dịch: {style_note}",
         "- Trả về đúng số dòng, mỗi dòng dạng 'số. bản dịch', không thêm lời dẫn hay giải thích.",
         "- Không gộp, không tách, không bỏ câu nào, kể cả câu cụt vì câu sau nói tiếp.",
         f"- Câu đã là {language} thì chép lại nguyên văn.",
@@ -137,11 +162,12 @@ def translate_texts(
     ask: Callable[[str], str],
     on_progress: Optional[Callable[[int, int], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    style_instruction: str = "",
 ) -> TranslationResult:
     """`ask(prompt) -> trả lời`. Câu thiếu trong cụm được hỏi lại riêng một lần; vẫn thiếu thì giữ chữ gốc và báo."""
     return _run_line_batches(
         texts,
-        lambda lines, ctx: _build_prompt(lines, ctx, language),
+        lambda lines, ctx: _build_prompt(lines, ctx, language, style_instruction=style_instruction),
         ask,
         on_progress=on_progress,
         cancel_event=cancel_event,

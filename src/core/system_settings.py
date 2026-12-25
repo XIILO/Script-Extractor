@@ -182,9 +182,11 @@ class SystemSettings:
     snap_mode: str = "out"
     # Dịch phụ đề (Cài đặt -> Cấu hình AI -> LLM): lệnh trong menu chạy thẳng theo các giá trị này
     translate_language: str = "en"        # mã trong subtitle_translator.TARGET_LANGUAGES
+    translate_style: str = "natural"      # id trong BUILTIN_TRANSLATION_STYLES hoặc custom_translation_styles
+    custom_translation_styles: List[Dict[str, str]] = field(default_factory=list)  # [{"id", "name", "instruction"}]
     translate_engine: str = "builtin"     # 'builtin' = model trên máy | 'provider' = nhà cung cấp LLM đã cấu hình
     translate_builtin_model: str = "gemma-4-e2b"  # 'gemma-4-e2b' | 'qwen3.5-4b-q4'
-    translate_output: str = "replace"     # 'replace' = thay trong kịch bản | 'srt' = lưu tệp SRT mới
+    translate_output: str = "replace"     # 'replace' | 'new_track' | 'srt'
     enable_spellcheck: bool = True        # Bật/tắt lệnh Sửa chính tả (AI) trong menu ngữ cảnh & menu Chỉnh sửa
     # Tham số tối ưu & cấu hình runtime cho LLM tích hợp (llama-server)
     local_llm_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_LOCAL_LLM_CONFIG))
@@ -379,6 +381,21 @@ class SystemSettingsManager:
             if merged.get("gpu_mode") not in ("auto", "gpu", "cpu"):
                 merged["gpu_mode"] = "auto"
             return merged
+        if key == "custom_translation_styles":
+            if not isinstance(value, list):
+                return []
+            cleaned: list[dict[str, str]] = []
+            seen_ids: set[str] = set()
+            for item in value:
+                if not isinstance(item, dict):
+                    continue
+                sid = str(item.get("id", "")).strip()
+                name = str(item.get("name", "")).strip()
+                instr = str(item.get("instruction", "")).strip()
+                if sid and name and instr and sid not in seen_ids:
+                    seen_ids.add(sid)
+                    cleaned.append({"id": sid, "name": name, "instruction": instr})
+            return cleaned
         try:
             if isinstance(default, bool):
                 return value if isinstance(value, bool) else default
@@ -387,6 +404,8 @@ class SystemSettingsManager:
                 return max(1, coerced) if key == "max_history_steps" else coerced
             if isinstance(default, str):
                 if key == "srt_drop_placement" and value not in ("ask", "from_start", "from_playhead"):
+                    return default
+                if key == "translate_output" and value not in ("replace", "new_track", "srt"):
                     return default
                 return value if isinstance(value, str) else default
             if isinstance(default, list):
