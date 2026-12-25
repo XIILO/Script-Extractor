@@ -12,6 +12,7 @@ from src.ui.icons import get_icon
 from src.ui.shortcut_engine import PowerToysKeySequenceEdit, ShortcutSearchEdit, normalize_sequence_code
 from src.ui.theme_manager import theme
 from src.ui.components.apple_switch import AppleSwitch
+from src.ui.components.model_download_button import ModelDownloadButton
 from src.ui.components.scrub_spinbox import ScrubSpinBox
 from src.ui.components.segmented_control import SegmentedControl
 from src.ui.components.update_controller import UpdateController
@@ -794,12 +795,20 @@ class SystemSettingsDialog(QDialog):
         self.cmb_tr_engine = QComboBox()
         self.cmb_tr_engine.addItem(f"Trên máy này ({MODEL_LABEL})", "builtin")
         self.cmb_tr_engine.addItem("Nhà cung cấp LLM ở trên", "provider")
+        self.btn_tr_download = ModelDownloadButton()
+        engine_box = QWidget()
+        engine_box.setFixedWidth(CONTROL_W)
+        engine_lay = QHBoxLayout(engine_box)
+        engine_lay.setContentsMargins(0, 0, 0, 0)
+        engine_lay.setSpacing(6)
+        engine_lay.addWidget(self.cmb_tr_engine, 1)
+        engine_lay.addWidget(self.btn_tr_download)
         self.cmb_tr_output = QComboBox()
         self.cmb_tr_output.addItem("Thay ngay trong kịch bản", "replace")
         self.cmb_tr_output.addItem("Lưu thành tệp SRT mới", "srt")
         self._add_group(lay, "Dịch phụ đề", [
             self._row("Dịch sang", "Lệnh dịch trong menu chạy thẳng theo các lựa chọn này.", self.cmb_tr_language),
-            self._row("Dịch bằng", "Trên máy này: chạy không cần mạng, lần đầu phải tải model.", self.cmb_tr_engine),
+            self._row("Dịch bằng", "Trên máy này: chạy không cần mạng, bấm nút tròn để tải model trước.", engine_box),
             self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z.", self.cmb_tr_output),
         ])
 

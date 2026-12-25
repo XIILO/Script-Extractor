@@ -577,6 +577,73 @@ def test_rechunk_from_menu_runs_directly_and_only_asks_when_media_missing(monkey
     assert _open(["a.wav"], True) == (1, [])  # nút trên thanh công cụ vẫn cho chọn phạm vi
 
 
+def test_model_download_button_states_and_single_download(monkeypatch):
+    """Nút tròn: tải nền có phần trăm, bấm lần nữa để dừng; đang tải thì lượt tải khác và lệnh Dịch bị từ chối."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QApplication
+    from src.core.event_bus import event_bus
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.core.types import SubtitleBlock
+    from src.services import local_llm
+    from src.ui.components import model_download_button as mdb
+    from src.ui.components import translate_controller as tc
+
+    app = QApplication.instance() or QApplication([])
+    state = {"missing": 3_500_000_000}
+    release = threading.Event()
+
+    def _fake(on_progress, cancel_event):
+        on_progress(0.42)
+        while not release.is_set():
+            if cancel_event.is_set():
+                raise local_llm.LocalLLMCancelled()
+            time.sleep(0.005)
+        state["missing"] = 0
+
+    def _wait(cond):
+        deadline = time.monotonic() + 10
+        while not cond() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.005)
+        assert cond()
+
+    monkeypatch.setattr(local_llm, "missing_bytes", lambda: state["missing"])
+    monkeypatch.setattr(local_llm, "_download_missing", _fake)
+    confirms = []
+    monkeypatch.setattr(mdb.ThemedConfirmDialog, "ask_confirm", lambda *_a, **_k: confirms.append(1) or True)
+    monkeypatch.setattr(SystemSettingsManager(), "settings", SystemSettings())
+    notes = []
+    event_bus.notify.connect(lambda level, text, _ms: notes.append((level, text)))
+
+    btn = mdb.ModelDownloadButton()
+    btn.ensurePolished()
+    assert btn.minimumSize() == btn.maximumSize() and btn.minimumWidth() == btn.minimumHeight()  # QSS không được bóp méo nút
+    assert btn.isEnabled() and "3.5 GB" in btn.toolTip()
+    btn.click()
+    _wait(lambda: btn.text() == "42")
+    with pytest.raises(RuntimeError):
+        local_llm.download()
+    vm = SimpleNamespace(blocks=[SubtitleBlock.from_seconds(0, 1, "một")])
+    ctl = tc.TranslateController(None)
+    ctl._win = SimpleNamespace(script_editor_panel=SimpleNamespace(vm=vm, commit_pending_edits=lambda: None))
+    ctl.start()
+    assert not ctl.is_busy and any("đang được tải" in text for _level, text in notes) and not confirms
+
+    btn.click()  # bấm lúc đang tải: hỏi rồi dừng
+    _wait(lambda: not btn.is_downloading)
+    assert confirms == [1] and btn.isEnabled() and btn.text() == "" and not local_llm.is_downloading()
+
+    release.set()
+    btn.click()
+    _wait(lambda: not btn.is_downloading)
+    assert not btn.isEnabled() and "Đã có" in btn.toolTip() and notes[-1][0] == "success"
+    btn.deleteLater()
+    app.processEvents()
+
+
 def test_local_llm_server_options(tmp_path, monkeypatch):
     from src.services import local_llm
     from src.services.llm_api_service import BUILTIN_TIMEOUT_SEC

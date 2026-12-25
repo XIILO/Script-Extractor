@@ -70,6 +70,9 @@ class TranslateController(QObject):
             if not rows:
                 event_bus.notify.emit("warning", "Các câu này đang khoá hoặc đang tắt nên không thay được.", 3500)
                 return
+        if builtin and local_llm.is_downloading():
+            event_bus.notify.emit("warning", f"{local_llm.MODEL_LABEL} đang được tải, xong rồi hãy dịch.", 4000)
+            return
         if builtin and not self._confirm_download():
             return
         if builtin:

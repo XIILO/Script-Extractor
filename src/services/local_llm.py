@@ -129,9 +129,25 @@ def _install_runtime(zip_path: str) -> None:
     os.replace(staging, target)
 
 
+_download_lock = threading.Lock()
+
+
+def is_downloading() -> bool:
+    return _download_lock.locked()
+
+
 def download(on_progress: Optional[Callable[[float], None]] = None,
              cancel_event: Optional[threading.Event] = None) -> None:
-    """Tải phần còn thiếu (model và/hoặc bộ chạy)."""
+    """Tải phần còn thiếu (model và/hoặc bộ chạy). Mỗi lúc chỉ một lượt: hai lượt cùng ghi một tệp .part sẽ hỏng tệp."""
+    if not _download_lock.acquire(blocking=False):
+        raise RuntimeError(f"{MODEL_LABEL} đang được tải.")
+    try:
+        _download_missing(on_progress, cancel_event)
+    finally:
+        _download_lock.release()
+
+
+def _download_missing(on_progress: Optional[Callable[[float], None]], cancel_event: Optional[threading.Event]) -> None:
     total = missing_bytes()
     if not total:
         return
@@ -275,7 +291,7 @@ def _start() -> None:
     """Gọi khi đang giữ _lock. Có GPU rời thì thử GPU trước, không được (driver cũ, thiếu VRAM) thì lùi về CPU."""
     global _proc, _endpoint
     if not is_available():
-        raise RuntimeError(f"Chưa cài model tích hợp ({MODEL_LABEL}). Mở Chỉnh sửa ▸ Kịch bản ▸ Dịch phụ đề để tải.")
+        raise RuntimeError(f"Chưa cài model tích hợp ({MODEL_LABEL}). Vào Cài đặt ▸ Cấu hình AI ▸ LLM, nhóm Dịch phụ đề để tải.")
     stop_seen = _stop_count
     for use_gpu in ((True, False) if _has_discrete_gpu() else (False,)):
         device = "GPU" if use_gpu else "CPU"
