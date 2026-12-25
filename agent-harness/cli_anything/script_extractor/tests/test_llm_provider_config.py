@@ -850,3 +850,68 @@ def test_spellcheck_settings_toggle_menu_and_controller(tmp_path, monkeypatch):
     finally:
         mgr.config_path = orig_path
         mgr.settings = orig_settings
+
+
+def test_local_llm_runtime_tuning_and_settings_ui(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.services import local_llm
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+
+    # 1. Mặc định tối ưu: KV cache q8_0, Flash Attention on, threads & threads_batch hợp lệ
+    opts = local_llm.get_runtime_options()
+    assert opts["cache_type_k"] == "q8_0"
+    assert opts["cache_type_v"] == "q8_0"
+    assert opts["flash_attn"] == "on"
+    assert opts["context_tokens"] == 8192
+    assert opts["threads"] >= 1
+    assert opts["threads_batch"] >= opts["threads"]
+
+    cmd = local_llm.build_server_command(9000, "abc", use_gpu=False, model_id="qwen3.5-4b-q4", runtime_opts=opts)
+    for flag in ("-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on", "-tb", "-b", "-ub", "-c", "8192", "-n", "2048"):
+        assert flag in cmd
+
+    # An toàn: tắt Flash Attention thì V-cache lượng tử hoá tự lùi về f16 để llama-server không lỗi
+    safe_opts = local_llm.get_runtime_options({"flash_attn": "off", "cache_type_v": "q4_0"})
+    assert safe_opts["cache_type_v"] == "f16"
+
+    # 2. Giao diện Cài đặt hiển thị, nạp và lưu cấu hình runtime LLM cục bộ
+    QApplication.instance() or QApplication([])
+    mgr = SystemSettingsManager()
+    orig_path = mgr.config_path
+    orig_settings = mgr.settings
+    try:
+        mgr.config_path = str(tmp_path / "system_settings.json")
+        mgr.settings = SystemSettings()
+        stopped = []
+        monkeypatch.setattr(local_llm, "stop", lambda: stopped.append(True))
+
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            assert dlg.cmb_llm_ctk.currentData() == "q8_0"
+            assert dlg.cmb_llm_ctv.currentData() == "q8_0"
+            assert dlg.cmb_llm_fa.currentData() == "on"
+            assert dlg.cmb_llm_ctx.currentData() == 8192
+
+            dlg.cmb_llm_gpu_mode.setCurrentIndex(dlg.cmb_llm_gpu_mode.findData("cpu"))
+            dlg.cmb_llm_ctx.setCurrentIndex(dlg.cmb_llm_ctx.findData(16384))
+            dlg.cmb_llm_ctk.setCurrentIndex(dlg.cmb_llm_ctk.findData("q4_0"))
+            dlg.cmb_llm_ctv.setCurrentIndex(dlg.cmb_llm_ctv.findData("q4_0"))
+            dlg.spin_llm_threads.setValue(6)
+            dlg.spin_llm_threads_batch.setValue(10)
+            dlg._action_save()
+
+            saved = mgr.settings.local_llm_config
+            assert saved["gpu_mode"] == "cpu"
+            assert saved["context_tokens"] == 16384
+            assert saved["cache_type_k"] == "q4_0"
+            assert saved["cache_type_v"] == "q4_0"
+            assert saved["threads"] == 6
+            assert saved["threads_batch"] == 10
+            assert stopped, "Đổi cấu hình runtime phải dừng server cũ để lần sau nạp tham số mới"
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings

@@ -142,6 +142,21 @@ DEFAULT_BLOCK_EDIT_CONFIG: Dict[str, Any] = {
 }
 
 
+DEFAULT_LOCAL_LLM_CONFIG: Dict[str, Any] = {
+    # Tối ưu mặc định cho llama-server: KV cache q8_0 + Flash Attention giảm ~50% RAM/VRAM KV và tăng tốc chú ý
+    "context_tokens": 8192,      # Cửa sổ ngữ cảnh (-c)
+    "max_reply_tokens": 2048,    # Giới hạn token trả lời (-n)
+    "cache_type_k": "q8_0",      # K cache (-ctk): f16 | q8_0 | q4_0
+    "cache_type_v": "q8_0",      # V cache (-ctv): f16 | q8_0 | q4_0
+    "flash_attn": "on",          # Flash Attention (-fa): on | auto | off
+    "threads": 0,                # Luồng sinh chữ (-t): 0 = Tự động (chừa 2 luồng UI)
+    "threads_batch": 0,          # Luồng đọc prompt (-tb): 0 = Tự động (tận dụng nhân logic)
+    "batch_size": 2048,          # Batch logic (-b)
+    "ubatch_size": 512,          # Micro-batch vật lý (-ub)
+    "gpu_mode": "auto",          # Thiết bị (-ngl): auto | gpu | cpu
+}
+
+
 @dataclass
 class SystemSettings:
     """Domain Model lưu trữ toàn bộ các cờ tính năng, tham số hệ thống và phím tắt tùy biến."""
@@ -171,6 +186,8 @@ class SystemSettings:
     translate_builtin_model: str = "gemma-4-e2b"  # 'gemma-4-e2b' | 'qwen3.5-4b-q4'
     translate_output: str = "replace"     # 'replace' = thay trong kịch bản | 'srt' = lưu tệp SRT mới
     enable_spellcheck: bool = True        # Bật/tắt lệnh Sửa chính tả (AI) trong menu ngữ cảnh & menu Chỉnh sửa
+    # Tham số tối ưu & cấu hình runtime cho LLM tích hợp (llama-server)
+    local_llm_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_LOCAL_LLM_CONFIG))
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'
     srt_drop_placement: str = "ask"
     # DEPRECATED: app chỉ còn MỘT theme sáng. Giữ khoá để bản main.py/code cũ còn đọc
@@ -332,6 +349,35 @@ class SystemSettingsManager:
             merged["split_offset_end_ms"] = max(-1000, min(2000, int(merged["split_offset_end_ms"])))
             merged["merge_offset_start_ms"] = max(-1000, min(1000, int(merged["merge_offset_start_ms"])))
             merged["merge_offset_end_ms"] = max(-1000, min(2000, int(merged["merge_offset_end_ms"])))
+            return merged
+        if key == "local_llm_config":
+            merged = dict(DEFAULT_LOCAL_LLM_CONFIG)
+            if isinstance(value, dict):
+                for lk, def_v in DEFAULT_LOCAL_LLM_CONFIG.items():
+                    if lk not in value:
+                        continue
+                    lv = value[lk]
+                    try:
+                        if isinstance(def_v, int):
+                            merged[lk] = int(lv)
+                        elif isinstance(def_v, str):
+                            merged[lk] = lv if isinstance(lv, str) else def_v
+                    except (TypeError, ValueError):
+                        pass
+            merged["context_tokens"] = max(512, min(65536, int(merged["context_tokens"])))
+            merged["max_reply_tokens"] = max(128, min(16384, int(merged["max_reply_tokens"])))
+            if merged.get("cache_type_k") not in ("f16", "q8_0", "q4_0", "bf16", "f32"):
+                merged["cache_type_k"] = "q8_0"
+            if merged.get("cache_type_v") not in ("f16", "q8_0", "q4_0", "bf16", "f32"):
+                merged["cache_type_v"] = "q8_0"
+            if merged.get("flash_attn") not in ("on", "auto", "off"):
+                merged["flash_attn"] = "on"
+            merged["threads"] = max(0, min(128, int(merged["threads"])))
+            merged["threads_batch"] = max(0, min(128, int(merged["threads_batch"])))
+            merged["batch_size"] = max(128, min(8192, int(merged["batch_size"])))
+            merged["ubatch_size"] = max(64, min(merged["batch_size"], int(merged["ubatch_size"])))
+            if merged.get("gpu_mode") not in ("auto", "gpu", "cpu"):
+                merged["gpu_mode"] = "auto"
             return merged
         try:
             if isinstance(default, bool):

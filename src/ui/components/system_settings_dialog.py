@@ -17,10 +17,11 @@ from src.ui.components.scrub_spinbox import ScrubSpinBox
 from src.ui.components.segmented_control import SegmentedControl
 from src.ui.components.update_controller import UpdateController
 from src.core.event_bus import event_bus
-from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS
+from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS, DEFAULT_LOCAL_LLM_CONFIG
 from src.core.version import APP_VERSION
 from src.processors.subtitle_translator import TARGET_LANGUAGES
 from src.services.llm_api_service import LLMAPIService, LLM_PROVIDERS
+from src.services import local_llm
 from src.services.local_llm import list_builtin_models, resolve_model_id
 
 # Kích thước chuẩn chung cho các ô nhập / combobox / nút ở cột phải để thẳng trục dọc
@@ -817,6 +818,67 @@ class SystemSettingsDialog(QDialog):
             self._row("Sửa chính tả (AI)", "Bật/tắt lệnh Sửa chính tả khi bôi đen hoặc toàn bộ kịch bản.", self.chk_spellcheck),
         ])
 
+        self.cmb_llm_gpu_mode = QComboBox()
+        self.cmb_llm_gpu_mode.addItem("Tự động (GPU rời nếu có)", "auto")
+        self.cmb_llm_gpu_mode.addItem("Ưu tiên GPU (-ngl 99)", "gpu")
+        self.cmb_llm_gpu_mode.addItem("Chỉ CPU (-ngl 0)", "cpu")
+
+        self.cmb_llm_ctx = QComboBox()
+        for ctx_v, ctx_lbl in ((2048, "2048 (Nhẹ RAM)"), (4096, "4096"), (8192, "8192 (Mặc định)"),
+                               (16384, "16384 (Kịch bản dài)"), (32768, "32768 (Rất dài)")):
+            self.cmb_llm_ctx.addItem(ctx_lbl, ctx_v)
+
+        self.cmb_llm_max_reply = QComboBox()
+        for rep_v, rep_lbl in ((512, "512"), (1024, "1024"), (2048, "2048 (Mặc định)"),
+                               (4096, "4096"), (8192, "8192")):
+            self.cmb_llm_max_reply.addItem(rep_lbl, rep_v)
+
+        self.cmb_llm_ctk = QComboBox()
+        for kv_v, kv_lbl in (("q8_0", "q8_0 (Tối ưu RAM & tốc độ)"), ("q4_0", "q4_0 (Siêu nhẹ RAM)"),
+                             ("f16", "f16 (Không nén)")):
+            self.cmb_llm_ctk.addItem(kv_lbl, kv_v)
+
+        self.cmb_llm_ctv = QComboBox()
+        for kv_v, kv_lbl in (("q8_0", "q8_0 (Tối ưu RAM & tốc độ)"), ("q4_0", "q4_0 (Siêu nhẹ RAM)"),
+                             ("f16", "f16 (Không nén)")):
+            self.cmb_llm_ctv.addItem(kv_lbl, kv_v)
+
+        self.cmb_llm_fa = QComboBox()
+        self.cmb_llm_fa.addItem("Bật (on - Khuyên dùng)", "on")
+        self.cmb_llm_fa.addItem("Tự động (auto)", "auto")
+        self.cmb_llm_fa.addItem("Tắt (off)", "off")
+
+        self.spin_llm_threads = QSpinBox()
+        self.spin_llm_threads.setRange(0, 64)
+        self.spin_llm_threads.setSpecialValueText("Tự động")
+        self.spin_llm_threads.setSuffix(" luồng")
+
+        self.spin_llm_threads_batch = QSpinBox()
+        self.spin_llm_threads_batch.setRange(0, 64)
+        self.spin_llm_threads_batch.setSpecialValueText("Tự động")
+        self.spin_llm_threads_batch.setSuffix(" luồng")
+
+        self.cmb_llm_batch = QComboBox()
+        for b_v, b_lbl in ((512, "512"), (1024, "1024"), (2048, "2048 (Mặc định)"), (4096, "4096")):
+            self.cmb_llm_batch.addItem(b_lbl, b_v)
+
+        self.cmb_llm_ubatch = QComboBox()
+        for ub_v, ub_lbl in ((256, "256"), (512, "512 (Mặc định)"), (1024, "1024")):
+            self.cmb_llm_ubatch.addItem(ub_lbl, ub_v)
+
+        self._add_group(lay, "Hiệu năng LLM cục bộ (llama.cpp)", [
+            self._row("Thiết bị chạy", "Chọn tự động dùng GPU rời, ép GPU hoặc chỉ chạy CPU.", self.cmb_llm_gpu_mode),
+            self._row("Cửa sổ ngữ cảnh (-c)", "Độ dài ngữ cảnh tối đa; lớn hơn tốn thêm RAM/VRAM.", self.cmb_llm_ctx),
+            self._row("Giới hạn trả lời (-n)", "Số token tối đa cho mỗi lượt model phản hồi.", self.cmb_llm_max_reply),
+            self._row("K Cache (-ctk)", "Nén bộ nhớ đệm Key: q8_0 giảm ~50% RAM/VRAM mà giữ chất lượng.", self.cmb_llm_ctk),
+            self._row("V Cache (-ctv)", "Nén bộ nhớ đệm Value (cần bật Flash Attention khi dùng q8_0/q4_0).", self.cmb_llm_ctv),
+            self._row("Flash Attention (-fa)", "Tăng tốc lớp chú ý và cho phép nén V Cache.", self.cmb_llm_fa),
+            self._row("Luồng sinh chữ (-t)", "0 = Tự động (chừa 2 luồng cho giao diện).", self.spin_llm_threads),
+            self._row("Luồng đọc prompt (-tb)", "0 = Tự động (tận dụng tối đa nhân logic khi nạp ngữ cảnh).", self.spin_llm_threads_batch),
+            self._row("Batch size (-b)", "Kích thước lô logic khi xử lý prompt đầu vào.", self.cmb_llm_batch),
+            self._row("Micro-batch (-ub)", "Kích thước lô vật lý mỗi bước tính toán (<= Batch size).", self.cmb_llm_ubatch),
+        ])
+
     def _on_translate_engine_changed(self) -> None:
         if not hasattr(self, "btn_tr_download") or not hasattr(self, "cmb_tr_engine"):
             return
@@ -1383,6 +1445,20 @@ class SystemSettingsDialog(QDialog):
                                  (self.cmb_tr_output, cfg.translate_output)):
                 combo.setCurrentIndex(max(0, combo.findData(value)))
             self.chk_spellcheck.setChecked(bool(getattr(cfg, "enable_spellcheck", True)))
+            lcfg = self.manager._coerce("local_llm_config", getattr(cfg, "local_llm_config", DEFAULT_LOCAL_LLM_CONFIG))
+            for combo, val in (
+                (self.cmb_llm_gpu_mode, lcfg.get("gpu_mode", "auto")),
+                (self.cmb_llm_ctx, int(lcfg.get("context_tokens", 8192))),
+                (self.cmb_llm_max_reply, int(lcfg.get("max_reply_tokens", 2048))),
+                (self.cmb_llm_ctk, lcfg.get("cache_type_k", "q8_0")),
+                (self.cmb_llm_ctv, lcfg.get("cache_type_v", "q8_0")),
+                (self.cmb_llm_fa, lcfg.get("flash_attn", "on")),
+                (self.cmb_llm_batch, int(lcfg.get("batch_size", 2048))),
+                (self.cmb_llm_ubatch, int(lcfg.get("ubatch_size", 512))),
+            ):
+                combo.setCurrentIndex(max(0, combo.findData(val)))
+            self.spin_llm_threads.setValue(int(lcfg.get("threads", 0)))
+            self.spin_llm_threads_batch.setValue(int(lcfg.get("threads_batch", 0)))
             self._on_translate_engine_changed()
         elif idx == RECHUNK_PAGE_INDEX:
             rc = self.manager.get_rechunk_config(
@@ -1638,6 +1714,22 @@ class SystemSettingsDialog(QDialog):
                 cfg.translate_engine = "provider"
             cfg.translate_output = self.cmb_tr_output.currentData()
             cfg.enable_spellcheck = self.chk_spellcheck.isChecked()
+            prev_lcfg = dict(getattr(cfg, "local_llm_config", {}) or {})
+            new_lcfg = self.manager._coerce("local_llm_config", {
+                "gpu_mode": self.cmb_llm_gpu_mode.currentData(),
+                "context_tokens": self.cmb_llm_ctx.currentData(),
+                "max_reply_tokens": self.cmb_llm_max_reply.currentData(),
+                "cache_type_k": self.cmb_llm_ctk.currentData(),
+                "cache_type_v": self.cmb_llm_ctv.currentData(),
+                "flash_attn": self.cmb_llm_fa.currentData(),
+                "threads": self.spin_llm_threads.value(),
+                "threads_batch": self.spin_llm_threads_batch.value(),
+                "batch_size": self.cmb_llm_batch.currentData(),
+                "ubatch_size": self.cmb_llm_ubatch.currentData(),
+            })
+            cfg.local_llm_config = new_lcfg
+            if new_lcfg != prev_lcfg:
+                local_llm.stop()
         if self._page_built[RECHUNK_PAGE_INDEX]:
             mode_map = {0: "smart", 1: "text", 2: "llm"}
             rc_mode = mode_map.get(self.rc_mode_group.checkedId(), "smart")

@@ -230,6 +230,7 @@ _lock = threading.Lock()
 _stop_count = 0  # tăng mỗi lần stop(): luồng đang nạp model biết mình bị dừng, không phải model hỏng
 _proc: Optional[subprocess.Popen] = None
 _running_model_id: Optional[str] = None
+_running_signature: Optional[tuple] = None
 _endpoint: tuple[str, str] = ("", "")
 _idle_timer: Optional[threading.Timer] = None
 _job_handle = None
@@ -292,19 +293,93 @@ def _thread_count() -> int:
     return min(8, max(physical_cpu_cores(), logical_cpu_cores() - 2))
 
 
-def _spawn(use_gpu: bool, model_id: str | None = None) -> tuple[subprocess.Popen, str, str]:
+def _batch_thread_count() -> int:
+    """Luồng đọc prompt/batch: tận dụng nhân logic để prefill nhanh hơn, giới hạn 16 để không nghẽn OS."""
+    return min(16, max(_thread_count(), logical_cpu_cores()))
+
+
+def get_runtime_options(overrides: dict | None = None) -> dict:
+    """Đọc cấu hình runtime llama-server từ SystemSettings và chuẩn hoá giá trị an toàn."""
+    from src.core.system_settings import DEFAULT_LOCAL_LLM_CONFIG, SystemSettingsManager
+
+    raw: dict = dict(DEFAULT_LOCAL_LLM_CONFIG)
+    try:
+        mgr = SystemSettingsManager()
+        saved = getattr(mgr.settings, "local_llm_config", None)
+        if isinstance(saved, dict):
+            raw = mgr._coerce("local_llm_config", saved)
+    except Exception:
+        pass
+    if overrides:
+        merged = dict(raw)
+        merged.update(overrides)
+        try:
+            raw = SystemSettingsManager()._coerce("local_llm_config", merged)
+        except Exception:
+            raw = merged
+
+    threads = int(raw.get("threads", 0) or 0)
+    threads_batch = int(raw.get("threads_batch", 0) or 0)
+    flash_attn = str(raw.get("flash_attn", "on") or "on")
+    cache_k = str(raw.get("cache_type_k", "q8_0") or "q8_0")
+    cache_v = str(raw.get("cache_type_v", "q8_0") or "q8_0")
+    # llama.cpp yêu cầu Flash Attention bật khi lượng tử hoá V-cache
+    if flash_attn == "off" and cache_v not in ("f16", "bf16", "f32"):
+        cache_v = "f16"
+
+    batch_size = int(raw.get("batch_size", 2048) or 2048)
+    ubatch_size = min(batch_size, int(raw.get("ubatch_size", 512) or 512))
+    return {
+        "context_tokens": int(raw.get("context_tokens", CONTEXT_TOKENS) or CONTEXT_TOKENS),
+        "max_reply_tokens": int(raw.get("max_reply_tokens", MAX_REPLY_TOKENS) or MAX_REPLY_TOKENS),
+        "cache_type_k": cache_k,
+        "cache_type_v": cache_v,
+        "flash_attn": flash_attn,
+        "threads": threads if threads > 0 else _thread_count(),
+        "threads_batch": threads_batch if threads_batch > 0 else _batch_thread_count(),
+        "batch_size": batch_size,
+        "ubatch_size": ubatch_size,
+        "gpu_mode": str(raw.get("gpu_mode", "auto") or "auto"),
+    }
+
+
+def build_server_command(port: int, key: str, use_gpu: bool, model_id: str | None = None,
+                         runtime_opts: dict | None = None) -> list[str]:
+    """Tạo danh sách tham số dòng lệnh cho llama-server với KV cache, Flash Attention, luồng và context tối ưu."""
+    opts = runtime_opts if runtime_opts is not None else get_runtime_options()
+    cmd = [
+        server_path(),
+        "-m", model_path(model_id),
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--api-key", key,
+        "-c", str(opts["context_tokens"]),
+        "-n", str(opts["max_reply_tokens"]),
+        "-np", "1",
+        "-t", str(opts["threads"]),
+        "-tb", str(opts["threads_batch"]),
+        "-b", str(opts["batch_size"]),
+        "-ub", str(opts["ubatch_size"]),
+        "-fa", str(opts["flash_attn"]),
+        "-ctk", str(opts["cache_type_k"]),
+        "-ctv", str(opts["cache_type_v"]),
+        # Bộ đệm prompt mặc định phình ~7 MB mỗi lượt gọi, tới 8 GB; ở đây mỗi lượt là một nội dung mới nên vô ích
+        "--cache-ram", "0", "--ctx-checkpoints", "0", "--no-ui", "--jinja",
+        # Gemma 4 / Qwen 3.5 mặc định viết ra cả phần suy nghĩ: chậm gấp nhiều lần và lẫn vào bản dịch
+        "--chat-template-kwargs", '{"enable_thinking":false}',
+    ]
+    cmd += ["-ngl", "99"] if use_gpu else ["-ngl", "0", "--device", "none"]
+    return cmd
+
+
+def _spawn(use_gpu: bool, model_id: str | None = None,
+           runtime_opts: dict | None = None) -> tuple[subprocess.Popen, str, str]:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     # Khóa ngẫu nhiên: trang web/chương trình khác trên máy không gọi ké được máy chủ nội bộ này
     key = secrets.token_hex(16)
-    cmd = [server_path(), "-m", model_path(model_id), "--host", "127.0.0.1", "--port", str(port), "--api-key", key,
-           "-c", str(CONTEXT_TOKENS), "-n", str(MAX_REPLY_TOKENS), "-np", "1", "-t", str(_thread_count()),
-           # Bộ đệm prompt mặc định phình ~7 MB mỗi lượt gọi, tới 8 GB; ở đây mỗi lượt là một nội dung mới nên vô ích
-           "--cache-ram", "0", "--ctx-checkpoints", "0", "--no-ui", "--jinja",
-           # Gemma 4 / Qwen 3.5 mặc định viết ra cả phần suy nghĩ: chậm gấp nhiều lần và lẫn vào bản dịch
-           "--chat-template-kwargs", '{"enable_thinking":false}']
-    cmd += ["-ngl", "99"] if use_gpu else ["-ngl", "0", "--device", "none"]
+    cmd = build_server_command(port, key, use_gpu, model_id=model_id, runtime_opts=runtime_opts)
     with open(_log_path(), "wb") as log:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                 creationflags=_CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY)
@@ -328,30 +403,42 @@ def _wait_ready(proc: subprocess.Popen, root: str) -> bool:
 
 def ensure_running(model_id: str | None = None) -> tuple[str, str]:
     """Bật model nếu chưa chạy; trả (base_url, api_key). Chặn vài giây tới vài chục giây: chỉ gọi ngoài luồng giao diện."""
-    global _proc, _running_model_id, _endpoint, _idle_timer
+    global _proc, _running_model_id, _running_signature, _endpoint, _idle_timer
     with _lock:
         if _idle_timer is not None:
             _idle_timer.cancel()
         target_id = resolve_model_id(model_id) if model_id is not None else (_running_model_id or DEFAULT_MODEL_ID)
-        if _proc is not None and _proc.poll() is None and _running_model_id not in (None, target_id):
+        opts = get_runtime_options()
+        sig = (target_id, tuple(sorted(opts.items())))
+        if _proc is not None and _proc.poll() is None and (
+            _running_model_id not in (None, target_id) or _running_signature not in (None, sig)
+        ):
             stop()
         if _proc is None or _proc.poll() is not None:
-            _start(target_id)
+            _start(target_id, opts)
         _idle_timer = threading.Timer(IDLE_STOP_SEC, stop)
         _idle_timer.daemon = True
         _idle_timer.start()
         return _endpoint
 
 
-def _start(model_id: str | None = None) -> None:
+def _start(model_id: str | None = None, runtime_opts: dict | None = None) -> None:
     """Gọi khi đang giữ _lock. Có GPU rời thì thử GPU trước, không được (driver cũ, thiếu VRAM) thì lùi về CPU."""
-    global _proc, _running_model_id, _endpoint
+    global _proc, _running_model_id, _running_signature, _endpoint
     spec = get_model_spec(model_id)
+    opts = runtime_opts if runtime_opts is not None else get_runtime_options()
     avail = is_available() if spec["id"] == DEFAULT_MODEL_ID else is_available(spec["id"])
     if not avail:
         raise RuntimeError(f"Chưa cài model tích hợp ({spec['label']}). Vào Cài đặt ▸ Cấu hình AI ▸ LLM, nhóm Dịch phụ đề để tải.")
     stop_seen = _stop_count
-    for use_gpu in ((True, False) if _has_discrete_gpu() else (False,)):
+    gpu_mode = opts.get("gpu_mode", "auto")
+    if gpu_mode == "cpu":
+        device_plan: tuple[bool, ...] = (False,)
+    elif gpu_mode == "gpu":
+        device_plan = (True, False)
+    else:
+        device_plan = (True, False) if _has_discrete_gpu() else (False,)
+    for use_gpu in device_plan:
         device = "GPU" if use_gpu else "CPU"
         t0 = time.monotonic()
         _proc, root, key = _spawn(use_gpu) if spec["id"] == DEFAULT_MODEL_ID else _spawn(use_gpu, spec["id"])
@@ -359,7 +446,12 @@ def _start(model_id: str | None = None) -> None:
         if ready:
             _endpoint = (f"{root}/v1", key)
             _running_model_id = spec["id"]
-            logger.info(f"[LLM] {spec['label']} sẵn sàng trên {device} sau {time.monotonic() - t0:.1f}s")
+            _running_signature = (spec["id"], tuple(sorted(opts.items())))
+            logger.info(
+                f"[LLM] {spec['label']} sẵn sàng trên {device} sau {time.monotonic() - t0:.1f}s "
+                f"(ctx={opts['context_tokens']}, ctk={opts['cache_type_k']}, ctv={opts['cache_type_v']}, "
+                f"fa={opts['flash_attn']}, t={opts['threads']}/{opts['threads_batch']})"
+            )
             return
         _proc.kill()
         _proc.wait()
@@ -371,9 +463,10 @@ def _start(model_id: str | None = None) -> None:
 
 def stop() -> None:
     """Tắt model, trả RAM/VRAM. Không lấy _lock: luồng giao diện gọi lúc đóng app, không được chờ model nạp xong."""
-    global _stop_count, _running_model_id
+    global _stop_count, _running_model_id, _running_signature
     _stop_count += 1
     _running_model_id = None
+    _running_signature = None
     proc = _proc
     if proc is not None and proc.poll() is None:
         proc.kill()
