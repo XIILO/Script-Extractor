@@ -9,6 +9,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
+from src.processors.text_sanitizer import TextSanitizer
+
 BATCH_SIZE = 10     # Đủ ngữ cảnh để dịch liền mạch mà model nhỏ chưa bắt đầu bỏ/gộp dòng
 CONTEXT_LINES = 2   # Câu liền trước gửi kèm để hiểu câu bị ngắt giữa chừng (không dịch lại)
 
@@ -152,7 +154,7 @@ def _run_line_batches(
                         if not stripped:
                             break
                         text = stripped
-                out[i] = _keep_two_lines(texts[i], text)
+                out[i] = TextSanitizer.normalize_cjk_punctuation(_keep_two_lines(texts[i], text))
             else:
                 failed.append(i)
         if on_progress:

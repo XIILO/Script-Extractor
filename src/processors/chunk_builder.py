@@ -211,6 +211,7 @@ class ChunkBuilder:
 
         if compact_joining:
             normalized = COMPACT_CJK_RE.sub("", normalized)
+            normalized = TextSanitizer.normalize_cjk_punctuation(normalized)
         else:
             normalized = MULTI_SPACE_RE.sub(" ", normalized).strip()
 

@@ -327,6 +327,9 @@ class AppWindow(QMainWindow):
         self.script_editor_panel.regenerate_requested.connect(self._handle_regenerate_request)
         self.script_editor_panel.rechunk_settings_requested.connect(self._open_rechunk_settings)
         self.script_editor_panel.translate_requested.connect(self.translate_subtitles)
+        self.script_editor_panel.translate_language_requested.connect(
+            lambda idxs, lang: self.translate_subtitles(idxs, language_code=lang)
+        )
         self.script_editor_panel.spellcheck_requested.connect(self.spellcheck_subtitles)
         event_bus.script_modified.connect(self._sync_primary_action_state)
         script_page = self._wrap_page(self.script_editor_panel, toolbar=self.script_editor_panel.toolbar)
@@ -2186,6 +2189,9 @@ class AppWindow(QMainWindow):
             remaining = [b for i, b in enumerate(vm.blocks) if i not in rm_set]
             vm._apply_blocks(remaining)
             src_track.subtitle_blocks = list(vm.blocks)
+        if hasattr(seq, "refresh_caption_track_language"):
+            seq.refresh_caption_track_language(src_track)
+            seq.refresh_caption_track_language(target_track)
 
         if hasattr(canvas, "_other_cap_cache"):
             canvas._other_cap_cache.clear()
@@ -2309,10 +2315,13 @@ class AppWindow(QMainWindow):
         elif action == "align_mms":
             panel._action_align_mms(target_indices=target_indices, scope_label=scope_info)
             return
-        elif action == "translate":
+        elif action == "translate" or action.startswith("translate:"):
+            lang_code = action.split(":", 1)[1] if ":" in action else None
             # Timeline không vẽ khối metadata nên chỉ số của nó phải đổi sang chỉ số trong kịch bản
-            self.translate_subtitles(None if target_indices is None else
-                                     {panel._clean_to_full_block_index(int(i)) for i in target_indices})
+            self.translate_subtitles(
+                None if target_indices is None else {panel._clean_to_full_block_index(int(i)) for i in target_indices},
+                language_code=lang_code,
+            )
             return
         elif action == "spellcheck":
             self.spellcheck_subtitles(None if target_indices is None else
@@ -2850,13 +2859,13 @@ class AppWindow(QMainWindow):
         self.queue_panel._update_control_states()
         self._sync_primary_action_state()
 
-    def translate_subtitles(self, target_indices: set[int] | None = None) -> None:
+    def translate_subtitles(self, target_indices: set[int] | None = None, language_code: str | None = None) -> None:
         """Dịch phụ đề: các khối chỉ định (menu chuột phải) hoặc toàn bộ (Chỉnh sửa ▸ Kịch bản)."""
         if self._translator is None:
             from src.ui.components.translate_controller import TranslateController
             self._translator = TranslateController(self)
             self._translator.script_changed.connect(lambda: QTimer.singleShot(0, self.timeline_history.commit))
-        self._translator.start(target_indices)
+        self._translator.start(target_indices, language_code=language_code)
 
     def spellcheck_subtitles(self, target_indices: set[int] | None = None) -> None:
         """Sửa chính tả phụ đề bằng AI: các khối bôi đen (menu chuột phải) hoặc toàn bộ (Chỉnh sửa ▸ Kịch bản)."""

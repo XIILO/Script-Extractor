@@ -47,6 +47,7 @@ def sequence_to_dict(seq: Sequence) -> dict:
     tracks = [{"kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "locked": t.locked,
                "targeted": bool(getattr(t, "targeted", True)),
                "caption_source": getattr(t, "caption_source", "") or "",
+               "caption_language": getattr(t, "caption_language", "") or "",
                "clips": [index[id(c)] for c in t.clips]} for t in seq.tracks]
     main = [seq.tracks.index(t) for t in (seq.caption_main, seq.video_main, seq.audio_main)]
     active_cap = getattr(seq, "active_caption_track", seq.caption_main)
@@ -71,7 +72,8 @@ def sequence_from_dict(data: dict) -> Sequence:
     for td in data.get("tracks", []):
         t = Track(td["kind"], td["name"], [clips[i] for i in td.get("clips", []) if 0 <= i < len(clips)],
                   bool(td.get("muted")), bool(td.get("hidden")), bool(td.get("locked")),
-                  bool(td.get("targeted", True)), str(td.get("caption_source") or ""))
+                  bool(td.get("targeted", True)), str(td.get("caption_source") or ""),
+                  caption_language=str(td.get("caption_language") or ""))
         tracks.append(t)
     main = data.get("main") or []
     if len(tracks) >= 3 and len(main) == 3:

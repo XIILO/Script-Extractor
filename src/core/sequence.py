@@ -33,6 +33,7 @@ class Track:
     targeted: bool = True  # Track target (Premiere): điều khiển Ctrl+1/3 và Q/E
     caption_source: str = ""  # Track phụ đề: đường dẫn file .srt/.vtt độc lập (rỗng = gắn theo lời thoại A1)
     subtitle_blocks: list = field(default_factory=list)  # Danh sách SubtitleBlock riêng của từng track phụ đề
+    caption_language: str = ""  # Mã ngôn ngữ gắn với track phụ đề (vd 'en', 'vi'...) để gom stack theo ngôn ngữ
 
 
 class Sequence:
@@ -104,6 +105,133 @@ class Sequence:
         if track is self.active_caption_track:
             self.active_caption_track = self.caption_main
         return True
+
+    @staticmethod
+    def _track_non_meta_blocks(track: Track) -> list:
+        return [
+            b for b in (getattr(track, "subtitle_blocks", None) or [])
+            if not getattr(b, "is_metadata", False) and not getattr(b, "is_header_metadata", False)
+        ]
+
+    @classmethod
+    def effective_caption_language(cls, track: Track) -> str:
+        """Xác định ngôn ngữ hiệu lực của track phụ đề từ metadata và các khối hiện có.
+
+        Trả về:
+        - mã ngôn ngữ ('en', 'vi'...) nếu track thuần một ngôn ngữ đích
+        - '' nếu track hoàn toàn trống (chưa gắn hoặc có thể tái sử dụng)
+        - '__mixed__' nếu người dùng đã trộn nhiều ngôn ngữ dịch lên cùng track
+        - '__occupied__' nếu track chứa khối gốc/thủ công chưa gắn mã ngôn ngữ
+        """
+        blocks = cls._track_non_meta_blocks(track)
+        explicit = (getattr(track, "caption_language", "") or "").strip().lower()
+        inferred_langs = {
+            b.source.split(":", 1)[1].strip().lower()
+            for b in blocks
+            if isinstance(getattr(b, "source", None), str)
+            and b.source.startswith("translate:")
+            and b.source.split(":", 1)[1].strip()
+        }
+        if not blocks:
+            return explicit
+        if len(inferred_langs) > 1:
+            return "__mixed__"
+        if len(inferred_langs) == 1:
+            only_lang = next(iter(inferred_langs))
+            if explicit and explicit != only_lang:
+                return "__mixed__"
+            return only_lang
+        return explicit or "__occupied__"
+
+    @classmethod
+    def refresh_caption_track_language(cls, track: Track | None) -> str:
+        """Đồng bộ caption_language trên track sau khi user kéo/thả/xoá/trộn block giữa các track."""
+        if track is None or track.kind != "caption":
+            return ""
+        eff = cls.effective_caption_language(track)
+        if not cls._track_non_meta_blocks(track):
+            track.caption_language = ""
+            return ""
+        if eff in ("__mixed__", "__occupied__"):
+            track.caption_language = ""
+            return ""
+        track.caption_language = eff
+        return eff
+
+    @classmethod
+    def _has_block_overlap(cls, blocks: list, intervals: list[tuple[int, int]], tolerance_ms: int = 20) -> bool:
+        if not blocks or not intervals:
+            return False
+        norm_new = [(int(s), max(int(s) + 1, int(e))) for s, e in intervals]
+        for b in blocks:
+            bs = int(getattr(b, "start_ms", 0))
+            be = max(bs + 1, int(getattr(b, "end_ms", bs + 1)))
+            for ns, ne in norm_new:
+                if min(be, ne) - max(bs, ns) > tolerance_ms:
+                    return True
+        return False
+
+    def resolve_translation_track(
+        self,
+        src_track: Track | None,
+        target_lang: str,
+        new_intervals: list[tuple[int, int]],
+    ) -> tuple[Track, bool]:
+        """Chọn hoặc tạo track phụ đề theo cơ chế stack theo từng ngôn ngữ:
+        - Mỗi ngôn ngữ nằm trên một lớp track trong stack.
+        - Nếu lớp track trên cùng của ngôn ngữ đích (hoặc một track trống khả dụng) chưa có bản dịch
+          chồng vào khoảng thời gian cần ghi (và không bị khoá/ẩn/không phải track nguồn), ghi thẳng vào đó.
+        - Nếu track đó đã có bản dịch ở khoảng thời gian này (hoặc bị khoá/ẩn/trộn ngôn ngữ), tạo track mới bên trên.
+        Trả về (track_đích, đã_tạo_mới).
+        """
+        lang = (target_lang or "").strip().lower()
+        cap_tracks = self.caption_tracks()  # Thứ tự từ trên xuống dưới (C3, C2, C1)
+
+        # 1. Tìm lớp trên cùng đang thuộc ngôn ngữ đích
+        top_lang_track: Track | None = None
+        for t in cap_tracks:
+            if self.effective_caption_language(t) == lang:
+                top_lang_track = t
+                break
+
+        if top_lang_track is not None:
+            blocks = self._track_non_meta_blocks(top_lang_track)
+            usable = (
+                top_lang_track is not src_track
+                and not getattr(top_lang_track, "locked", False)
+                and not getattr(top_lang_track, "hidden", False)
+                and not self._has_block_overlap(blocks, new_intervals)
+            )
+            if usable:
+                top_lang_track.caption_language = lang
+                return top_lang_track, False
+            # Đã có bản dịch trùng vùng / đang khoá / đang ẩn / là track nguồn -> tạo lớp mới bên trên
+            created = self.add_track("caption")
+            created.caption_language = lang
+            return created, True
+
+        # 2. Chưa có track nào của ngôn ngữ đích: tận dụng track trống (chưa có khối) khả dụng trên stack
+        empty_candidates = [
+            t for t in cap_tracks
+            if t is not src_track
+            and not getattr(t, "locked", False)
+            and not getattr(t, "hidden", False)
+            and not self._track_non_meta_blocks(t)
+        ]
+        # Ưu tiên track phụ trống chưa gắn nhãn trước, tránh đè C1 nếu còn track phụ khác
+        empty_candidates.sort(key=lambda t: (
+            1 if self.is_main(t) else 0,
+            1 if (getattr(t, "caption_language", "") or "").strip() else 0,
+        ))
+        if empty_candidates:
+            chosen = empty_candidates[0]
+            chosen.caption_language = lang
+            return chosen, False
+
+        # 3. Tạo track mới trên đỉnh stack phụ đề
+        created = self.add_track("caption")
+        created.caption_language = lang
+        return created, True
 
     # ---------- Clip ----------
     def all_clips(self) -> list[dict]:

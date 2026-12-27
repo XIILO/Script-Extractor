@@ -6198,6 +6198,10 @@ class TimelineTrackHeader(QWidget):
                     p.setFont(font)
                     p.setPen(theme.qcolor("text_muted"))
                     base_state = "Tắt tiếng" if track.muted else "Đã ẩn" if track.hidden else TRACK_LABEL[track.kind]
+                    if track.kind == "caption" and not track.hidden:
+                        cap_lang = (getattr(track, "caption_language", "") or "").strip().upper()
+                        if cap_lang:
+                            base_state = f"{base_state} · {cap_lang}"
                     label = f"{base_state} · Khoá" if track.locked else base_state
                     p.drawText(QRectF(6, top + 23, w - 12, 12), Qt.AlignLeft | Qt.AlignVCenter, label)
         finally:

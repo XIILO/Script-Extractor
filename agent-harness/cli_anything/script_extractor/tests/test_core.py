@@ -1971,3 +1971,7 @@ def test_cjk_reconcile_merges_standalone_punctuation_no_orphan_cues():
         assert txt not in (",", "。", "，"), f"Rơi dấu câu thành cue riêng: {txt!r}"
         assert ",," not in txt and "。。" not in txt, f"Bị nhân đôi dấu câu: {txt!r}"
         assert not txt.startswith((",", "。", "，")), f"Dấu câu nhảy lên đầu câu sau: {txt!r}"
+        assert "," not in txt, f"Dấu phẩy tiếng Trung phải là toàn chiều rộng '，': {txt!r}"
+
+    from src.processors.text_sanitizer import TextSanitizer
+    assert TextSanitizer.normalize_cjk_punctuation("我每天早上七点起床,1,000元,12:30!") == "我每天早上七点起床，1,000元，12:30！"

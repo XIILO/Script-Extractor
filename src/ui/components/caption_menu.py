@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 from PySide6.QtWidgets import QMenu
-from src.processors.subtitle_translator import target_language
+from src.processors.subtitle_translator import TARGET_LANGUAGES, target_language
 from src.ui.icons import get_icon
 from src.ui.components.menu_text import EMPTY, NEED_TWO, NO_IO, RECOMMENDED
 
@@ -138,13 +138,27 @@ def populate_caption_edit_menu(
         rechunk_sub.setEnabled(False)
     menu.addMenu(rechunk_sub)
 
+    cur_code, cur_label = target_language(translate_language)
     act_translate = menu.addAction(
         get_icon("globe", "text_secondary"),
-        f"Dịch sang {target_language(translate_language)[1]} ({smart_label})",
+        f"Dịch sang {cur_label} ({smart_label})",
         lambda: on_action("translate", smart_indices, smart_label),
     )
     if is_locked:
         act_translate.setEnabled(False)
+
+    lang_sub = QMenu(f"Dịch sang ngôn ngữ khác ({smart_label})", menu)
+    lang_sub.setIcon(get_icon("globe", "text_secondary"))
+    for code, lang_label in TARGET_LANGUAGES:
+        act_lang = lang_sub.addAction(
+            lang_label,
+            lambda _checked=False, c=code: on_action(f"translate:{c}", smart_indices, smart_label),
+        )
+        act_lang.setCheckable(True)
+        act_lang.setChecked(code == cur_code)
+    if is_locked:
+        lang_sub.setEnabled(False)
+    menu.addMenu(lang_sub)
 
     if show_spellcheck:
         act_spellcheck = menu.addAction(

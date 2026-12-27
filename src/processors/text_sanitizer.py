@@ -32,6 +32,13 @@ _PROMPT_ECHO_RE = re.compile(
 )
 
 
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff]")
+_CJK_PUNCT_MAP = {",": "，", "?": "？", "!": "！", ";": "；", ":": "："}
+_CJK_PUNCT_AFTER_RE = re.compile(r"(?<=[\u4e00-\u9fff\u3040-\u30ff])([,?!;:])")
+_CJK_PUNCT_BEFORE_RE = re.compile(r"([,?!;:])(?=[\u4e00-\u9fff\u3040-\u30ff])")
+_CJK_DIGIT_END_PUNCT_RE = re.compile(r"(?<=\d)([?!])(?=$|\s)")
+
+
 class TextSanitizer:
     """
     Service tĩnh chịu trách nhiệm dọn dẹp, chuẩn hóa và triệt tiêu ảo giác (Thread-safe & Hot-reloading).
@@ -191,4 +198,14 @@ class TextSanitizer:
         if text and text[0].isalpha():
             text = text[0].upper() + text[1:]
 
+        return text
+
+    @staticmethod
+    def normalize_cjk_punctuation(text: str) -> str:
+        """Chuẩn hoá dấu câu nửa chiều rộng (, ? ! ; :) cạnh chữ Trung/Nhật sang toàn chiều rộng (， ？ ！ ； ：)."""
+        if not text or not _CJK_CHAR_RE.search(text):
+            return text
+        text = _CJK_PUNCT_AFTER_RE.sub(lambda m: _CJK_PUNCT_MAP[m.group(1)], text)
+        text = _CJK_PUNCT_BEFORE_RE.sub(lambda m: _CJK_PUNCT_MAP[m.group(1)], text)
+        text = _CJK_DIGIT_END_PUNCT_RE.sub(lambda m: _CJK_PUNCT_MAP[m.group(1)], text)
         return text

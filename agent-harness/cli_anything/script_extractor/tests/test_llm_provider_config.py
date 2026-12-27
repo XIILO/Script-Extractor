@@ -1031,4 +1031,110 @@ def test_spellcheck_strips_echoed_line_numbers_from_llm():
         ["我每天早上七点起床,", "1. Bước một giữ nguyên"],
         lambda _p: "1. 1. 我每天早上七点起床,\n2. 1. Bước một giữ nguyên",
     )
-    assert res.texts == ["我每天早上七点起床,", "1. Bước một giữ nguyên"]
+    assert res.texts == ["我每天早上七点起床，", "1. Bước một giữ nguyên"]
+
+
+def test_context_menu_language_submenu_and_track_stack_edge_cases():
+    from types import SimpleNamespace
+    from PySide6.QtCore import QObject
+    from PySide6.QtWidgets import QApplication, QMenu
+    from src.core.sequence import Sequence
+    from src.core.types import SubtitleBlock
+    from src.processors.subtitle_translator import TranslationResult
+    from src.services.project_service import sequence_from_dict, sequence_to_dict
+    from src.ui.components.caption_menu import populate_caption_edit_menu
+    from src.ui.components.translate_controller import TranslateController
+
+    # 1. Menu chuột phải có menu con chọn ngôn ngữ dịch và phát đúng mã ngôn ngữ
+    QApplication.instance() or QApplication([])
+    seen = []
+    menu = QMenu()
+    populate_caption_edit_menu(
+        menu,
+        {"all_count": 4, "selected": {0}, "selected_label": "1 câu"},
+        lambda *a: seen.append(a),
+        translate_language="en",
+    )
+    sub_act = next(a for a in menu.actions() if a.menu() and a.text().startswith("Dịch sang ngôn ngữ khác"))
+    ja_act = next(a for a in sub_act.menu().actions() if a.text() == "Tiếng Nhật")
+    ja_act.trigger()
+    assert seen == [("translate:ja", {0}, "1 câu")]
+
+    # 2. Stack theo ngôn ngữ + các trường hợp biên/góc
+    seq = Sequence("S")
+    c1 = seq.caption_main
+    b0 = SubtitleBlock.from_seconds(0, 2, "Xin chào")
+    b1 = SubtitleBlock.from_seconds(2, 4, "Hẹn gặp lại")
+    c1.subtitle_blocks = [b0, b1]
+
+    # 2a. Dịch đoạn [0..2s] sang EN -> tạo C2 (caption_language='en')
+    t1, created1 = seq.resolve_translation_track(c1, "en", [(0, 2000)])
+    assert created1 is True and t1.name == "C2" and t1.caption_language == "en"
+    t1.subtitle_blocks = [SubtitleBlock.from_seconds(0, 2, "Hello", source="translate:en")]
+
+    # 2b. Dịch thêm đoạn [2..4s] sang EN (không chồng lấn) -> ghi thẳng vào C2, KHÔNG tạo C3
+    t2, created2 = seq.resolve_translation_track(c1, "en", [(2000, 4000)])
+    assert created2 is False and t2 is t1
+    t2.subtitle_blocks.append(SubtitleBlock.from_seconds(2, 4, "See you", source="translate:en"))
+
+    # 2c. Dịch lại đoạn [0..2s] sang EN khi C2 đã có bản dịch -> tạo C3 bên trên C2
+    t3, created3 = seq.resolve_translation_track(c1, "en", [(0, 2000)])
+    assert created3 is True and t3.name == "C3" and t3.caption_language == "en"
+    assert seq.caption_tracks()[0] is t3
+    t3.subtitle_blocks = [SubtitleBlock.from_seconds(0, 2, "Hi there", source="translate:en")]
+
+    # 2d. C3 bị khoá -> vẫn còn đoạn [2..4s] trống nhưng bị khoá nên tạo C4 bên trên
+    t3.locked = True
+    t4, created4 = seq.resolve_translation_track(c1, "en", [(2000, 4000)])
+    assert created4 is True and t4.name == "C4"
+
+    # 2e. User trộn ngôn ngữ (đưa khối translate:ja vào C4 vốn là 'en') -> nhận diện __mixed__, không ghi đè bừa
+    t4.subtitle_blocks = [
+        SubtitleBlock.from_seconds(0, 2, "Hi", source="translate:en"),
+        SubtitleBlock.from_seconds(2, 4, "またね", source="translate:ja"),
+    ]
+    assert seq.effective_caption_language(t4) == "__mixed__"
+    seq.refresh_caption_track_language(t4)
+    assert t4.caption_language == ""
+
+    # 2f. Track trống hoàn toàn (VD user thêm sẵn C5 hoặc xoá hết khối) -> tái sử dụng luôn
+    c5 = seq.add_track("caption")
+    t5, created5 = seq.resolve_translation_track(c1, "ko", [(0, 2000)])
+    assert created5 is False and t5 is c5 and t5.caption_language == "ko"
+
+    # 2g. Lưu/mở lại Sequence giữ nguyên caption_language
+    restored = sequence_from_dict(sequence_to_dict(seq))
+    assert any(tr.name == "C5" and tr.caption_language == "ko" for tr in restored.caption_tracks())
+
+    # 2h. User đổi active track trong lúc LLM đang chạy nền: snapshot bảo toàn dữ liệu, không làm hỏng track đang xem
+    seq2 = Sequence("Live")
+    src = seq2.caption_main
+    src.subtitle_blocks = [b0, b1]
+    other = seq2.add_track("caption")
+    other.caption_language = "fr"
+    other.subtitle_blocks = [SubtitleBlock.from_seconds(0, 2, "Bonjour", source="translate:fr")]
+    seq2.set_active_caption_track(other)  # giả lập user chuyển sang track Pháp trong khi dịch C1 -> vi
+
+    focused = []
+    class _Sig:
+        def emit(self): pass
+    fake_canvas = SimpleNamespace(
+        sequence=seq2, duration_ms=60000, _other_cap_cache={},
+        add_track=lambda k: seq2.add_track(k),
+        refresh_layout=lambda: None, track_state_changed=_Sig(), update=lambda: None,
+    )
+    fake_win = QObject()
+    fake_win.script_editor_panel = SimpleNamespace(vm=SimpleNamespace(blocks=list(other.subtitle_blocks), current_file_path=""))
+    fake_win.media_studio = SimpleNamespace(audio_station=SimpleNamespace(timeline_canvas=fake_canvas))
+    fake_win._on_caption_track_focused = lambda tr: focused.append(tr.name)
+
+    ctrl = TranslateController(fake_win)
+    snap = [(0, b0.start, b0.end, b0.start_ms, b0.end_ms, None, "")]
+    ctrl._create_new_caption_track(
+        [0], [(b0.start, b0.end, b0.text)], TranslationResult(["Hello"]),
+        "en", "Tiếng Anh", src_track=src, snapshot=snap,
+    )
+    assert other.subtitle_blocks[0].text == "Bonjour"
+    assert seq2.active_caption_track.caption_language == "en"
+    assert seq2.active_caption_track.subtitle_blocks[0].text == "Hello"
+    assert focused == [seq2.active_caption_track.name]

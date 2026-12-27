@@ -97,6 +97,48 @@
    true
   ],
   [
+   "Dịch sang ngôn ngữ khác (2 câu đang chọn)",
+   true,
+   [
+    [
+     "Tiếng Anh",
+     true
+    ],
+    [
+     "Tiếng Việt",
+     true
+    ],
+    [
+     "Tiếng Trung",
+     true
+    ],
+    [
+     "Tiếng Nhật",
+     true
+    ],
+    [
+     "Tiếng Hàn",
+     true
+    ],
+    [
+     "Tiếng Pháp",
+     true
+    ],
+    [
+     "Tiếng Đức",
+     true
+    ],
+    [
+     "Tiếng Tây Ban Nha",
+     true
+    ],
+    [
+     "Tiếng Thái",
+     true
+    ]
+   ]
+  ],
+  [
    "Sửa chính tả (2 câu đang chọn)",
    true
   ],
@@ -211,6 +253,48 @@
   [
    "Dịch sang Tiếng Anh (In/Out (1 câu))",
    true
+  ],
+  [
+   "Dịch sang ngôn ngữ khác (In/Out (1 câu))",
+   true,
+   [
+    [
+     "Tiếng Anh",
+     true
+    ],
+    [
+     "Tiếng Việt",
+     true
+    ],
+    [
+     "Tiếng Trung",
+     true
+    ],
+    [
+     "Tiếng Nhật",
+     true
+    ],
+    [
+     "Tiếng Hàn",
+     true
+    ],
+    [
+     "Tiếng Pháp",
+     true
+    ],
+    [
+     "Tiếng Đức",
+     true
+    ],
+    [
+     "Tiếng Tây Ban Nha",
+     true
+    ],
+    [
+     "Tiếng Thái",
+     true
+    ]
+   ]
   ],
   [
    "Sửa chính tả (In/Out (1 câu))",
@@ -347,6 +431,48 @@
   [
    "Dịch sang Tiếng Anh (2 câu đang chọn)",
    false
+  ],
+  [
+   "Dịch sang ngôn ngữ khác (2 câu đang chọn)",
+   false,
+   [
+    [
+     "Tiếng Anh",
+     true
+    ],
+    [
+     "Tiếng Việt",
+     true
+    ],
+    [
+     "Tiếng Trung",
+     true
+    ],
+    [
+     "Tiếng Nhật",
+     true
+    ],
+    [
+     "Tiếng Hàn",
+     true
+    ],
+    [
+     "Tiếng Pháp",
+     true
+    ],
+    [
+     "Tiếng Đức",
+     true
+    ],
+    [
+     "Tiếng Tây Ban Nha",
+     true
+    ],
+    [
+     "Tiếng Thái",
+     true
+    ]
+   ]
   ],
   [
    "Sửa chính tả (2 câu đang chọn)",

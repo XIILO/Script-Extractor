@@ -52,7 +52,8 @@ class TranslateController(QObject):
         if message:
             self._dlg.lbl_msg.setText(message)
 
-    def start(self, target_indices: set[int] | None = None, mode: str = "translate") -> None:
+    def start(self, target_indices: set[int] | None = None, mode: str = "translate",
+              language_code: str | None = None) -> None:
         """target_indices: chỉ số khối trong kịch bản; None = toàn bộ. mode: 'translate' | 'spellcheck'."""
         is_spellcheck = (mode == "spellcheck")
         if self.is_busy:
@@ -74,7 +75,7 @@ class TranslateController(QObject):
                 2500,
             )
             return
-        code, language = target_language(settings.translate_language)
+        code, language = target_language(language_code or settings.translate_language)
         _, _, style_instruction = resolve_translation_style(
             getattr(settings, "translate_style", "natural"),
             getattr(settings, "custom_translation_styles", []),
@@ -88,6 +89,11 @@ class TranslateController(QObject):
             rows = {i: b for i, b in rows.items() if not b.locked and not b.disabled}
             if not rows:
                 event_bus.notify.emit("warning", "Các câu này đang khoá hoặc đang tắt nên không thay được.", 3500)
+                return
+        elif output_mode == "new_track":
+            rows = {i: b for i, b in rows.items() if not b.disabled}
+            if not rows:
+                event_bus.notify.emit("warning", "Các câu này đang tắt nên không dịch sang track mới được.", 3500)
                 return
         if builtin and local_llm.is_downloading():
             event_bus.notify.emit(
@@ -104,7 +110,28 @@ class TranslateController(QObject):
         items = [(b.start, b.end, b.text) for b in rows.values()]
         if output_mode in ("replace", "new_track"):
             if output_mode == "new_track":
-                on_done = lambda result: self._create_new_caption_track(list(rows), items, result, code, language)
+                media_studio = getattr(self._win, "media_studio", None)
+                audio_st = getattr(media_studio, "audio_station", None) if media_studio else None
+                canvas = getattr(audio_st, "timeline_canvas", None) if audio_st else None
+                seq = getattr(canvas, "sequence", None) if canvas else None
+                src_track = getattr(seq, "active_caption_track", None) if seq else None
+                if callable(src_track):
+                    src_track = src_track()
+                snapshot = [
+                    (
+                        i,
+                        b.start,
+                        b.end,
+                        b.start_ms,
+                        b.end_ms,
+                        list(b.words) if getattr(b, "words", None) else None,
+                        getattr(b, "words_source", ""),
+                    )
+                    for i, b in rows.items()
+                ]
+                on_done = lambda result: self._create_new_caption_track(
+                    list(rows), items, result, code, language, src_track=src_track, snapshot=snapshot
+                )
             else:
                 on_done = lambda result: self._replace_in_script(list(rows), items, result, is_spellcheck=is_spellcheck)
             if model_id == local_llm.DEFAULT_MODEL_ID and not is_spellcheck:
@@ -135,6 +162,9 @@ class TranslateController(QObject):
         result,
         lang_code: str,
         language: str,
+        *,
+        src_track=None,
+        snapshot: list | None = None,
     ) -> None:
         from src.core.types import SubtitleBlock
 
@@ -151,33 +181,83 @@ class TranslateController(QObject):
         active_track = getattr(seq, "active_caption_track", None)
         if callable(active_track):
             active_track = active_track()
-        if active_track is not None:
+        if active_track is not None and active_track in getattr(seq, "tracks", []):
             active_track.subtitle_blocks = list(blocks)
 
+        src_track_alive = src_track if (src_track is not None and src_track in getattr(seq, "tracks", [])) else active_track
+
         new_blocks: list[SubtitleBlock] = []
-        for idx, (_s, _e, _old), translated in zip(indices, items, result.texts):
-            if not (0 <= idx < len(blocks)):
-                continue
-            src_b = blocks[idx]
-            new_blocks.append(SubtitleBlock(
-                start=src_b.start,
-                end=src_b.end,
+        new_intervals: list[tuple[int, int]] = []
+        snap_rows = snapshot or [
+            (
+                idx,
+                blocks[idx].start if 0 <= idx < len(blocks) else s_txt,
+                blocks[idx].end if 0 <= idx < len(blocks) else e_txt,
+                blocks[idx].start_ms if 0 <= idx < len(blocks) else 0,
+                blocks[idx].end_ms if 0 <= idx < len(blocks) else 0,
+                list(blocks[idx].words) if (0 <= idx < len(blocks) and getattr(blocks[idx], "words", None)) else None,
+                getattr(blocks[idx], "words_source", "") if 0 <= idx < len(blocks) else "",
+            )
+            for idx, (s_txt, e_txt, _old) in zip(indices, items)
+        ]
+
+        for row, translated in zip(snap_rows, result.texts):
+            idx, start_str, end_str, start_ms, end_ms, words, w_src = row
+            # Nếu vẫn đang đứng ở track nguồn và câu chưa bị xoá/đổi chỗ, lấy mốc mới nhất nếu user vừa chỉnh tay nhẹ
+            if src_track_alive is active_track and 0 <= idx < len(blocks):
+                cur_b = blocks[idx]
+                start_str, end_str = cur_b.start, cur_b.end
+                start_ms, end_ms = cur_b.start_ms, cur_b.end_ms
+                words = list(cur_b.words) if getattr(cur_b, "words", None) else words
+                w_src = getattr(cur_b, "words_source", "") or w_src
+            blk = SubtitleBlock(
+                start=start_str,
+                end=end_str,
                 text=translated,
                 is_metadata=False,
-                words=list(src_b.words) if getattr(src_b, "words", None) else None,
+                words=words,
                 source=f"translate:{lang_code}",
-                words_source=getattr(src_b, "words_source", ""),
-            ))
+                words_source=w_src,
+            )
+            new_blocks.append(blk)
+            s_i = int(getattr(blk, "start_ms", start_ms))
+            e_i = max(s_i + 1, int(getattr(blk, "end_ms", end_ms)))
+            new_intervals.append((s_i, e_i))
 
-        track = canvas.add_track("caption")
-        track.subtitle_blocks = new_blocks
+        if not new_blocks:
+            event_bus.notify.emit("warning", "Không có câu dịch hợp lệ để đưa lên track phụ đề.", 3500)
+            return
+
+        if hasattr(seq, "resolve_translation_track"):
+            track, created_new = seq.resolve_translation_track(src_track_alive, lang_code, new_intervals)
+        else:
+            track = canvas.add_track("caption")
+            created_new = True
+
+        existing = list(getattr(track, "subtitle_blocks", None) or [])
+        meta_head = [b for b in existing if getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False)]
+        non_meta = [b for b in existing if not (getattr(b, "is_metadata", False) or getattr(b, "is_header_metadata", False))]
+        non_meta.extend(new_blocks)
+        non_meta.sort(key=lambda b: (int(b.start_ms), int(b.end_ms)))
+        track.subtitle_blocks = meta_head + non_meta
+        if hasattr(track, "caption_language"):
+            track.caption_language = lang_code
+
+        max_end = max((int(b.end_ms) for b in non_meta), default=0)
+        cur_dur = int(getattr(canvas, "duration_ms", 0) or 0)
+        if max_end + 1000 > cur_dur and hasattr(canvas, "set_duration"):
+            canvas.set_duration(max(60000, max_end + 1000), keep_view=True)
+
+        if hasattr(canvas, "_other_cap_cache"):
+            canvas._other_cap_cache.clear()
         seq.set_active_caption_track(track)
         if hasattr(self._win, "_on_caption_track_focused"):
             self._win._on_caption_track_focused(track)
         canvas.refresh_layout()
         canvas.track_state_changed.emit()
         canvas.update()
-        self._report(result, indices, f"Đã tạo track {track.name} ({len(new_blocks)} câu dịch sang {language})")
+        verb = "Đã tạo track" if created_new else "Đã ghi bản dịch vào track"
+        self._report(result, indices, f"{verb} {track.name} ({len(new_blocks)} câu sang {language})")
 
     def _replace_in_script(self, indices: list[int], items: list[tuple[str, str, str]], result,
                            *, is_spellcheck: bool = False) -> None:

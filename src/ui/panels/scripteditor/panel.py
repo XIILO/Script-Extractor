@@ -245,6 +245,7 @@ class ScriptEditorPanel(QWidget):
     autoedit_transition_requested = Signal()
     rechunk_settings_requested = Signal()
     translate_requested = Signal(object)  # tập chỉ số khối, None = toàn bộ
+    translate_language_requested = Signal(object, str)  # (tập chỉ số khối, mã ngôn ngữ đích)
     spellcheck_requested = Signal(object)  # tập chỉ số khối, None = toàn bộ
     regenerate_requested = Signal(int, int)
 
@@ -451,6 +452,8 @@ class ScriptEditorPanel(QWidget):
             self._action_align_mms(target_indices=target_indices, scope_label=scope_info)
         elif action == "translate":
             self.translate_requested.emit(target_indices)
+        elif action.startswith("translate:"):
+            self.translate_language_requested.emit(target_indices, action.split(":", 1)[1])
         elif action == "spellcheck":
             self.spellcheck_requested.emit(target_indices)
         elif action in ("case_lower", "case_sentence", "case_title", "case_upper"):
