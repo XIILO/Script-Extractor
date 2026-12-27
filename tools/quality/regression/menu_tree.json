@@ -93,13 +93,13 @@
    ]
   ],
   [
-   "Dịch sang Tiếng Anh (2 câu đang chọn)",
-   true
-  ],
-  [
-   "Dịch sang ngôn ngữ khác (2 câu đang chọn)",
+   "Dịch phụ đề (2 câu đang chọn)",
    true,
    [
+    [
+     "Dịch sang Tiếng Anh (Đề xuất)",
+     true
+    ],
     [
      "Tiếng Anh",
      true
@@ -251,13 +251,13 @@
    ]
   ],
   [
-   "Dịch sang Tiếng Anh (In/Out (1 câu))",
-   true
-  ],
-  [
-   "Dịch sang ngôn ngữ khác (In/Out (1 câu))",
+   "Dịch phụ đề (In/Out (1 câu))",
    true,
    [
+    [
+     "Dịch sang Tiếng Anh (Đề xuất)",
+     true
+    ],
     [
      "Tiếng Anh",
      true
@@ -429,13 +429,13 @@
    ]
   ],
   [
-   "Dịch sang Tiếng Anh (2 câu đang chọn)",
-   false
-  ],
-  [
-   "Dịch sang ngôn ngữ khác (2 câu đang chọn)",
+   "Dịch phụ đề (2 câu đang chọn)",
    false,
    [
+    [
+     "Dịch sang Tiếng Anh (Đề xuất)",
+     true
+    ],
     [
      "Tiếng Anh",
      true

@@ -207,6 +207,7 @@ class VisualTimelineCanvas(QWidget):
         self._snap_guide_ms: int | None = None
         self._clipboard: dict | None = None
         self._sub_drag_target_track: Track | None = None
+        self._sub_drag_create_new_track: bool = False
 
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         self.setMouseTracking(True)
@@ -245,6 +246,7 @@ class VisualTimelineCanvas(QWidget):
         self._pending_caption_in = None
         self._marker_drag = None
         self._sub_drag_target_track = None
+        self._sub_drag_create_new_track = False
         self._relayout()
 
     def refresh_layout(self):
@@ -503,12 +505,23 @@ class VisualTimelineCanvas(QWidget):
                         continue
                     targets.add(int(c["start_ms"] + m["start"] / sp))
                     targets.add(int(c["start_ms"] + m["end"] / sp))
-        if not self._is_track_disabled(self._active_caption_track()):
+        active_cap = self._active_caption_track()
+        if not self._is_track_disabled(active_cap):
             blocks = self._initial_sub_blocks if self._initial_sub_blocks else self.sub_blocks
             for i, (bs, be) in enumerate(blocks):
                 if i not in ex_b and not self._is_block_disabled(i):
                     targets.add(int(bs))
                     targets.add(int(be))
+        for cap_t in self.sequence.caption_tracks():
+            if cap_t is active_cap or self._is_track_disabled(cap_t):
+                continue
+            for blk in (getattr(cap_t, "subtitle_blocks", None) or ()):
+                if getattr(blk, "is_metadata", False) or getattr(blk, "is_header_metadata", False):
+                    continue
+                if getattr(blk, "disabled", False):
+                    continue
+                targets.add(int(blk.start_ms))
+                targets.add(int(blk.end_ms))
         return sorted(targets)
 
     def _snap_time(self, raw_ms: int, targets: list[int], lo: int | None = None, hi: int | None = None) -> tuple[int, int | None]:
@@ -3026,8 +3039,9 @@ class VisualTimelineCanvas(QWidget):
             else None
         )
         cap_target = self._resolve_caption_drop_target(y) if (self._group_blocks and not self._group) else None
+        want_create_cap = self._should_create_caption_track_at(y) if (self._group_blocks and not self._group and cap_target is None) else False
         if self._interaction_target != "group_move":
-            changed_track = (target is not None and target is not self._clip_origin_track) or (cap_target is not None)
+            changed_track = (target is not None and target is not self._clip_origin_track) or (cap_target is not None) or want_create_cap
             if abs(x - self._drag_start_x) <= 4.0 and not changed_track:
                 return False
             self._interaction_target = "group_move"
@@ -3035,6 +3049,7 @@ class VisualTimelineCanvas(QWidget):
             self.setCursor(Qt.ClosedHandCursor)
             self._build_drag_overlays()
         self._sub_drag_target_track = cap_target
+        self._sub_drag_create_new_track = want_create_cap
 
         ms_per_px = self.view_duration_ms / max(1.0, float(self.width()))
         wanted = int((x - self._drag_start_x) * ms_per_px)
@@ -3067,7 +3082,7 @@ class VisualTimelineCanvas(QWidget):
                 c["start_ms"], c["end_ms"] = start, start + dur
             lo, hi = (self.sequence.group_delta_bounds([c for c, _ in self._group]) if self._group
                       else (-float("inf"), float("inf")))
-            if self._group_blocks and not ((self._alt_held() or cap_target is not None) and not self._group):
+            if self._group_blocks and not ((self._alt_held() or cap_target is not None or want_create_cap) and not self._group):
                 # Alt+kéo chỉ câu hoặc kéo sang track phụ đề khác: thả được ở bất kỳ chỗ trống nào, lúc thả mới kiểm tra chồng câu
                 b_lo, b_hi = self._block_group_bounds()
                 lo, hi = max(lo, b_lo), min(hi, b_hi)
@@ -3140,6 +3155,18 @@ class VisualTimelineCanvas(QWidget):
             return
         self.blocks_duplicated.emit(copies)
 
+    def _should_create_caption_track_at(self, y: float) -> bool:
+        """Giống Premiere: kéo khối phụ đề kịch lên trên track phụ đề cao nhất (vùng thước/header) -> tự tạo track mới."""
+        cap_tracks = self.sequence.caption_tracks()
+        if not cap_tracks:
+            return False
+        top_cap = cap_tracks[0]
+        try:
+            top_y, _ = self._row(top_cap)
+        except StopIteration:
+            top_y = self.HEADER_HEIGHT + 1.0
+        return y < top_y
+
     def _resolve_caption_drop_target(self, y: float) -> Track | None:
         """Trả về track phụ đề khác track đang focus nếu con trỏ đang nằm trên nó."""
         t = self.track_at(y)
@@ -3183,7 +3210,16 @@ class VisualTimelineCanvas(QWidget):
 
     def _finish_group_drag(self):
         drop_target = self._sub_drag_target_track
+        create_new = self._sub_drag_create_new_track
         self._sub_drag_target_track = None
+        self._sub_drag_create_new_track = False
+        if self._group_blocks and not self._group and create_new:
+            blocks = sorted(self._group_blocks)
+            self._group_blocks = set()
+            new_track = self.add_track("caption")
+            if new_track is not None and new_track.kind == "caption":
+                self._commit_cross_track_block_drop(new_track, blocks, self._alt_held())
+            return
         if self._group_blocks and not self._group and drop_target is not None:
             blocks = sorted(self._group_blocks)
             self._group_blocks = set()
@@ -4920,7 +4956,15 @@ class VisualTimelineCanvas(QWidget):
             self._group, self._group_blocks, self._clip_candidate = [], set(), None
 
             drop_target = self._sub_drag_target_track
+            create_new = self._sub_drag_create_new_track
             self._sub_drag_target_track = None
+            self._sub_drag_create_new_track = False
+            if target_mode == "sub_body" and has_dragged and active_idx != -1 and create_new:
+                new_track = self.add_track("caption")
+                if new_track is not None and new_track.kind == "caption":
+                    self._commit_cross_track_block_drop(new_track, [active_idx], self._alt_held())
+                event.accept()
+                return
             if target_mode == "sub_body" and has_dragged and active_idx != -1 and drop_target is not None:
                 self._commit_cross_track_block_drop(drop_target, [active_idx], self._alt_held())
                 event.accept()
@@ -5153,12 +5197,14 @@ class VisualTimelineCanvas(QWidget):
                 prev_blk = self.sub_blocks[idx] if 0 <= idx < len(self.sub_blocks) else (s_orig, e_orig)
                 prev_snap = self._snap_guide_ms
                 prev_target = self._sub_drag_target_track
+                prev_create_new = self._sub_drag_create_new_track
 
                 if target_mode == "sub_body":
                     self.setCursor(Qt.ClosedHandCursor)
                     delta_ms = target_ms - self._drag_origin_time_ms
                     if is_shift:
                         self._sub_drag_target_track = None
+                        self._sub_drag_create_new_track = False
                         if self._active_caption_track().locked:
                             self._warn_item_locked()
                             event.accept()
@@ -5181,11 +5227,13 @@ class VisualTimelineCanvas(QWidget):
                     else:
                         # Không Shift: Tương tác đơn lẻ, chỉ di chuyển duy nhất block đang kéo (hoặc kéo sang track phụ đề khác)
                         hover_cap = self._resolve_caption_drop_target(y)
+                        want_create_cap = self._should_create_caption_track_at(y) if hover_cap is None else False
                         self._sub_drag_target_track = hover_cap
+                        self._sub_drag_create_new_track = want_create_cap
                         prev_limit = self._initial_sub_blocks[idx - 1][1] if idx > 0 else 0
                         next_limit = self._initial_sub_blocks[idx + 1][0] if idx + 1 < len(self._initial_sub_blocks) else self.duration_ms
-                        if (mods & Qt.AltModifier) or (hover_cap is not None):
-                            # Alt = nhân bản hoặc kéo sang track phụ đề khác: đi qua được câu bên cạnh tới chỗ trống khác
+                        if (mods & Qt.AltModifier) or (hover_cap is not None) or want_create_cap:
+                            # Alt = nhân bản hoặc kéo sang track phụ đề khác/tạo track mới: đi qua được câu bên cạnh tới chỗ trống khác
                             prev_limit, next_limit = 0, max(self.duration_ms, e_orig)
                         lo_d = prev_limit - s_orig
                         hi_d = (next_limit - dur_orig) - s_orig
@@ -5198,7 +5246,7 @@ class VisualTimelineCanvas(QWidget):
                         self.sub_blocks = new_subs
                         if self.highlighted_range is not None:
                             self.highlighted_range = (new_s, new_s + dur_orig)
-                        if self._sub_drag_target_track is not prev_target:
+                        if self._sub_drag_target_track is not prev_target or self._sub_drag_create_new_track != prev_create_new:
                             self.update()
 
                 elif target_mode in ("sub_in", "sub_start"):
@@ -5260,7 +5308,9 @@ class VisualTimelineCanvas(QWidget):
                         self.sub_blocks = new_subs
 
                 cur_blk = self.sub_blocks[idx] if 0 <= idx < len(self.sub_blocks) else (s_orig, e_orig)
-                if not is_shift and cur_blk == prev_blk and self._snap_guide_ms == prev_snap:
+                if (not is_shift and cur_blk == prev_blk and self._snap_guide_ms == prev_snap
+                        and self._sub_drag_target_track is prev_target
+                        and self._sub_drag_create_new_track == prev_create_new):
                     event.accept()
                     return
                 if not is_shift and self._snap_guide_ms is None and prev_snap is None and w > 0:
@@ -5661,6 +5711,27 @@ class VisualTimelineCanvas(QWidget):
                         os_, oe = self._initial_sub_blocks[i]
                         gx1 = (os_ - v_start) / v_dur * float(w)
                         painter.drawRect(int(gx1), cap_y + 1, int(max(3.0, (oe - os_) / v_dur * float(w))), cap_h - 2)
+
+            # Đang kéo câu kịch lên trên track phụ đề cao nhất: vẽ dải xem trước tạo track phụ đề mới
+            if self._sub_drag_create_new_track and dragging and self.duration_ms > 0:
+                drag_indices = sorted(i for i in dragging if 0 <= i < len(self.sub_blocks))
+                if drag_indices:
+                    top_caps = self.sequence.caption_tracks()
+                    top_y = self._row(top_caps[0])[0] if top_caps else (self.HEADER_HEIGHT + 1.0)
+                    band_h = 18.0
+                    band_y = max(self.RULER_HEIGHT + 2.0, top_y - band_h)
+                    accent_col = theme.qcolor("primary")
+                    band_fill = QColor(accent_col)
+                    band_fill.setAlpha(45)
+                    painter.fillRect(0, int(band_y), w, int(band_h), band_fill)
+                    painter.setPen(QPen(accent_col, 1.5, Qt.DashLine))
+                    painter.drawLine(0, int(top_y), w, int(top_y))
+                    next_num = int(self.sequence._counters.get("caption", 1)) + 1
+                    verb_txt = "Sao chép" if self._alt_held() else "Di chuyển"
+                    hint = f"+ Tạo track C{next_num} mới ({verb_txt} lên trên)"
+                    painter.setFont(self._font_cap)
+                    painter.setPen(accent_col)
+                    painter.drawText(QRectF(8, band_y, max(40.0, w - 16.0), band_h), Qt.AlignLeft | Qt.AlignVCenter, hint)
 
             # Đang kéo câu sang track phụ đề khác: vẽ bóng xem trước trên track đích
             if self._sub_drag_target_track is not None and dragging and self.duration_ms > 0:

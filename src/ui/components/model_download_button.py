@@ -21,6 +21,7 @@ DIAMETER = 28  # bằng chiều cao thực của ô chọn bên cạnh
 
 class ModelDownloadButton(QPushButton):
     _progress = Signal(int)  # phần trăm, phát từ luồng nền
+    state_changed = Signal()  # phát khi trạng thái tải/có sẵn thay đổi
 
     def __init__(self, model_id: str | None = None, parent=None):
         super().__init__(parent)
@@ -142,6 +143,7 @@ class ModelDownloadButton(QPushButton):
     def _finish(self, error: Exception | None = None, model_label: str | None = None) -> None:
         self._cancel = None
         self.refresh()
+        self.state_changed.emit()
         label = model_label or self._active_spec()["label"]
         if error is None:
             event_bus.notify.emit("success", f"Đã tải xong {label}.", 4000)

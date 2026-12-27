@@ -53,6 +53,14 @@ BUILTIN_MODELS: dict[str, dict] = {
         "size_bytes": 2_740_937_888,
         "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
     },
+    "qwen3.5-2b-q4": {
+        "label": "Qwen 3.5 2B Q4 (Nhẹ & Nhanh)",
+        "filename": "Qwen3.5-2B-Q4_K_M.gguf",
+        "url": ("https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/"
+                "f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf"),
+        "size_bytes": 1_280_835_840,
+        "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+    },
 }
 
 
@@ -122,6 +130,28 @@ def _has_model(model_id: str | None = None) -> bool:
 
 def is_available(model_id: str | None = None) -> bool:
     return _has_model(model_id) and os.path.isfile(server_path())
+
+
+def has_model_file(model_id: str | None = None) -> bool:
+    """True nếu trên đĩa có tệp GGUF của model (hoặc file .part đang dở) có thể xoá để giải phóng dung lượng."""
+    p = model_path(model_id)
+    return os.path.isfile(p) or os.path.isfile(p + ".part")
+
+
+def delete_model(model_id: str | None = None) -> bool:
+    """Xoá tệp model tích hợp đang chọn khỏi đĩa (dừng llama-server trước nếu chính model đó đang chạy)."""
+    spec = get_model_spec(model_id)
+    if is_downloading():
+        raise RuntimeError(f"{spec['label']} đang được tải, hãy huỷ tải trước khi xoá.")
+    if _running_model_id == spec["id"] and _proc is not None and _proc.poll() is None:
+        stop()
+    removed = False
+    p = model_path(spec["id"])
+    for candidate in (p, p + ".part"):
+        if os.path.isfile(candidate):
+            os.remove(candidate)
+            removed = True
+    return removed
 
 
 def missing_bytes(model_id: str | None = None) -> int:
@@ -363,8 +393,8 @@ def build_server_command(port: int, key: str, use_gpu: bool, model_id: str | Non
         "-fa", str(opts["flash_attn"]),
         "-ctk", str(opts["cache_type_k"]),
         "-ctv", str(opts["cache_type_v"]),
-        # Bộ đệm prompt mặc định phình ~7 MB mỗi lượt gọi, tới 8 GB; ở đây mỗi lượt là một nội dung mới nên vô ích
-        "--cache-ram", "0", "--ctx-checkpoints", "0", "--no-ui", "--jinja",
+        # Giới hạn 256 MB cho prompt cache: giữ nguyên KV cache của system_prompt giữa các batch mà không phình RAM
+        "--cache-ram", "256", "--ctx-checkpoints", "0", "--no-ui", "--jinja",
         # Gemma 4 / Qwen 3.5 mặc định viết ra cả phần suy nghĩ: chậm gấp nhiều lần và lẫn vào bản dịch
         "--chat-template-kwargs", '{"enable_thinking":false}',
     ]

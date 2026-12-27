@@ -826,6 +826,13 @@ class SystemSettingsDialog(QDialog):
             self.cmb_tr_engine.addItem(f"Trên máy này ({spec['label']})", item_data)
         self.cmb_tr_engine.addItem("Nhà cung cấp LLM ở trên", "provider")
         self.btn_tr_download = ModelDownloadButton()
+        self.btn_tr_delete = QPushButton()
+        self.btn_tr_delete.setIcon(get_icon("trash", "error"))
+        self.btn_tr_delete.setFixedSize(CONTROL_H, CONTROL_H)
+        self.btn_tr_delete.setCursor(Qt.PointingHandCursor)
+        self.btn_tr_delete.setToolTip("Xoá tệp model cục bộ đang chọn khỏi máy")
+        self.btn_tr_delete.clicked.connect(self._on_delete_tr_model)
+        self.btn_tr_download.state_changed.connect(self._refresh_tr_delete_btn)
         self.cmb_tr_engine.currentIndexChanged.connect(self._on_translate_engine_changed)
         engine_box = QWidget()
         engine_box.setFixedWidth(CONTROL_W)
@@ -834,6 +841,7 @@ class SystemSettingsDialog(QDialog):
         engine_lay.setSpacing(6)
         engine_lay.addWidget(self.cmb_tr_engine, 1)
         engine_lay.addWidget(self.btn_tr_download)
+        engine_lay.addWidget(self.btn_tr_delete)
         self.cmb_tr_output = QComboBox()
         self.cmb_tr_output.addItem("Thay ngay trong kịch bản", "replace")
         self.cmb_tr_output.addItem("Tạo track phụ đề mới (C2, C3...)", "new_track")
@@ -981,16 +989,57 @@ class SystemSettingsDialog(QDialog):
         self._custom_translation_styles = [s for s in self._custom_translation_styles if s.get("id") != sid]
         self._reload_tr_styles("natural")
 
+    def _selected_builtin_model_id(self) -> str | None:
+        if not hasattr(self, "cmb_tr_engine"):
+            return None
+        val = str(self.cmb_tr_engine.currentData() or "builtin")
+        if val == "builtin":
+            return "gemma-4-e2b"
+        if val.startswith("builtin:"):
+            return val.split(":", 1)[1]
+        return None
+
+    def _refresh_tr_delete_btn(self) -> None:
+        if not hasattr(self, "btn_tr_delete"):
+            return
+        mid = self._selected_builtin_model_id()
+        can_del = bool(mid and not self.btn_tr_download.is_downloading and local_llm.has_model_file(mid))
+        self.btn_tr_delete.setEnabled(can_del)
+
+    def _on_delete_tr_model(self) -> None:
+        mid = self._selected_builtin_model_id()
+        if not mid:
+            return
+        spec = local_llm.get_model_spec(mid)
+        from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+        if not ThemedConfirmDialog.ask_confirm(
+            self,
+            title="Xoá model cục bộ",
+            message=f"Xoá tệp {spec['label']} ({spec['size_bytes'] / 1e9:.1f} GB) khỏi máy để giải phóng dung lượng?",
+            icon_name="trash",
+            tone="warning",
+            primary_text="Xoá model",
+            cancel_text="Huỷ",
+        ):
+            return
+        try:
+            removed = local_llm.delete_model(mid)
+        except Exception as ex:
+            QMessageBox.warning(self, "Không xoá được model", str(ex))
+            return
+        self._on_translate_engine_changed()
+        if removed:
+            event_bus.notify.emit("info", f"Đã xoá {spec['label']} khỏi máy.", 3000)
+
     def _on_translate_engine_changed(self) -> None:
         if not hasattr(self, "btn_tr_download") or not hasattr(self, "cmb_tr_engine"):
             return
-        val = str(self.cmb_tr_engine.currentData() or "builtin")
-        if val == "builtin":
-            self.btn_tr_download.set_model_id("gemma-4-e2b", enabled=True)
-        elif val.startswith("builtin:"):
-            self.btn_tr_download.set_model_id(val.split(":", 1)[1], enabled=True)
+        mid = self._selected_builtin_model_id()
+        if mid is not None:
+            self.btn_tr_download.set_model_id(mid, enabled=True)
         else:
             self.btn_tr_download.set_model_id(None, enabled=False)
+        self._refresh_tr_delete_btn()
 
     def _llm_config_base_dir(self) -> str:
         return self._llm_base_dir or self.manager.base_dir

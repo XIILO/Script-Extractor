@@ -139,26 +139,23 @@ def populate_caption_edit_menu(
     menu.addMenu(rechunk_sub)
 
     cur_code, cur_label = target_language(translate_language)
-    act_translate = menu.addAction(
-        get_icon("globe", "text_secondary"),
-        f"Dịch sang {cur_label} ({smart_label})",
+    translate_sub = QMenu(f"Dịch phụ đề ({smart_label})", menu)
+    translate_sub.setIcon(get_icon("globe", "text_secondary"))
+    translate_sub.addAction(
+        f"Dịch sang {cur_label} {RECOMMENDED}",
         lambda: on_action("translate", smart_indices, smart_label),
     )
-    if is_locked:
-        act_translate.setEnabled(False)
-
-    lang_sub = QMenu(f"Dịch sang ngôn ngữ khác ({smart_label})", menu)
-    lang_sub.setIcon(get_icon("globe", "text_secondary"))
+    translate_sub.addSeparator()
     for code, lang_label in TARGET_LANGUAGES:
-        act_lang = lang_sub.addAction(
+        act_lang = translate_sub.addAction(
             lang_label,
             lambda _checked=False, c=code: on_action(f"translate:{c}", smart_indices, smart_label),
         )
         act_lang.setCheckable(True)
         act_lang.setChecked(code == cur_code)
     if is_locked:
-        lang_sub.setEnabled(False)
-    menu.addMenu(lang_sub)
+        translate_sub.setEnabled(False)
+    menu.addMenu(translate_sub)
 
     if show_spellcheck:
         act_spellcheck = menu.addAction(

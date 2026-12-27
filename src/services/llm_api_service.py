@@ -348,7 +348,8 @@ class LLMAPIService:
         """Gọi đồng bộ API chat completions (dùng cho luồng phụ tái cấu trúc ngữ nghĩa)."""
         if not LLMAPIService.is_available():
             raise RuntimeError("Thư viện 'httpx' chưa được cài đặt trong môi trường Python.")
-        if str(base_url or "").strip().lower().startswith(BUILTIN_BASE_URL):
+        is_builtin_local = str(base_url or "").strip().lower().startswith(BUILTIN_BASE_URL)
+        if is_builtin_local:
             timeout_sec = max(timeout_sec, BUILTIN_TIMEOUT_SEC)
         base_url, api_key = LLMAPIService._resolve_endpoint(base_url, api_key)
         endpoint = base_url.strip().rstrip("/")
@@ -370,13 +371,18 @@ class LLMAPIService:
             "temperature": float(temperature),
             "stream": False,
         }
+        if is_builtin_local:
+            payload["cache_prompt"] = True
         timeout_cfg = httpx.Timeout(connect=10.0, read=timeout_sec, write=20.0, pool=10.0)
         try:
-            with httpx.Client(timeout=timeout_cfg) as client:
-                resp = client.post(endpoint, headers=headers, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
-                return str(data["choices"][0]["message"]["content"])
+            client = getattr(LLMAPIService, "_sync_client", None)
+            if client is None or getattr(client, "is_closed", True):
+                client = httpx.Client()
+                LLMAPIService._sync_client = client
+            resp = client.post(endpoint, headers=headers, json=payload, timeout=timeout_cfg)
+            resp.raise_for_status()
+            data = resp.json()
+            return str(data["choices"][0]["message"]["content"])
         except httpx.TimeoutException as ex:
             raise RuntimeError("Máy chủ AI không phản hồi kịp (quá thời gian kết nối).") from ex
         except httpx.HTTPStatusError as ex:

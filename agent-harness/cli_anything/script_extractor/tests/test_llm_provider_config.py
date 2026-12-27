@@ -505,9 +505,11 @@ def test_caption_menu_offers_translate_for_selection():
         menu = QMenu()
         populate_caption_edit_menu(menu, {"all_count": 5, "selected": {1, 2}, "selected_label": "2 câu đang chọn"},
                                    lambda *a: calls.append(a), is_locked=locked, translate_language="vi")
-        act = next(a for a in menu.actions() if a.text() == "Dịch sang Tiếng Việt (2 câu đang chọn)")
-        assert act.isEnabled() is not locked
-        act.trigger()
+        sub_act = next(a for a in menu.actions() if a.menu() and a.text() == "Dịch phụ đề (2 câu đang chọn)")
+        assert sub_act.isEnabled() is not locked
+        act = next(a for a in sub_act.menu().actions() if a.text().startswith("Dịch sang Tiếng Việt"))
+        if not locked:
+            act.trigger()
     assert calls == [("translate", {1, 2}, "2 câu đang chọn")]
     app.processEvents()
 
@@ -661,7 +663,7 @@ def test_local_llm_server_options(tmp_path, monkeypatch):
     monkeypatch.setattr(local_llm.subprocess, "Popen", lambda cmd, **_k: seen.append(cmd))
     local_llm._spawn(False)
     cmd = seen[0]
-    assert cmd[cmd.index("--cache-ram") + 1] == "0"      # không để RAM phình theo số lượt gọi
+    assert cmd[cmd.index("--cache-ram") + 1] == "256"    # giới hạn 256 MB giữ KV prefix cache, không phình RAM
     assert cmd[cmd.index("--device") + 1] == "none"
     assert cmd[cmd.index("--host") + 1] == "127.0.0.1"
 
@@ -1055,7 +1057,7 @@ def test_context_menu_language_submenu_and_track_stack_edge_cases():
         lambda *a: seen.append(a),
         translate_language="en",
     )
-    sub_act = next(a for a in menu.actions() if a.menu() and a.text().startswith("Dịch sang ngôn ngữ khác"))
+    sub_act = next(a for a in menu.actions() if a.menu() and a.text() == "Dịch phụ đề (1 câu)")
     ja_act = next(a for a in sub_act.menu().actions() if a.text() == "Tiếng Nhật")
     ja_act.trigger()
     assert seen == [("translate:ja", {0}, "1 câu")]
@@ -1138,3 +1140,129 @@ def test_context_menu_language_submenu_and_track_stack_edge_cases():
     assert seq2.active_caption_track.caption_language == "en"
     assert seq2.active_caption_track.subtitle_blocks[0].text == "Hello"
     assert focused == [seq2.active_caption_track.name]
+
+
+def test_qwen35_2b_q4_and_translation_pipeline_optimizations(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.processors.subtitle_translator import (
+        BATCH_SIZE,
+        build_spellcheck_system_prompt,
+        build_translation_system_prompt,
+        translate_texts,
+    )
+    from src.services import local_llm
+    from src.services.llm_api_service import BUILTIN_BASE_URL, LLMAPIService
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+
+    # 1. Model Qwen 3.5 2B Q4 có trong danh sách builtin và xuất hiện trên UI Cài đặt
+    spec = local_llm.get_model_spec("qwen3.5-2b-q4")
+    assert spec["filename"] == "Qwen3.5-2B-Q4_K_M.gguf" and spec["size_bytes"] == 1_280_835_840
+    QApplication.instance() or QApplication([])
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    try:
+        mgr.config_path = str(tmp_path / "settings.json")
+        mgr.settings = SystemSettings()
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            assert dlg.cmb_tr_engine.findData("builtin:qwen3.5-2b-q4") >= 0
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings
+
+    # 2. Tối ưu prompt: BATCH_SIZE >= 20, rule/style tách sang system_prompt, user_prompt gọn để ăn KV cache
+    assert BATCH_SIZE >= 20
+    sys_tr = build_translation_system_prompt("Tiếng Việt", "Ngắn gọn, súc tích.")
+    assert "Ngắn gọn, súc tích." in sys_tr and "Tiếng Việt" in sys_tr
+    assert "trả về đúng số dòng" in build_spellcheck_system_prompt().lower()
+
+    calls = []
+    def _batch_retry_ask(prompt: str) -> str:
+        calls.append(prompt)
+        assert "Phong cách dịch:" not in prompt  # rule đã nằm ở system_prompt
+        if len(calls) == 1:
+            return "1. Một"  # thiếu dòng 2 và 3
+        return "1. Hai\n2. Ba"  # gom 2 câu thiếu hỏi chung trong 1 lượt retry
+
+    res = translate_texts(["One", "Two", "Three"], "Tiếng Việt", _batch_retry_ask, include_rules=False)
+    assert res.texts == ["Một", "Hai", "Ba"] and res.failed == []
+    assert len(calls) == 2
+
+    # 3. cache_prompt=True chỉ gửi tới llama-server nội bộ
+    seen_payloads = []
+    class _FakeResp:
+        def raise_for_status(self): pass
+        def json(self): return {"choices": [{"message": {"content": "ok"}}]}
+    class _FakeClient:
+        is_closed = False
+        def post(self, _ep, headers=None, json=None, timeout=None):
+            seen_payloads.append(json)
+            return _FakeResp()
+
+    monkeypatch.setattr(local_llm, "ensure_running", lambda: ("http://127.0.0.1:9999/v1", "k"))
+    monkeypatch.setattr(LLMAPIService, "_sync_client", _FakeClient(), raising=False)
+    LLMAPIService.fetch_ai_sync(BUILTIN_BASE_URL, "", "local", "sys", "usr")
+    LLMAPIService.fetch_ai_sync("https://api.example.com/v1", "sk-1", "gpt", "sys", "usr")
+    assert seen_payloads[0].get("cache_prompt") is True
+    assert "cache_prompt" not in seen_payloads[1]
+
+
+def test_delete_builtin_model_and_timeline_caption_drag_create_and_snap(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.core.types import SubtitleBlock
+    from src.services import local_llm
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+    from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+
+    # 1. Nút xoá model trong Cài đặt: bật khi có tệp, xoá xong thì tắt và dọn file
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(local_llm, "llm_dir", lambda: str(tmp_path))
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    try:
+        mgr.config_path = str(tmp_path / "settings.json")
+        mgr.settings = SystemSettings(translate_builtin_model="qwen3.5-2b-q4")
+        gguf = tmp_path / local_llm.get_model_spec("qwen3.5-2b-q4")["filename"]
+        gguf.write_bytes(b"fake-gguf")
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            assert dlg.btn_tr_delete.isEnabled() is True
+            monkeypatch.setattr(ThemedConfirmDialog, "ask_confirm", lambda *_a, **_kw: True)
+            dlg._on_delete_tr_model()
+            assert not gguf.exists()
+            assert dlg.btn_tr_delete.isEnabled() is False
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings
+
+    # 2. Timeline: kéo lên trên track phụ đề cao nhất nhận lệnh tạo track mới & snap giữa các caption track
+    canvas = VisualTimelineCanvas()
+    try:
+        canvas.resize(1000, 360)
+        c1 = canvas.sequence.caption_main
+        c2 = canvas.sequence.add_track("caption")
+        c2.subtitle_blocks = [SubtitleBlock.from_seconds(3.5, 5.2, "Track C2")]
+        canvas._relayout()
+
+        top_y, _ = canvas._row(c2)
+        assert canvas._should_create_caption_track_at(top_y - 2.0) is True
+        assert canvas._should_create_caption_track_at(top_y + 5.0) is False
+
+        targets = canvas._collect_snap_targets()
+        assert 3500 in targets and 5200 in targets
+
+        c2.hidden = True
+        hidden_targets = canvas._collect_snap_targets()
+        assert 3500 not in hidden_targets and 5200 not in hidden_targets
+    finally:
+        canvas.close()
+        canvas.deleteLater()

@@ -11,7 +11,7 @@ from typing import Callable, List, Optional
 
 from src.processors.text_sanitizer import TextSanitizer
 
-BATCH_SIZE = 10     # Đủ ngữ cảnh để dịch liền mạch mà model nhỏ chưa bắt đầu bỏ/gộp dòng
+BATCH_SIZE = 20     # Giảm số lượt gọi prompt-eval trên CPU mà vẫn giữ định dạng đánh số ổn định
 CONTEXT_LINES = 2   # Câu liền trước gửi kèm để hiểu câu bị ngắt giữa chừng (không dịch lại)
 
 TARGET_LANGUAGES = (
@@ -63,19 +63,54 @@ class TranslationResult:
     failed: List[int] = field(default_factory=list)
 
 
-def _build_prompt(lines: List[str], context: List[str], language: str, style_instruction: str = "") -> str:
+def build_translation_system_prompt(language: str, style_instruction: str = "") -> str:
+    """Prompt hệ thống bất biến cho toàn phiên dịch: giữ cố định ở đầu ngữ cảnh để tái sử dụng KV prefix cache."""
     style_note = (style_instruction or "").strip() or "tự nhiên như lời nói."
-    parts = [
-        f"Dịch {len(lines)} câu phụ đề sau sang {language}.",
+    return "\n".join([
+        f"Bạn là người dịch phụ đề chuyên nghiệp sang {language}.",
         f"- Phong cách dịch: {style_note}",
         "- Trả về đúng số dòng, mỗi dòng dạng 'số. bản dịch', không thêm lời dẫn hay giải thích.",
+        "- Chỉ viết số thứ tự một lần ở đầu dòng, KHÔNG lặp lại số thứ tự vào nội dung câu.",
         "- Không gộp, không tách, không bỏ câu nào, kể cả câu cụt vì câu sau nói tiếp.",
-        f"- Câu đã là {language} thì chép lại nguyên văn.",
+        f"- Câu đã là {language} thì giữ nguyên nội dung.",
         f"- Bản dịch chỉ dùng {language}; từ đang được giảng nghĩa thì giữ nguyên, phần nghĩa diễn đạt bằng từ khác.",
-    ]
+    ])
+
+
+def build_spellcheck_system_prompt() -> str:
+    """Prompt hệ thống bất biến cho sửa chính tả: tối ưu KV prefix cache giữa các cụm."""
+    return "\n".join([
+        "Bạn là biên tập viên sửa chính tả phụ đề chuyên nghiệp.",
+        "- Sửa lỗi chính tả, dấu thanh, lỗi đánh máy và dấu câu cho từng dòng.",
+        "- Trả về đúng số dòng, mỗi dòng dạng 'số. câu đã sửa', không thêm lời dẫn hay giải thích.",
+        "- Chỉ viết số thứ tự một lần ở đầu dòng, KHÔNG lặp lại số thứ tự vào nội dung câu.",
+        "- Giữ nguyên ngôn ngữ gốc, nghĩa gốc và văn phong nói (tuyệt đối KHÔNG dịch sang ngôn ngữ khác).",
+        "- Không gộp, không tách, không bỏ câu nào; câu nào đã đúng chính tả thì giữ nguyên nội dung câu đó.",
+    ])
+
+
+def _build_prompt(
+    lines: List[str],
+    context: List[str],
+    language: str,
+    style_instruction: str = "",
+    *,
+    include_rules: bool = True,
+) -> str:
+    parts: List[str] = []
+    if include_rules:
+        style_note = (style_instruction or "").strip() or "tự nhiên như lời nói."
+        parts.extend([
+            f"Dịch {len(lines)} câu phụ đề sau sang {language}.",
+            f"- Phong cách dịch: {style_note}",
+            "- Trả về đúng số dòng, mỗi dòng dạng 'số. bản dịch', không thêm lời dẫn hay giải thích.",
+            "- Không gộp, không tách, không bỏ câu nào, kể cả câu cụt vì câu sau nói tiếp.",
+            f"- Câu đã là {language} thì chép lại nguyên văn.",
+            f"- Bản dịch chỉ dùng {language}; từ đang được giảng nghĩa thì giữ nguyên, phần nghĩa diễn đạt bằng từ khác.",
+        ])
     if context:
         parts.append("\nCâu ngay trước (chỉ để hiểu ngữ cảnh, KHÔNG dịch):\n" + "\n".join(context))
-    parts.append("\nCần dịch:\n" + "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1)))
+    parts.append(("\n" if parts else "") + "Cần dịch:\n" + "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1)))
     return "\n".join(parts)
 
 
@@ -100,17 +135,19 @@ def _keep_two_lines(source: str, translated: str) -> str:
     return f"{translated[:cut]}\n{translated[cut + 1:]}"
 
 
-def _build_spellcheck_prompt(lines: List[str], context: List[str]) -> str:
-    parts = [
-        f"Sửa lỗi chính tả, dấu thanh, lỗi đánh máy và dấu câu cho {len(lines)} câu phụ đề sau.",
-        "- Trả về đúng số dòng, mỗi dòng dạng 'số. câu đã sửa', không thêm lời dẫn hay giải thích.",
-        "- Chỉ viết số thứ tự một lần ở đầu dòng, KHÔNG lặp lại số thứ tự vào nội dung câu.",
-        "- Giữ nguyên ngôn ngữ gốc, nghĩa gốc và văn phong nói (tuyệt đối KHÔNG dịch sang ngôn ngữ khác).",
-        "- Không gộp, không tách, không bỏ câu nào; câu nào đã đúng chính tả thì giữ nguyên nội dung câu đó.",
-    ]
+def _build_spellcheck_prompt(lines: List[str], context: List[str], *, include_rules: bool = True) -> str:
+    parts: List[str] = []
+    if include_rules:
+        parts.extend([
+            f"Sửa lỗi chính tả, dấu thanh, lỗi đánh máy và dấu câu cho {len(lines)} câu phụ đề sau.",
+            "- Trả về đúng số dòng, mỗi dòng dạng 'số. câu đã sửa', không thêm lời dẫn hay giải thích.",
+            "- Chỉ viết số thứ tự một lần ở đầu dòng, KHÔNG lặp lại số thứ tự vào nội dung câu.",
+            "- Giữ nguyên ngôn ngữ gốc, nghĩa gốc và văn phong nói (tuyệt đối KHÔNG dịch sang ngôn ngữ khác).",
+            "- Không gộp, không tách, không bỏ câu nào; câu nào đã đúng chính tả thì giữ nguyên nội dung câu đó.",
+        ])
     if context:
         parts.append("\nCâu ngay trước (chỉ để hiểu ngữ cảnh, KHÔNG sửa lại):\n" + "\n".join(context))
-    parts.append("\nCần kiểm tra chính tả:\n" + "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1)))
+    parts.append(("\n" if parts else "") + "Cần kiểm tra chính tả:\n" + "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1)))
     return "\n".join(parts)
 
 
@@ -145,8 +182,12 @@ def _run_line_batches(
     for start in range(0, len(todo), BATCH_SIZE):
         batch = todo[start:start + BATCH_SIZE]
         got = _ask(batch)
+        missing = [i for i in batch if not got.get(i)]
+        if len(missing) > 1:
+            got.update(_ask(missing))
+            missing = [i for i in missing if not got.get(i)]
         for i in batch:
-            text = got.get(i) or _ask([i]).get(i)
+            text = got.get(i) or (_ask([i]).get(i) if i in missing else None)
             if text:
                 if not _ECHOED_NUM_RE.match(flat[i]):
                     while _ECHOED_NUM_RE.match(text):
@@ -173,11 +214,15 @@ def translate_texts(
     on_progress: Optional[Callable[[int, int], None]] = None,
     cancel_event: Optional[threading.Event] = None,
     style_instruction: str = "",
+    *,
+    include_rules: bool = True,
 ) -> TranslationResult:
-    """`ask(prompt) -> trả lời`. Câu thiếu trong cụm được hỏi lại riêng một lần; vẫn thiếu thì giữ chữ gốc và báo."""
+    """`ask(prompt) -> trả lời`. Câu thiếu trong cụm được hỏi lại; vẫn thiếu thì giữ chữ gốc và báo."""
     return _run_line_batches(
         texts,
-        lambda lines, ctx: _build_prompt(lines, ctx, language, style_instruction=style_instruction),
+        lambda lines, ctx: _build_prompt(
+            lines, ctx, language, style_instruction=style_instruction, include_rules=include_rules
+        ),
         ask,
         on_progress=on_progress,
         cancel_event=cancel_event,
@@ -190,11 +235,13 @@ def spellcheck_texts(
     ask: Callable[[str], str],
     on_progress: Optional[Callable[[int, int], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    *,
+    include_rules: bool = True,
 ) -> TranslationResult:
     """Sửa chính tả từng câu bằng LLM nhưng giữ nguyên ngôn ngữ gốc, số dòng và mốc thời gian."""
     return _run_line_batches(
         texts,
-        _build_spellcheck_prompt,
+        lambda lines, ctx: _build_spellcheck_prompt(lines, ctx, include_rules=include_rules),
         ask,
         on_progress=on_progress,
         cancel_event=cancel_event,

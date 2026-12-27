@@ -11,6 +11,8 @@ from PySide6.QtWidgets import QFileDialog
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager
 from src.processors.subtitle_translator import (
+    build_spellcheck_system_prompt,
+    build_translation_system_prompt,
     resolve_translation_style,
     spellcheck_texts,
     target_language,
@@ -333,10 +335,15 @@ class TranslateController(QObject):
                 f"Đang sửa chính tả {len(rows)} câu..." if is_spellcheck else f"Đang dịch {len(rows)} câu sang {language}...",
             )
 
+            cur_settings = SystemSettingsManager().settings
+            _, _, cur_style_instr = resolve_translation_style(
+                getattr(cur_settings, "translate_style", "natural"),
+                getattr(cur_settings, "custom_translation_styles", []),
+            )
             sys_prompt = (
-                "Bạn là biên tập viên sửa chính tả phụ đề chuyên nghiệp."
+                build_spellcheck_system_prompt()
                 if is_spellcheck
-                else "Bạn là người dịch phụ đề chuyên nghiệp."
+                else build_translation_system_prompt(language, style_instruction=cur_style_instr)
             )
 
             def _ask(prompt: str) -> str:
@@ -346,16 +353,12 @@ class TranslateController(QObject):
 
             if is_spellcheck:
                 result = spellcheck_texts([r[2] for r in rows], _ask,
-                                          lambda done, total: self._progress.emit(done * 100 // total, ""), cancel)
+                                          lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
+                                          include_rules=False)
             else:
-                cur_settings = SystemSettingsManager().settings
-                _, _, cur_style_instr = resolve_translation_style(
-                    getattr(cur_settings, "translate_style", "natural"),
-                    getattr(cur_settings, "custom_translation_styles", []),
-                )
                 result = translate_texts([r[2] for r in rows], language, _ask,
                                          lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
-                                         style_instruction=cur_style_instr)
+                                         style_instruction=cur_style_instr, include_rules=False)
             if dst:
                 SubtitleService(None, None).write_output(
                     dst, [{"start": s, "end": e, "text": t} for (s, e, _), t in zip(rows, result.texts)], "srt")

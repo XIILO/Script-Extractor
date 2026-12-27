@@ -185,7 +185,7 @@ class SystemSettings:
     translate_style: str = "natural"      # id trong BUILTIN_TRANSLATION_STYLES hoặc custom_translation_styles
     custom_translation_styles: List[Dict[str, str]] = field(default_factory=list)  # [{"id", "name", "instruction"}]
     translate_engine: str = "builtin"     # 'builtin' = model trên máy | 'provider' = nhà cung cấp LLM đã cấu hình
-    translate_builtin_model: str = "gemma-4-e2b"  # 'gemma-4-e2b' | 'qwen3.5-4b-q4'
+    translate_builtin_model: str = "gemma-4-e2b"  # 'gemma-4-e2b' | 'qwen3.5-4b-q4' | 'qwen3.5-2b-q4'
     translate_output: str = "replace"     # 'replace' | 'new_track' | 'srt'
     enable_spellcheck: bool = True        # Bật/tắt lệnh Sửa chính tả (AI) trong menu ngữ cảnh & menu Chỉnh sửa
     # Tham số tối ưu & cấu hình runtime cho LLM tích hợp (llama-server)
