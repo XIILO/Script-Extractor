@@ -827,8 +827,16 @@ class SystemSettingsDialog(QDialog):
         self.cmb_tr_engine.addItem("Nhà cung cấp LLM ở trên", "provider")
         self.btn_tr_download = ModelDownloadButton()
         self.btn_tr_delete = QPushButton()
-        self.btn_tr_delete.setIcon(get_icon("trash", "error"))
+        self.btn_tr_delete.setObjectName("modelDeleteButton")
+        self.btn_tr_delete.setIcon(get_icon("trash", "danger", 14))
+        self.btn_tr_delete.setIconSize(QSize(14, 14))
         self.btn_tr_delete.setFixedSize(CONTROL_H, CONTROL_H)
+        self.btn_tr_delete.setStyleSheet(
+            "QPushButton#modelDeleteButton { padding: 0px; min-width: 26px; max-width: 26px; "
+            "min-height: 26px; max-height: 26px; border-radius: 6px; }"
+            "QPushButton#modelDeleteButton:hover:enabled { background-color: @{danger_container}; "
+            "border-color: @{danger}; }"
+        )
         self.btn_tr_delete.setCursor(Qt.PointingHandCursor)
         self.btn_tr_delete.setToolTip("Xoá tệp model cục bộ đang chọn khỏi máy")
         self.btn_tr_delete.clicked.connect(self._on_delete_tr_model)
@@ -846,12 +854,18 @@ class SystemSettingsDialog(QDialog):
         self.cmb_tr_output.addItem("Thay ngay trong kịch bản", "replace")
         self.cmb_tr_output.addItem("Tạo track phụ đề mới (C2, C3...)", "new_track")
         self.cmb_tr_output.addItem("Lưu thành tệp SRT mới", "srt")
+        self.cmb_tr_mode = QComboBox()
+        self.cmb_tr_mode.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_tr_mode.setMinimumContentsLength(10)
+        self.cmb_tr_mode.addItem("Theo câu trọn vẹn (Tự chia nhịp)", "smart_sentence")
+        self.cmb_tr_mode.addItem("Giữ đúng từng dòng (1-1)", "line_by_line")
         self.chk_spellcheck = AppleSwitch()
         self._add_group(lay, "Dịch & Chính tả", [
             self._row("Dịch sang", "Lệnh dịch trong menu chạy thẳng theo các lựa chọn này.", self.cmb_tr_language),
             self._row("Phong cách dịch", "Chọn giọng văn dịch hoặc bấm + để tự thêm phong cách riêng.", style_box),
             self._row("Dịch bằng", "Trên máy này: chạy không cần mạng, bấm nút tròn để tải model trước.", engine_box),
             self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z; Track mới giữ nguyên bản gốc.", self.cmb_tr_output),
+            self._row("Nhịp dịch", "Theo câu trọn vẹn: gom câu, dịch đúng ngữ pháp rồi chia lại nhịp khi xuất Track mới / SRT.", self.cmb_tr_mode),
             self._row("Sửa chính tả (AI)", "Bật/tắt lệnh Sửa chính tả khi bôi đen hoặc toàn bộ kịch bản.", self.chk_spellcheck),
         ])
 
@@ -1593,7 +1607,8 @@ class SystemSettingsDialog(QDialog):
             )
             for combo, value in ((self.cmb_tr_language, cfg.translate_language),
                                  (self.cmb_tr_engine, engine_val),
-                                 (self.cmb_tr_output, cfg.translate_output)):
+                                 (self.cmb_tr_output, cfg.translate_output),
+                                 (self.cmb_tr_mode, getattr(cfg, "translate_mode", "smart_sentence"))):
                 combo.setCurrentIndex(max(0, combo.findData(value)))
             self.chk_spellcheck.setChecked(bool(getattr(cfg, "enable_spellcheck", True)))
             self._custom_translation_styles = list(
@@ -1872,6 +1887,7 @@ class SystemSettingsDialog(QDialog):
             else:
                 cfg.translate_engine = "provider"
             cfg.translate_output = self.cmb_tr_output.currentData()
+            cfg.translate_mode = str(self.cmb_tr_mode.currentData() or "smart_sentence")
             cfg.custom_translation_styles = self.manager._coerce(
                 "custom_translation_styles", self._custom_translation_styles
             )

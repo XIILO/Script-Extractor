@@ -11,11 +11,13 @@ from PySide6.QtWidgets import QFileDialog
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager
 from src.processors.subtitle_translator import (
+    build_sentence_translation_system_prompt,
     build_spellcheck_system_prompt,
     build_translation_system_prompt,
     resolve_translation_style,
     spellcheck_texts,
     target_language,
+    translate_sentence_blocks,
     translate_texts,
 )
 from src.services import local_llm
@@ -110,6 +112,12 @@ class TranslateController(QObject):
             config = {"base_url": BUILTIN_BASE_URL, "model_name": spec["label"], "api_key": ""}
 
         items = [(b.start, b.end, b.text) for b in rows.values()]
+        cues_ms = [(b.start_ms, b.end_ms, b.text) for b in rows.values()]
+        use_sentence_mode = (
+            not is_spellcheck
+            and output_mode in ("new_track", "srt")
+            and getattr(settings, "translate_mode", "smart_sentence") != "line_by_line"
+        )
         if output_mode in ("replace", "new_track"):
             if output_mode == "new_track":
                 media_studio = getattr(self._win, "media_studio", None)
@@ -136,10 +144,15 @@ class TranslateController(QObject):
                 )
             else:
                 on_done = lambda result: self._replace_in_script(list(rows), items, result, is_spellcheck=is_spellcheck)
-            if model_id == local_llm.DEFAULT_MODEL_ID and not is_spellcheck:
-                self._run(items, language, config, builtin, None, on_done)
-            else:
-                self._run(items, language, config, builtin, None, on_done, model_id=model_id, mode=mode)
+            kw: dict = {}
+            if model_id != local_llm.DEFAULT_MODEL_ID or is_spellcheck:
+                kw["model_id"] = model_id
+            if is_spellcheck:
+                kw["mode"] = mode
+            if use_sentence_mode:
+                kw["sentence_cues"] = cues_ms
+                kw["lang_code"] = code
+            self._run(items, language, config, builtin, None, on_done, **kw)
             return
         source = vm.current_file_path or ""
         stem = os.path.splitext(os.path.basename(source))[0] or "phu_de"
@@ -150,12 +163,19 @@ class TranslateController(QObject):
         if source and os.path.normcase(os.path.abspath(dst)) == os.path.normcase(os.path.abspath(source)):
             event_bus.notify.emit("warning", "Hãy chọn tên khác: bản dịch không ghi đè lên phụ đề gốc.", 4000)
             return
-        if model_id == local_llm.DEFAULT_MODEL_ID:
-            self._run(items, language, config, builtin, dst, lambda result: self._report(
-                result, list(rows), f"Đã dịch {len(items)} câu -> {os.path.basename(dst)}"))
-        else:
-            self._run(items, language, config, builtin, dst, lambda result: self._report(
-                result, list(rows), f"Đã dịch {len(items)} câu -> {os.path.basename(dst)}"), model_id=model_id)
+        kw_srt: dict = {}
+        if model_id != local_llm.DEFAULT_MODEL_ID:
+            kw_srt["model_id"] = model_id
+        if use_sentence_mode:
+            kw_srt["sentence_cues"] = cues_ms
+            kw_srt["lang_code"] = code
+        self._run(
+            items, language, config, builtin, dst,
+            lambda result: self._report(
+                result, list(rows), f"Đã dịch {len(getattr(result, 'cues', items))} câu -> {os.path.basename(dst)}"
+            ),
+            **kw_srt,
+        )
 
     def _create_new_caption_track(
         self,
@@ -190,41 +210,57 @@ class TranslateController(QObject):
 
         new_blocks: list[SubtitleBlock] = []
         new_intervals: list[tuple[int, int]] = []
-        snap_rows = snapshot or [
-            (
-                idx,
-                blocks[idx].start if 0 <= idx < len(blocks) else s_txt,
-                blocks[idx].end if 0 <= idx < len(blocks) else e_txt,
-                blocks[idx].start_ms if 0 <= idx < len(blocks) else 0,
-                blocks[idx].end_ms if 0 <= idx < len(blocks) else 0,
-                list(blocks[idx].words) if (0 <= idx < len(blocks) and getattr(blocks[idx], "words", None)) else None,
-                getattr(blocks[idx], "words_source", "") if 0 <= idx < len(blocks) else "",
-            )
-            for idx, (s_txt, e_txt, _old) in zip(indices, items)
-        ]
+        if hasattr(result, "cues"):
+            for cue in result.cues:
+                blk = SubtitleBlock(
+                    start=cue["start"],
+                    end=cue["end"],
+                    text=cue["text"],
+                    is_metadata=False,
+                    words=None,
+                    source=f"translate:{lang_code}",
+                    words_source="",
+                )
+                new_blocks.append(blk)
+                s_i = int(cue.get("start_ms", blk.start_ms))
+                e_i = max(s_i + 1, int(cue.get("end_ms", blk.end_ms)))
+                new_intervals.append((s_i, e_i))
+        else:
+            snap_rows = snapshot or [
+                (
+                    idx,
+                    blocks[idx].start if 0 <= idx < len(blocks) else s_txt,
+                    blocks[idx].end if 0 <= idx < len(blocks) else e_txt,
+                    blocks[idx].start_ms if 0 <= idx < len(blocks) else 0,
+                    blocks[idx].end_ms if 0 <= idx < len(blocks) else 0,
+                    list(blocks[idx].words) if (0 <= idx < len(blocks) and getattr(blocks[idx], "words", None)) else None,
+                    getattr(blocks[idx], "words_source", "") if 0 <= idx < len(blocks) else "",
+                )
+                for idx, (s_txt, e_txt, _old) in zip(indices, items)
+            ]
 
-        for row, translated in zip(snap_rows, result.texts):
-            idx, start_str, end_str, start_ms, end_ms, words, w_src = row
-            # Nếu vẫn đang đứng ở track nguồn và câu chưa bị xoá/đổi chỗ, lấy mốc mới nhất nếu user vừa chỉnh tay nhẹ
-            if src_track_alive is active_track and 0 <= idx < len(blocks):
-                cur_b = blocks[idx]
-                start_str, end_str = cur_b.start, cur_b.end
-                start_ms, end_ms = cur_b.start_ms, cur_b.end_ms
-                words = list(cur_b.words) if getattr(cur_b, "words", None) else words
-                w_src = getattr(cur_b, "words_source", "") or w_src
-            blk = SubtitleBlock(
-                start=start_str,
-                end=end_str,
-                text=translated,
-                is_metadata=False,
-                words=words,
-                source=f"translate:{lang_code}",
-                words_source=w_src,
-            )
-            new_blocks.append(blk)
-            s_i = int(getattr(blk, "start_ms", start_ms))
-            e_i = max(s_i + 1, int(getattr(blk, "end_ms", end_ms)))
-            new_intervals.append((s_i, e_i))
+            for row, translated in zip(snap_rows, result.texts):
+                idx, start_str, end_str, start_ms, end_ms, words, w_src = row
+                # Nếu vẫn đang đứng ở track nguồn và câu chưa bị xoá/đổi chỗ, lấy mốc mới nhất nếu user vừa chỉnh tay nhẹ
+                if src_track_alive is active_track and 0 <= idx < len(blocks):
+                    cur_b = blocks[idx]
+                    start_str, end_str = cur_b.start, cur_b.end
+                    start_ms, end_ms = cur_b.start_ms, cur_b.end_ms
+                    words = list(cur_b.words) if getattr(cur_b, "words", None) else words
+                    w_src = getattr(cur_b, "words_source", "") or w_src
+                blk = SubtitleBlock(
+                    start=start_str,
+                    end=end_str,
+                    text=translated,
+                    is_metadata=False,
+                    words=words,
+                    source=f"translate:{lang_code}",
+                    words_source=w_src,
+                )
+                new_blocks.append(blk)
+                s_i = int(getattr(blk, "start_ms", start_ms))
+                e_i = max(s_i + 1, int(getattr(blk, "end_ms", end_ms)))
+                new_intervals.append((s_i, e_i))
 
         if not new_blocks:
             event_bus.notify.emit("warning", "Không có câu dịch hợp lệ để đưa lên track phụ đề.", 3500)
@@ -279,6 +315,12 @@ class TranslateController(QObject):
 
     @staticmethod
     def _report(result, indices: list[int], message: str, *, is_spellcheck: bool = False) -> None:
+        if hasattr(result, "failed_spans"):
+            if not result.failed_spans:
+                event_bus.notify.emit("success", f"{message}.", 5000)
+            else:
+                event_bus.notify.emit("warning", f"{message}. Có {len(result.failed_spans)} đoạn chưa dịch trọn vẹn.", 7000)
+            return
         if not result.failed:
             event_bus.notify.emit("success", f"{message}.", 5000)
             return
@@ -300,7 +342,8 @@ class TranslateController(QObject):
             icon_name="refresh", tone="info", primary_text="Tải và chạy" if is_spellcheck else "Tải và dịch", cancel_text="Hủy")
 
     def _run(self, rows: list[tuple[str, str, str]], language: str, config: dict, builtin: bool,
-             dst: str | None, on_result, model_id: str | None = None, mode: str = "translate") -> None:
+             dst: str | None, on_result, model_id: str | None = None, mode: str = "translate",
+             sentence_cues: list[tuple[int, int, str]] | None = None, lang_code: str = "") -> None:
         """Chạy LLM nền (dịch hoặc sửa chính tả); có `dst` thì ghi luôn ra SRT ở luồng nền."""
         is_spellcheck = (mode == "spellcheck")
         cancel = self._cancel = threading.Event()
@@ -340,11 +383,12 @@ class TranslateController(QObject):
                 getattr(cur_settings, "translate_style", "natural"),
                 getattr(cur_settings, "custom_translation_styles", []),
             )
-            sys_prompt = (
-                build_spellcheck_system_prompt()
-                if is_spellcheck
-                else build_translation_system_prompt(language, style_instruction=cur_style_instr)
-            )
+            if is_spellcheck:
+                sys_prompt = build_spellcheck_system_prompt()
+            elif sentence_cues is not None:
+                sys_prompt = build_sentence_translation_system_prompt(language, style_instruction=cur_style_instr)
+            else:
+                sys_prompt = build_translation_system_prompt(language, style_instruction=cur_style_instr)
 
             def _ask(prompt: str) -> str:
                 return LLMAPIService.fetch_ai_sync(
@@ -355,13 +399,22 @@ class TranslateController(QObject):
                 result = spellcheck_texts([r[2] for r in rows], _ask,
                                           lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
                                           include_rules=False)
+            elif sentence_cues is not None:
+                result = translate_sentence_blocks(
+                    sentence_cues, language, lang_code, _ask,
+                    lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
+                    style_instruction=cur_style_instr, include_rules=False,
+                )
             else:
                 result = translate_texts([r[2] for r in rows], language, _ask,
                                          lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
                                          style_instruction=cur_style_instr, include_rules=False)
             if dst:
-                SubtitleService(None, None).write_output(
-                    dst, [{"start": s, "end": e, "text": t} for (s, e, _), t in zip(rows, result.texts)], "srt")
+                if hasattr(result, "cues"):
+                    out_rows = [{"start": c["start"], "end": c["end"], "text": c["text"]} for c in result.cues]
+                else:
+                    out_rows = [{"start": s, "end": e, "text": t} for (s, e, _), t in zip(rows, result.texts)]
+                SubtitleService(None, None).write_output(dst, out_rows, "srt")
             return result
 
         def _cleanup() -> None:

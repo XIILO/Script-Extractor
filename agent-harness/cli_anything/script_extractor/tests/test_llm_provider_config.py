@@ -1233,6 +1233,11 @@ def test_delete_builtin_model_and_timeline_caption_drag_create_and_snap(tmp_path
         dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
         try:
             assert dlg.btn_tr_delete.isEnabled() is True
+            img = dlg.btn_tr_delete.icon().pixmap(14, 14).toImage()
+            assert any(
+                img.pixelColor(x, y).alpha() > 0
+                for x in range(img.width()) for y in range(img.height())
+            ), "Icon nút xoá model bị rỗng/trong suốt"
             monkeypatch.setattr(ThemedConfirmDialog, "ask_confirm", lambda *_a, **_kw: True)
             dlg._on_delete_tr_model()
             assert not gguf.exists()
@@ -1266,3 +1271,105 @@ def test_delete_builtin_model_and_timeline_caption_drag_create_and_snap(tmp_path
     finally:
         canvas.close()
         canvas.deleteLater()
+
+
+def test_sentence_aware_translation_splits_target_rhythm_and_distributes_time(tmp_path):
+    from types import SimpleNamespace
+    from PySide6.QtCore import QObject
+    from PySide6.QtWidgets import QApplication
+    from src.core.sequence import Sequence
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.core.types import SubtitleBlock
+    from src.processors.subtitle_translator import (
+        SentenceTranslateResult,
+        split_translated_sentence,
+        translate_sentence_blocks,
+    )
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+    from src.ui.components.translate_controller import TranslateController
+
+    # 1. Mảnh vụn tiếng Việt không dấu chấm, gap=0ms -> gom câu & chia lại nhịp tiếng Nhật tự nhiên
+    cues = [
+        (0, 1203, "Thiết bị được sử dụng"),
+        (1203, 2665, "Sớm nhất để tính toán"),
+        (2665, 4489, "Đó là bàn tính abacus"),
+        (4489, 5411, "Được phát minh ra"),
+        (5411, 6874, "Ở mesopotamia"),
+        (6874, 8458, "Vào khoảng 2.500 năm"),
+        (8458, 9740, "Trước công nguyên"),
+        (9740, 10702, "Nó là một máy tính"),
+        (10702, 11944, "Hoạt động bằng tay"),
+        (11944, 13888, "Giúp cộng và trừ nhiều số"),
+    ]
+
+    def _mock_ask(prompt: str) -> str:
+        # Cửa sổ 1..10 giả lập LLM gom 1-7 và 8-10 (không có khoảng trắng sau dấu chấm như LLM Nhật hay trả)
+        if "1..10" in prompt:
+            return (
+                "1-7.最も初期の計算器具は、紀元前2500年頃にメソポタミアで発明されたそろばんです。\n"
+                "8-10. 手動で動作し、多くの数の加減算を行う計算機です。"
+            )
+        return "1. フォールバック"
+
+    res = translate_sentence_blocks(cues, "Tiếng Nhật", "ja", _mock_ask, include_rules=False)
+    assert res.failed_spans == []
+    assert len(res.cues) >= 3
+    # Khóa biên câu 1-7 [0..9740ms] và 8-10 [9740..13888ms] chính xác không trôi sync
+    assert res.cues[0]["start_ms"] == 0
+    assert res.cues[-1]["end_ms"] == 13888
+    assert any(c["end_ms"] == 9740 for c in res.cues)
+    # Bảo toàn nguyên con số 2500 (không bị cắt đôi '25 / 00')
+    joined = "".join(c["text"].replace("\n", "") for c in res.cues)
+    assert "2500" in joined and "そろばん" in joined
+    for idx in range(len(res.cues) - 1):
+        assert res.cues[idx]["end_ms"] <= res.cues[idx + 1]["start_ms"]
+        assert res.cues[idx]["start_ms"] < res.cues[idx]["end_ms"]
+
+    # Tiếng Anh câu dài tự ngắt ở biên từ hợp lý
+    en_pieces = split_translated_sentence(
+        "The earliest device used for calculating was the abacus, which was invented in Mesopotamia around 2,500 BC.",
+        "en", 9740,
+    )
+    assert len(en_pieces) >= 2 and all(len(line) <= 45 for p in en_pieces for line in p.splitlines())
+
+    # 2. Cài đặt hiển thị và lưu translate_mode
+    QApplication.instance() or QApplication([])
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    try:
+        mgr.config_path = str(tmp_path / "settings.json")
+        mgr.settings = SystemSettings()
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            assert dlg.cmb_tr_mode.currentData() == "smart_sentence"
+            dlg.cmb_tr_mode.setCurrentIndex(dlg.cmb_tr_mode.findData("line_by_line"))
+            dlg._action_save()
+            assert mgr.settings.translate_mode == "line_by_line"
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings
+
+    # 3. TranslateController._create_new_caption_track nhận SentenceTranslateResult (khác số lượng khối gốc)
+    seq = Sequence("T")
+    c1 = seq.caption_main
+    c1.subtitle_blocks = [SubtitleBlock.from_seconds(s / 1000.0, e / 1000.0, t) for s, e, t in cues]
+    class _Sig:
+        def emit(self): pass
+    fake_canvas = SimpleNamespace(
+        sequence=seq, duration_ms=60000, _other_cap_cache={},
+        add_track=lambda k: seq.add_track(k),
+        refresh_layout=lambda: None, track_state_changed=_Sig(), update=lambda: None,
+    )
+    fake_win = QObject()
+    fake_win.script_editor_panel = SimpleNamespace(vm=SimpleNamespace(blocks=list(c1.subtitle_blocks), current_file_path=""))
+    fake_win.media_studio = SimpleNamespace(audio_station=SimpleNamespace(timeline_canvas=fake_canvas))
+    fake_win._on_caption_track_focused = lambda _tr: None
+
+    ctrl = TranslateController(fake_win)
+    ctrl._create_new_caption_track(list(range(len(cues))), [], res, "ja", "Tiếng Nhật", src_track=c1)
+    c2 = seq.active_caption_track
+    assert c2 is not c1 and c2.caption_language == "ja"
+    assert len(c2.subtitle_blocks) == len(res.cues) and len(c1.subtitle_blocks) == len(cues)
