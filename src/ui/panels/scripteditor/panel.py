@@ -600,6 +600,10 @@ class ScriptEditorPanel(QWidget):
 
     def _get_active_audio_sources(self) -> list[str]:
         active_audios = [p for p in (self.active_audio_files or self.vm.active_audio_files) if os.path.exists(p)]
+        if not active_audios and self.media_studio is not None:
+            seq = getattr(self.media_studio, "timeline_sequence", None)
+            if seq is not None:
+                active_audios = [p for p in seq.dialogue_paths() if os.path.exists(p)]
         if not active_audios and self.vm.current_file_path and os.path.exists(self.vm.current_file_path):
             ext = os.path.splitext(self.vm.current_file_path)[1].lower()
             if ext not in (".srt", ".vtt", ".txt", ".json"):

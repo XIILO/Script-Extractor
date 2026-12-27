@@ -35,6 +35,20 @@ def _clip_to_dict(clip: dict) -> dict:
     return data
 
 
+def _track_to_dict(t: Track, index: dict[int, int]) -> dict:
+    td = {
+        "kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "locked": t.locked,
+        "targeted": bool(getattr(t, "targeted", True)),
+        "caption_source": getattr(t, "caption_source", "") or "",
+        "caption_language": getattr(t, "caption_language", "") or "",
+        "clips": [index[id(c)] for c in t.clips],
+    }
+    blocks = getattr(t, "subtitle_blocks", None)
+    if t.kind == "caption" and blocks:
+        td["subtitle_blocks"] = [b.to_dict() if hasattr(b, "to_dict") else dict(b) for b in blocks]
+    return td
+
+
 def sequence_to_dict(seq: Sequence) -> dict:
     """Clip có hình nằm trên MỘT track video và MỘT track âm thanh bằng chính một dict: lưu theo chỉ số để giữ liên kết."""
     index: dict[int, int] = {}
@@ -44,11 +58,7 @@ def sequence_to_dict(seq: Sequence) -> dict:
             if id(c) not in index:
                 index[id(c)] = len(clips)
                 clips.append(_clip_to_dict(c))
-    tracks = [{"kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "locked": t.locked,
-               "targeted": bool(getattr(t, "targeted", True)),
-               "caption_source": getattr(t, "caption_source", "") or "",
-               "caption_language": getattr(t, "caption_language", "") or "",
-               "clips": [index[id(c)] for c in t.clips]} for t in seq.tracks]
+    tracks = [_track_to_dict(t, index) for t in seq.tracks]
     main = [seq.tracks.index(t) for t in (seq.caption_main, seq.video_main, seq.audio_main)]
     active_cap = getattr(seq, "active_caption_track", seq.caption_main)
     active_cap_idx = seq.tracks.index(active_cap) if active_cap in seq.tracks else main[0]
@@ -63,6 +73,8 @@ def sequence_to_dict(seq: Sequence) -> dict:
 
 
 def sequence_from_dict(data: dict) -> Sequence:
+    from src.core.types import SubtitleBlock
+
     seq = Sequence(data.get("name") or "Sequence")
     clips = [dict(c) for c in data.get("clips", [])]
     for c in clips:
@@ -70,10 +82,21 @@ def sequence_from_dict(data: dict) -> Sequence:
             c["markers"] = [dict(m) for m in c["markers"]]  # Không dùng chung với snapshot hoàn tác
     tracks = []
     for td in data.get("tracks", []):
-        t = Track(td["kind"], td["name"], [clips[i] for i in td.get("clips", []) if 0 <= i < len(clips)],
-                  bool(td.get("muted")), bool(td.get("hidden")), bool(td.get("locked")),
-                  bool(td.get("targeted", True)), str(td.get("caption_source") or ""),
-                  caption_language=str(td.get("caption_language") or ""))
+        parsed_blocks = []
+        raw_blocks = td.get("subtitle_blocks")
+        if td["kind"] == "caption" and isinstance(raw_blocks, list):
+            for bd in raw_blocks:
+                if isinstance(bd, SubtitleBlock):
+                    parsed_blocks.append(bd)
+                elif isinstance(bd, dict):
+                    parsed_blocks.append(SubtitleBlock.from_dict(bd))
+        t = Track(
+            td["kind"], td["name"], [clips[i] for i in td.get("clips", []) if 0 <= i < len(clips)],
+            bool(td.get("muted")), bool(td.get("hidden")), bool(td.get("locked")),
+            bool(td.get("targeted", True)), str(td.get("caption_source") or ""),
+            subtitle_blocks=parsed_blocks,
+            caption_language=str(td.get("caption_language") or ""),
+        )
         tracks.append(t)
     main = data.get("main") or []
     if len(tracks) >= 3 and len(main) == 3:
@@ -124,7 +147,14 @@ def save_project(path: str, pool_state: list, overrides: dict, timeline: Sequenc
         # Ghi atomic: mất điện/lỗi giữa chừng không làm hỏng file dự án đang có
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2, default=str)
-        os.replace(tmp, path)
+        for attempt in range(4):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt >= 3:
+                    raise
+                time.sleep(0.025)
         return True
     except OSError as ex:
         logger.error(f"[Project] Không lưu được dự án '{path}': {ex}")

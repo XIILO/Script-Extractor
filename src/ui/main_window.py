@@ -723,7 +723,12 @@ class AppWindow(QMainWindow):
 
     # ---------------- Dự án (.sesproj) ----------------
     def _project_has_content(self) -> bool:
-        return not self.queue_manager.is_empty() or bool(self.media_studio.timeline_sequence.all_clips())
+        seq = self.media_studio.timeline_sequence
+        return (
+            not self.queue_manager.is_empty()
+            or bool(seq.all_clips())
+            or any(bool(getattr(t, "subtitle_blocks", None)) for t in seq.caption_tracks())
+        )
 
     def _update_window_title(self):
         from src.services import project_service
@@ -882,6 +887,8 @@ class AppWindow(QMainWindow):
         self.setUpdatesEnabled(False)
         try:
             timeline = data["timeline"]
+            saved_active_cap = timeline.active_caption_track
+            saved_cap_blocks = {id(ct): list(getattr(ct, "subtitle_blocks", []) or []) for ct in timeline.caption_tracks()}
             for c in timeline.all_clips():
                 c_path = c.get("path", "")
                 c_dur = int(c.get("media_dur_ms") or c.get("src_dur_ms") or 0)
@@ -892,26 +899,50 @@ class AppWindow(QMainWindow):
             tree.history.clear_history()
             tree._import_tree_state(data["media_pool"], overrides=data["output_overrides"])
             self.media_studio.replace_timeline(timeline)
-            self._load_sequence_script(replace_editor=True)
-            # Nạp lại các track phụ đề độc lập (C2, C3...) từ caption_source nếu có
+            # replace_timeline -> audio_loaded có thể kích hoạt _on_audio_loaded ghi đè blocks cũ vào track đang active: khôi phục đúng blocks của dự án
             for ct in timeline.caption_tracks():
-                if ct.caption_source and os.path.isfile(ct.caption_source):
+                restored = saved_cap_blocks.get(id(ct))
+                if restored:
+                    ct.subtitle_blocks = restored
+                elif ct.caption_source and os.path.isfile(ct.caption_source):
                     parsed = self._parse_caption_file(ct.caption_source)
                     if parsed:
                         ct.subtitle_blocks = parsed
-            # Track chính cũng có thể được gắn caption_source (CLI/AI): phải nạp lên editor + timeline,
-            # nếu không mở dự án sẽ trống dù file SRT tồn tại. caption_source là nguồn tường minh nên
-            # ưu tiên hơn SRT cạnh media (sidecar).
+
             main_cap = timeline.caption_main
-            if main_cap.caption_source and main_cap.subtitle_blocks:
-                self.script_editor_panel.load_blocks_direct(
-                    list(main_cap.subtitle_blocks), timeline.name or "Phụ đề",
-                    save_path=main_cap.caption_source,
-                )
-                self.script_editor_panel._update_timeline_blocks()
-            self._last_focused_caption_track = timeline.caption_main
-            if timeline.active_caption_track is not timeline.caption_main:
-                self._on_caption_track_focused(timeline.active_caption_track)
+            # Trỏ active_cap về main_cap TRƯỚC khi nạp main_cap để tín hiệu blocks_updated không ghi đè sang C2/C3
+            timeline.set_active_caption_track(main_cap)
+            if getattr(main_cap, "subtitle_blocks", None):
+                if saved_active_cap is main_cap:
+                    cap_src = getattr(main_cap, "caption_source", "") or ""
+                    if cap_src:
+                        self.script_editor_panel.load_blocks_direct(
+                            list(main_cap.subtitle_blocks), timeline.name or "Phụ đề",
+                            save_path=cap_src,
+                        )
+                        self._set_editor_sources([])
+                    else:
+                        self.script_editor_panel.load_blocks_direct(
+                            list(main_cap.subtitle_blocks), f"{main_cap.name} · Phụ đề Timeline",
+                            save_path=None,
+                        )
+                        self._set_editor_sources(timeline.dialogue_paths())
+                    self.script_editor_panel._update_timeline_blocks()
+                    self._last_focused_caption_track = main_cap
+                else:
+                    # Editor chưa nạp C1 nên không đặt _last_focused_caption_track = main_cap (tránh ghi đè C1 bằng rỗng khi focus sang C2)
+                    self._last_focused_caption_track = None
+            else:
+                self._load_sequence_script(replace_editor=True)
+                main_cap.subtitle_blocks = list(self.script_editor_panel.vm.blocks)
+                self._last_focused_caption_track = main_cap
+
+            if saved_active_cap is not main_cap and saved_active_cap in timeline.tracks:
+                timeline.set_active_caption_track(saved_active_cap)
+                self._on_caption_track_focused(saved_active_cap)
+            if not timeline.all_clips():
+                all_cap_blocks = [b for ct in timeline.caption_tracks() for b in (getattr(ct, "subtitle_blocks", None) or ())]
+                self.media_studio.audio_station.timeline_canvas.ensure_caption_duration(all_cap_blocks, keep_view=False)
             self._reset_timeline_history()
 
             keep_paths = set(self.queue_manager.paths()) | {c.get("path", "") for c in timeline.all_clips() if c.get("path")}
@@ -929,6 +960,27 @@ class AppWindow(QMainWindow):
         self.show_workspace()
         self._show_page(0)
 
+    def _sync_editor_to_active_caption_track(self, *, commit_ime: bool = False) -> None:
+        panel = getattr(self, "script_editor_panel", None)
+        studio = getattr(self, "media_studio", None)
+        if panel is None or studio is None:
+            return
+        if commit_ime:
+            panel.commit_pending_edits()
+            if panel.editor_stack.currentIndex() == 1:
+                panel._doc_sync_timer.stop()
+                panel.vm.sync_blocks_from_document_text(panel.doc_editor.toPlainText())
+        seq = studio.timeline_sequence
+        active_cap = getattr(seq, "active_caption_track", None)
+        if active_cap is not None and active_cap in getattr(seq, "tracks", ()):
+            active_cap.subtitle_blocks = list(panel.vm.blocks)
+
+    def _is_project_only_caption_track(self, track) -> bool:
+        seq = self.media_studio.timeline_sequence
+        if track is None or getattr(track, "caption_source", ""):
+            return False
+        return track is not getattr(seq, "caption_main", None) or not seq.dialogue_paths()
+
     def _save_project(self, save_as: bool = False) -> bool:
         """
         save_as: hỏi tên bằng thẻ rồi lưu vào thư mục dự án mới (bất đồng bộ). Dự án chưa đặt tên cần lưu ngay
@@ -940,7 +992,7 @@ class AppWindow(QMainWindow):
                 path = self._create_project_file(name)
                 if path:
                     self.project_path = path
-                    self._write_project()
+                    self._write_project(flush_edits=True)
             self._ask_project_name("Lưu dự án thành", chosen, ok_text="Lưu")
             return True
         if not self.project_path:
@@ -948,19 +1000,27 @@ class AppWindow(QMainWindow):
             if not path:
                 return False
             self.project_path = path
-        return self._write_project()
+        return self._write_project(flush_edits=True)
 
     def _save_all(self):
         """
-        Ctrl+S: lưu dự án kèm phụ đề đang sửa. Phụ đề không nằm trong file dự án (nguồn là SRT cạnh từng media,
-        xem project_service) nên chỉ ghi dự án thì Ctrl+S "lưu" mà mất chỉnh sửa phụ đề.
+        Ctrl+S: lưu dự án kèm mọi track phụ đề (C1/C2/C3...).
+        Track có tệp nguồn (C1 gắn media hoặc track có caption_source) thì ghi cả ra tệp SRT;
+        track dịch/timeline chưa có tệp riêng được lưu trực tiếp trong tệp dự án .sesproj.
         """
         panel, vm = self.script_editor_panel, self.script_editor_panel.vm
+        seq = self.media_studio.timeline_sequence
+        active_cap = getattr(seq, "active_caption_track", None)
+        has_project = self._project_has_content() or bool(self.project_path)
+        in_project_only_track = has_project and self._is_project_only_caption_track(active_cap)
         saved_captions = False
         if vm.blocks and vm.is_dirty:
-            vm.update_blocks_cache(panel.virtual_list.get_blocks())
+            self._sync_editor_to_active_caption_track(commit_ime=True)
             mode, text = panel.editor_stack.currentIndex(), panel.doc_editor.toPlainText()
-            if self._editor_follows_timeline():
+            if in_project_only_track:
+                # Track dịch/phụ đề phụ chưa gắn file SRT riêng: lưu vào .sesproj, không ghi đè SRT gốc của C1 và không bật hộp Xuất
+                ok, info = True, None
+            elif self._editor_follows_timeline():
                 ok, info = vm.save_multi_clip_session(mode, text)  # Tách phụ đề về đúng SRT của từng clip
             elif vm.current_file_path:
                 ok, info = vm.save_to_disk(vm.current_file_path, mode, text)
@@ -972,23 +1032,33 @@ class AppWindow(QMainWindow):
             if not ok and info is not None:
                 event_bus.notify.emit("error", f"Không lưu được phụ đề: {info}", 3500)
         if not self.project_path:
-            if self.queue_manager.is_empty():
+            if not self._project_has_content():
                 if saved_captions:
                     event_bus.notify.emit("success", "Đã lưu phụ đề.", 2000)
                 return
             self._save_project(save_as=True)  # Dự án chưa có tên: hỏi tên như Premiere
             return
-        if self._write_project():
+        if self._write_project(flush_edits=True):
+            if in_project_only_track and vm.is_dirty:
+                vm._last_saved_state = [b.to_dict() for b in vm.blocks]
+                vm._set_dirty(False)
             event_bus.notify.emit("success", "Đã lưu dự án và phụ đề." if saved_captions else "Đã lưu dự án.", 2000)
 
-    def _write_project(self) -> bool:
+    def _write_project(self, *, flush_edits: bool = False) -> bool:
         from src.services import project_service
+        self._sync_editor_to_active_caption_track(commit_ime=flush_edits)
         ok = project_service.save_project(
             self.project_path, self.queue_panel.tree_widget._export_tree_state(), self.queue_manager.get_overrides(),
             self.media_studio.timeline_sequence)
         if ok:
             project_service.remember_recent(self.project_path)
             self._update_window_title()
+            if flush_edits:
+                panel = self.script_editor_panel
+                active_cap = getattr(self.media_studio.timeline_sequence, "active_caption_track", None)
+                if panel.vm.is_dirty and self._is_project_only_caption_track(active_cap):
+                    panel.vm._last_saved_state = [b.to_dict() for b in panel.vm.blocks]
+                    panel.vm._set_dirty(False)
         else:
             event_bus.notify.emit("error", "Không lưu được dự án.", 3500)
         return ok
@@ -2145,7 +2215,11 @@ class AppWindow(QMainWindow):
         else:
             title = f"{track.name} · Phụ đề Timeline"
             self.script_editor_panel.load_blocks_direct(blocks, title, save_path=None)
-            self._set_editor_sources(self.media_studio.timeline_sequence.dialogue_paths())
+            seq = self.media_studio.timeline_sequence
+            if track is seq.caption_main:
+                self._set_editor_sources(seq.dialogue_paths())
+            else:
+                self._set_editor_sources([])
         self.media_studio.set_subtitle_blocks(vm.blocks)
 
     def _on_blocks_moved_to_track(self, target_track, items: list, copy_mode: bool):

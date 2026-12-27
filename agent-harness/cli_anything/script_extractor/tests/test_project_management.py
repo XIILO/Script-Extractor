@@ -1120,3 +1120,111 @@ def test_settings_controls_share_ai_tab_width_and_never_overflow():
         dlg.close()
         dlg.deleteLater()
         app.processEvents()
+
+
+def test_save_and_load_project_preserves_translation_caption_tracks(tmp_path):
+    """Lưu & mở lại .sesproj phải giữ nguyên toàn bộ các track phụ đề/bản dịch (C1/C2/C3...) không cần tệp SRT riêng."""
+    from src.core.types import SubtitleBlock, Word
+
+    seq = Sequence("Demo")
+    seq.caption_main.subtitle_blocks = [
+        SubtitleBlock("00:00:00,000", "00:00:02,000", "Xin chào", words=[Word(0.0, 0.5, "Xin")]),
+    ]
+    t_en = seq.add_track("caption")
+    t_en.caption_language = "en"
+    t_en.subtitle_blocks = [
+        SubtitleBlock("00:00:00,000", "00:00:02,000", "Hello", source="translate:en", locked=True),
+    ]
+    t_ja = seq.add_track("caption")
+    t_ja.caption_language = "ja"
+    t_ja.subtitle_blocks = [
+        SubtitleBlock("00:00:00,000", "00:00:02,000", "こんにちは", source="translate:ja", disabled=True),
+    ]
+    seq.set_active_caption_track(t_en)
+
+    proj = tmp_path / "translated.sesproj"
+    assert project_service.save_project(str(proj), [], {}, seq)
+    loaded = project_service.load_project(str(proj))
+    assert loaded is not None
+
+    r_seq = loaded["timeline"]
+    caps = {t.name: t for t in r_seq.caption_tracks()}
+    assert set(caps.keys()) == {"C1", "C2", "C3"}
+    assert [b.text for b in caps["C1"].subtitle_blocks] == ["Xin chào"]
+    assert caps["C1"].subtitle_blocks[0].words and caps["C1"].subtitle_blocks[0].words[0].word == "Xin"
+    assert caps["C2"].caption_language == "en"
+    assert [b.text for b in caps["C2"].subtitle_blocks] == ["Hello"]
+    assert caps["C2"].subtitle_blocks[0].locked is True
+    assert caps["C3"].caption_language == "ja"
+    assert [b.text for b in caps["C3"].subtitle_blocks] == ["こんにちは"]
+    assert caps["C3"].subtitle_blocks[0].disabled is True
+    assert r_seq.active_caption_track.name == "C2"
+
+
+def test_main_window_ctrl_s_and_reopen_preserves_translated_tracks(tmp_path, monkeypatch):
+    """Ctrl+S khi đang đứng ở track dịch (C2) lưu đủ C1/C2 vào .sesproj, không ghi đè SRT gốc của C1, và mở lại còn nguyên."""
+    import wave
+    from src.core.types import SubtitleBlock
+    from src.ui.main_window import AppWindow
+
+    app = QApplication.instance() or QApplication([])
+    root = tmp_path / "StudioProjects"
+    root.mkdir()
+    monkeypatch.setattr(project_service, "projects_root", lambda: str(root))
+
+    wav_path = tmp_path / "clip.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 32000)
+    srt_path = tmp_path / "clip.srt"
+    srt_path.write_text("1\n00:00:00,000 --> 00:00:01,500\nCâu gốc tiếng Việt\n", encoding="utf-8")
+
+    proj_file = project_service.create_project_folder("Test Trans Save")
+    win = AppWindow()
+    try:
+        win.project_path = proj_file
+        win.queue_panel.import_paths([str(wav_path)])
+        win._set_timeline_media([str(wav_path)])
+
+        seq = win.media_studio.timeline_sequence
+        t_en = seq.add_track("caption")
+        t_en.caption_language = "en"
+        t_en.subtitle_blocks = [
+            SubtitleBlock("00:00:00,000", "00:00:01,500", "Original English line", source="translate:en"),
+        ]
+        seq.set_active_caption_track(t_en)
+        win._on_caption_track_focused(t_en)
+        # Sửa nhẹ bản dịch trên C2 rồi bấm Ctrl+S (_save_all)
+        win.script_editor_panel.vm.replace_block_texts({0: "Edited English line"})
+        assert win.script_editor_panel.vm.is_dirty is True
+        win._save_all()
+
+        assert win.script_editor_panel.vm.is_dirty is False
+        # SRT gốc của clip không bị bản dịch C2 ghi đè
+        assert "Câu gốc tiếng Việt" in srt_path.read_text(encoding="utf-8")
+
+        # Mở lại dự án trên một cửa sổ mới hoàn toàn (giả lập thoát app và mở lại)
+        data = project_service.load_project(proj_file)
+        assert data is not None
+        win2 = AppWindow()
+        try:
+            win2._apply_opened_project_inner(proj_file, data)
+
+            reopened_seq = win2.media_studio.timeline_sequence
+            caps = {t.name: t for t in reopened_seq.caption_tracks()}
+            assert [b.text for b in caps["C1"].subtitle_blocks] == ["Câu gốc tiếng Việt"]
+            assert [b.text for b in caps["C2"].subtitle_blocks] == ["Edited English line"]
+            assert caps["C2"].caption_language == "en"
+            assert reopened_seq.active_caption_track.name == "C2"
+            assert [b.text for b in win2.script_editor_panel.vm.blocks] == ["Edited English line"]
+            assert win2.media_studio.audio_station.timeline_canvas.sub_texts == ["Edited English line"]
+        finally:
+            win2.close()
+            win2.deleteLater()
+            app.processEvents()
+    finally:
+        win.close()
+        win.deleteLater()
+        app.processEvents()
