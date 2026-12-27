@@ -1375,18 +1375,52 @@ def test_sentence_aware_translation_splits_target_rhythm_and_distributes_time(tm
     c1.subtitle_blocks = [SubtitleBlock.from_seconds(s / 1000.0, e / 1000.0, t) for s, e, t in cues]
     class _Sig:
         def emit(self): pass
+    order = []
     fake_canvas = SimpleNamespace(
         sequence=seq, duration_ms=60000, _other_cap_cache={},
         add_track=lambda k: seq.add_track(k),
-        refresh_layout=lambda: None, track_state_changed=_Sig(), update=lambda: None,
+        refresh_layout=lambda: order.append("refresh"), track_state_changed=_Sig(), update=lambda: None,
     )
     fake_win = QObject()
     fake_win.script_editor_panel = SimpleNamespace(vm=SimpleNamespace(blocks=list(c1.subtitle_blocks), current_file_path=""))
     fake_win.media_studio = SimpleNamespace(audio_station=SimpleNamespace(timeline_canvas=fake_canvas))
-    fake_win._on_caption_track_focused = lambda _tr: None
+    fake_win._on_caption_track_focused = lambda _tr: order.append("focus")
 
     ctrl = TranslateController(fake_win)
     ctrl._create_new_caption_track(list(range(len(cues))), [], res, "ja", "Tiếng Nhật", src_track=c1)
     c2 = seq.active_caption_track
     assert c2 is not c1 and c2.caption_language == "ja"
     assert len(c2.subtitle_blocks) == len(res.cues) and len(c1.subtitle_blocks) == len(cues)
+    assert order == ["refresh", "focus"]
+
+
+def test_timeline_canvas_row_survives_unrelayout_active_caption_and_cut_preview():
+    from PySide6.QtWidgets import QApplication
+    from src.core.types import SubtitleBlock
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+
+    QApplication.instance() or QApplication([])
+    canvas = VisualTimelineCanvas()
+    try:
+        canvas.resize(800, canvas.height())
+        canvas.set_duration(60000)
+        c2 = canvas.sequence.add_track("caption")
+        c2.subtitle_blocks = [SubtitleBlock.from_seconds(0.0, 2.0, "Hello world")]
+        canvas.sequence.set_active_caption_track(c2)
+        canvas.sub_blocks = [(0, 2000)]
+        canvas.sub_texts = ["Hello world"]
+        canvas.sub_locked = [False]
+        canvas.sub_disabled = [False]
+        # Trước khi refresh_layout() được gọi, cả set_cut_preview lẫn paintEvent không được StopIteration
+        canvas.set_cut_preview(("Hello", "world", 1000))
+        pix = canvas.grab()
+        assert not pix.isNull()
+        top, bot = canvas._row(c2)
+        assert bot > top
+        # Track không còn trong sequence vẫn fallback an toàn
+        orphan = type(c2)("caption", "Ghost")
+        otop, obot = canvas._row(orphan)
+        assert obot > otop
+    finally:
+        canvas.close()
+        canvas.deleteLater()

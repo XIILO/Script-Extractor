@@ -216,15 +216,18 @@ class VisualTimelineCanvas(QWidget):
         self._relayout()
         theme.theme_changed.connect(self._on_theme_changed)
 
-    def _relayout(self):
-        """Tính lại vùng y của từng track; chiều cao canvas co giãn theo số track."""
-        rows = []
+    def _compute_rows(self) -> tuple[list[tuple[Track, float, float]], float]:
+        rows: list[tuple[Track, float, float]] = []
         y = self.HEADER_HEIGHT + 1.0
         for t in self.sequence.tracks:
             hgt = self.MAIN_AUDIO_HEIGHT if t is self.sequence.audio_main else self.TRACK_HEIGHT[t.kind]
             rows.append((t, y, y + hgt))
             y += hgt + 1.0  # 1px đường phân track
-        self._rows = rows
+        return rows, y
+
+    def _relayout(self):
+        """Tính lại vùng y của từng track; chiều cao canvas co giãn theo số track."""
+        self._rows, y = self._compute_rows()
         top, bottom = self._row(self.sequence.audio_main)
         self._wave_top, self._wave_bottom = top + self.CLIP_NAME_HEIGHT, bottom - 3.0
         self.setFixedHeight(int(y))
@@ -254,7 +257,29 @@ class VisualTimelineCanvas(QWidget):
         self._relayout()
 
     def _row(self, track: Track) -> tuple[float, float]:
-        return next((top, bottom) for t, top, bottom in self._rows if t is track)
+        for t, top, bottom in self._rows:
+            if t is track:
+                return top, bottom
+        if track is not None and track in getattr(self.sequence, "tracks", ()):
+            # Track vừa được thêm trực tiếp vào Sequence trước khi canvas kịp relayout
+            self._rows, _ = self._compute_rows()
+            if not getattr(self, "_deferred_relayout_pending", False):
+                self._deferred_relayout_pending = True
+
+                def _flush_deferred_relayout():
+                    self._deferred_relayout_pending = False
+                    self._relayout()
+
+                QTimer.singleShot(0, _flush_deferred_relayout)
+            for t, top, bottom in self._rows:
+                if t is track:
+                    return top, bottom
+        if track is not None and track is not self.sequence.caption_main:
+            for t, top, bottom in self._rows:
+                if t is self.sequence.caption_main:
+                    return top, bottom
+        cap_top = self.HEADER_HEIGHT + 1.0
+        return cap_top, cap_top + float(self.TRACK_HEIGHT.get("caption", 26))
 
     def track_at(self, y: float) -> Track | None:
         return next((t for t, top, bottom in self._rows if top <= y < bottom + 1.0), None)

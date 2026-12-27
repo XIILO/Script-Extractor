@@ -288,9 +288,9 @@ class TranslateController(QObject):
         if hasattr(canvas, "_other_cap_cache"):
             canvas._other_cap_cache.clear()
         seq.set_active_caption_track(track)
+        canvas.refresh_layout()
         if hasattr(self._win, "_on_caption_track_focused"):
             self._win._on_caption_track_focused(track)
-        canvas.refresh_layout()
         canvas.track_state_changed.emit()
         canvas.update()
         verb = "Đã tạo track" if created_new else "Đã ghi bản dịch vào track"

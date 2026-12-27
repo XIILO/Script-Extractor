@@ -2091,8 +2091,8 @@ class AppWindow(QMainWindow):
         if needed_dur > canvas.duration_ms:
             canvas.set_duration(needed_dur, keep_view=False)
         seq.set_active_caption_track(track)
-        self._on_caption_track_focused(track)
         canvas.refresh_layout()
+        self._on_caption_track_focused(track)
         canvas.track_state_changed.emit()
         canvas.update()
         if eff_placement == "in_out":
