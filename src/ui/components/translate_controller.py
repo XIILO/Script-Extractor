@@ -115,7 +115,7 @@ class TranslateController(QObject):
         use_sentence_mode = (
             not is_spellcheck
             and output_mode in ("new_track", "srt")
-            and getattr(settings, "translate_mode", "smart_sentence") != "line_by_line"
+            and getattr(settings, "translate_mode", "smart_balanced") != "line_by_line"
         )
         if output_mode in ("replace", "new_track"):
             if output_mode == "new_track":
@@ -402,10 +402,14 @@ class TranslateController(QObject):
                                           lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
                                           include_rules=False)
             elif sentence_cues is not None:
+                tr_mode = str(getattr(cur_settings, "translate_mode", "smart_balanced") or "smart_balanced")
+                rechunk_cfg = SystemSettingsManager().get_rechunk_config()
                 result = translate_sentence_blocks(
                     sentence_cues, language, lang_code, _ask,
                     lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
                     style_instruction=cur_style_instr, include_rules=False, ask_group=_ask_group,
+                    balance_mode=("smart_sentence" if tr_mode == "smart_sentence" else "smart_balanced"),
+                    source_rechunk_config=rechunk_cfg,
                 )
             else:
                 result = translate_texts([r[2] for r in rows], language, _ask,

@@ -1358,7 +1358,9 @@ def test_sentence_aware_translation_splits_target_rhythm_and_distributes_time(tm
         mgr.settings = SystemSettings()
         dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
         try:
-            assert dlg.cmb_tr_mode.currentData() == "smart_sentence"
+            assert dlg.cmb_tr_mode.currentData() == "smart_balanced"
+            assert dlg.cmb_tr_mode.findData("smart_sentence") >= 0
+            assert dlg.cmb_tr_mode.findData("line_by_line") >= 0
             dlg.cmb_tr_mode.setCurrentIndex(dlg.cmb_tr_mode.findData("line_by_line"))
             dlg._action_save()
             assert mgr.settings.translate_mode == "line_by_line"
@@ -1424,3 +1426,110 @@ def test_timeline_canvas_row_survives_unrelayout_active_caption_and_cut_preview(
     finally:
         canvas.close()
         canvas.deleteLater()
+
+
+def test_sweet_spot_mode_uses_source_rechunk_config_and_wires_semantic_llm(tmp_path, monkeypatch):
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.core.types import SubtitleBlock
+    from src.processors import semantic_rechunker
+    from src.processors.subtitle_translator import (
+        distribute_span_timings,
+        split_translated_sentence,
+        translate_sentence_blocks,
+    )
+    from src.services import local_llm
+    from src.services.llm_api_service import BUILTIN_BASE_URL, BUILTIN_PROVIDER_ID, LLMAPIService
+
+    # 1. semantic_rechunker nối đúng với local_llm khi chọn model tích hợp sẵn
+    mgr = SystemSettingsManager()
+    orig_settings = mgr.settings
+    try:
+        mgr.settings = SystemSettings(translate_engine="builtin", translate_builtin_model="qwen3.5-2b-q4")
+        LLMAPIService.save_llm_config(
+            base_dir=str(tmp_path),
+            provider_id=BUILTIN_PROVIDER_ID,
+            base_url=BUILTIN_BASE_URL,
+            model_name="qwen3.5-2b-q4",
+            api_key="",
+        )
+        ensured = []
+        monkeypatch.setattr(local_llm, "missing_bytes", lambda _mid=None: 0)
+        monkeypatch.setattr(local_llm, "ensure_running", lambda mid=None: (ensured.append(mid), ("http://127.0.0.1:9911/v1", "k-local"))[1])
+        called = []
+        monkeypatch.setattr(
+            LLMAPIService,
+            "fetch_ai_sync",
+            staticmethod(lambda **kw: (called.append((kw["base_url"], kw["api_key"], kw["model_name"])), "[0, 3]")[1]),
+        )
+        url, mname, key = semantic_rechunker.load_llm_api_config(str(tmp_path))
+        assert url == "http://127.0.0.1:9911/v1" and key == "k-local" and ensured == ["qwen3.5-2b-q4"]
+        # Ngay cả khi ai_chat_api.json còn trỏ LM Studio cũ nhưng settings đang chọn 'builtin' và model sẵn trên đĩa -> vẫn chạy local_llm
+        LLMAPIService.save_llm_config(
+            base_dir=str(tmp_path), provider_id="lm_studio",
+            base_url="http://localhost:1234/v1", model_name="local-model", api_key="lm-studio",
+        )
+        url2, _, _ = semantic_rechunker.load_llm_api_config(str(tmp_path))
+        assert url2 == "http://127.0.0.1:9911/v1"
+        out_blocks = semantic_rechunker.rechunk_by_llm(
+            [SubtitleBlock.from_seconds(0.0, 4.0, "Tôi hôm nay đi học rất sớm")],
+            max_words=4,
+            max_chars_per_line=24,
+            max_lines=1,
+            base_dir=str(tmp_path),
+        )
+        assert called and called[0][0] == "http://127.0.0.1:9911/v1" and len(out_blocks) >= 2
+    finally:
+        mgr.settings = orig_settings
+
+    # 2. Điểm ngọt SVO (tiếng Anh): giữ tách các vế vốn đã đủ ý/nhịp từ bản gốc mà không gọi gộp quá tay
+    svo_cues = [
+        (0, 2200, "Hôm nay chúng ta học về máy tính,"),
+        (2250, 4600, "vì vậy hãy mở sách bài tập ra nhé"),
+    ]
+    svo_prompts = []
+
+    def _ask_svo(prompt: str) -> str:
+        svo_prompts.append(prompt)
+        return (
+            "1. Today we are learning about computers,\n"
+            "2. so please open your workbooks."
+        )
+
+    src_cfg = {"max_chars_per_line": 24, "max_lines": 1, "max_duration_sec": 4.0, "hard_gap_ms": 350, "max_words": 10}
+    svo_res = translate_sentence_blocks(
+        svo_cues, "Tiếng Anh", "en", _ask_svo,
+        include_rules=False, balance_mode="smart_balanced", source_rechunk_config=src_cfg,
+    )
+    # Khối vốn có nhịp vế rõ ràng -> không cần gọi LLM gom, giữ tách đúng biên 2200/2250ms
+    assert len(svo_prompts) == 1 and "Cần dịch:" in svo_prompts[0]
+    assert len(svo_res.cues) >= 2 and any(c["end_ms"] == 2200 for c in svo_res.cues)
+
+    # 3. Kế thừa cấu hình chia gốc (24 CPL, 1 dòng) sang split_translated_sentence cho cả Latin & CJK
+    short_en = split_translated_sentence(
+        "Today we learn about computers and how they work.", "en", 3800, source_rechunk_config=src_cfg
+    )
+    assert len(short_en) >= 2 and all("\n" not in p and len(p) <= 26 for p in short_en)
+    short_ja = split_translated_sentence(
+        "今日はコンピューターの基本的な仕組みについて学びます。", "ja", 4200, source_rechunk_config=src_cfg
+    )
+    assert len(short_ja) >= 2 and all("\n" not in p for p in short_ja)
+
+    # 4. Trần mềm ở Điểm ngọt chặn LLM gộp cả 14 mảnh dài và tách tại khe nghỉ, đồng thời distribute_span_timings neo đúng khe nghỉ
+    long_cues = [
+        (i * 1000, i * 1000 + (700 if i == 6 else 950), f"mảnh nội dung số {i}" + ("," if i == 6 else ""))
+        for i in range(14)
+    ]
+    long_res = translate_sentence_blocks(
+        long_cues, "Tiếng Nhật", "ja",
+        lambda p: "1-14" if "1..14" in p else "\n".join(f"{k}. これはテストの字幕メッセージです。" for k in range(1, 5)),
+        include_rules=False, balance_mode="smart_balanced",
+        source_rechunk_config={"max_chars_per_line": 42, "max_lines": 2, "max_duration_sec": 5.0, "hard_gap_ms": 350},
+    )
+    assert len(long_res.cues) >= 2 and any(c["end_ms"] == 6700 for c in long_res.cues)
+
+    gap_timed = distribute_span_timings(
+        ["Hello everyone,", "welcome back today."],
+        0, 3000,
+        span_cues=[(0, 1300, "Xin chào mọi người"), (1600, 3000, "chào mừng quay lại")],
+    )
+    assert gap_timed[0]["end_ms"] == 1300 and gap_timed[1]["start_ms"] == 1600

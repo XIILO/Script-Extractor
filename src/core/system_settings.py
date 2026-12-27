@@ -182,7 +182,7 @@ class SystemSettings:
     snap_mode: str = "out"
     # Dịch phụ đề (Cài đặt -> Cấu hình AI -> LLM): lệnh trong menu chạy thẳng theo các giá trị này
     translate_language: str = "en"        # mã trong subtitle_translator.TARGET_LANGUAGES
-    translate_mode: str = "smart_sentence"  # 'smart_sentence' (gom câu -> dịch -> chia nhịp ngôn ngữ đích) | 'line_by_line' (1-1)
+    translate_mode: str = "smart_balanced"  # 'smart_balanced' (Điểm ngọt theo cấu hình gốc) | 'smart_sentence' (Gộp câu) | 'line_by_line' (1-1)
     translate_style: str = "natural"      # id trong BUILTIN_TRANSLATION_STYLES hoặc custom_translation_styles
     custom_translation_styles: List[Dict[str, str]] = field(default_factory=list)  # [{"id", "name", "instruction"}]
     translate_engine: str = "builtin"     # 'builtin' = model trên máy | 'provider' = nhà cung cấp LLM đã cấu hình
@@ -408,7 +408,7 @@ class SystemSettingsManager:
                     return default
                 if key == "translate_output" and value not in ("replace", "new_track", "srt"):
                     return default
-                if key == "translate_mode" and value not in ("smart_sentence", "line_by_line"):
+                if key == "translate_mode" and value not in ("smart_balanced", "smart_sentence", "line_by_line"):
                     return default
                 return value if isinstance(value, str) else default
             if isinstance(default, list):

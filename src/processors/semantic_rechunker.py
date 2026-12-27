@@ -11,34 +11,43 @@ import os
 import re
 from typing import List, Optional
 
+from src.core.system_settings import SystemSettingsManager
 from src.core.types import SubtitleBlock, TranscriptionSegment, Word
 from src.core.utils import AppEnvironment
 from src.core.logger import logger
 from src.processors.acoustic_aligner import block_tokens
 from src.processors.chunk_builder import ChunkBuilder, _looks_like_cjk_text
-from src.services.llm_api_service import LLMAPIService
+from src.services import local_llm
+from src.services.llm_api_service import (
+    API_CONFIG_RELATIVE_PATH,
+    BUILTIN_BASE_URL,
+    BUILTIN_PROVIDER_ID,
+    LLMAPIService,
+)
 
-API_CONFIG_RELATIVE_PATH = os.path.join("config", "ai_chat_api.json")
 _JSON_ARRAY_RE = re.compile(r"\[[\s\d,]+\]")
 
 
 def load_llm_api_config(base_dir: Optional[str] = None) -> tuple[str, str, str]:
-    """Đọc cấu hình API từ config/ai_chat_api.json (dùng chung với AI Chat)."""
-    root = base_dir or AppEnvironment.get_base_dir()
-    path = os.path.join(root, API_CONFIG_RELATIVE_PATH)
-    if os.path.isfile(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return (
-                    str(data.get("base_url", "http://localhost:1234/v1")).strip(),
-                    str(data.get("model_name", "local-model")).strip(),
-                    str(data.get("api_key", "lm-studio")).strip(),
-                )
-        except Exception as err:
-            logger.warning(f"[LLM] Bỏ qua {API_CONFIG_RELATIVE_PATH} vì không đọc được: {err}")
-    return "http://localhost:1234/v1", "local-model", "lm-studio"
+    """Đọc cấu hình LLM hợp nhất (tôn trọng 'Trên máy này' / provider 'builtin' hoặc file cấu hình AI Chat)."""
+    cfg = LLMAPIService.load_llm_config(base_dir)
+    settings = SystemSettingsManager().settings
+    engine = str(getattr(settings, "translate_engine", "builtin") or "builtin")
+    model_id = local_llm.resolve_model_id(getattr(settings, "translate_builtin_model", None))
+    explicit_builtin = (
+        cfg.get("provider") == BUILTIN_PROVIDER_ID
+        or str(cfg.get("base_url") or "").strip().lower().startswith(BUILTIN_BASE_URL)
+    )
+    use_builtin = explicit_builtin or (engine != "provider" and local_llm.missing_bytes(model_id) == 0)
+    if use_builtin and (local_llm.missing_bytes(model_id) == 0 or explicit_builtin):
+        real_url, real_key = (
+            local_llm.ensure_running()
+            if model_id == local_llm.DEFAULT_MODEL_ID
+            else local_llm.ensure_running(model_id)
+        )
+        spec = local_llm.get_model_spec(model_id)
+        return real_url, spec["label"], real_key
+    return cfg["base_url"], cfg["model_name"], cfg["api_key"]
 
 
 def _parse_split_indices(raw_text: str, n_words: int) -> List[int]:
@@ -146,6 +155,7 @@ def rechunk_by_llm(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             temperature=0.1,
+            timeout_sec=120.0,
         )
         starts = _parse_split_indices(raw_reply, len(batch))
         ends = starts[1:] + [len(batch)]

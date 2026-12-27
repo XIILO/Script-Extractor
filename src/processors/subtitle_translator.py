@@ -393,6 +393,40 @@ def _parse_span_reply(reply: str, count: int) -> List[tuple[int, int, str]]:
     return cleaned
 
 
+_SOV_REORDER_CODES = {"ja", "zh", "ko", "de"}
+
+
+def _extract_source_display_profile(source_rechunk_config: Optional[dict]) -> dict:
+    """Chuẩn hóa thông số hiển thị & ngắt nhịp mà người dùng đã cấu hình cho ngôn ngữ gốc."""
+    cfg = source_rechunk_config if isinstance(source_rechunk_config, dict) else {}
+    mode = str(cfg.get("mode", "smart") or "smart").strip().lower()
+    raw_cpl = cfg.get("llm_max_chars_per_line") if mode == "llm" else cfg.get("max_chars_per_line")
+    raw_lines = cfg.get("llm_max_lines") if mode == "llm" else cfg.get("max_lines")
+    src_cpl = int(raw_cpl or cfg.get("max_chars_per_line") or 42)
+    if src_cpl <= 0:
+        src_cpl = 42
+    src_cpl = max(12, src_cpl)
+    src_lines = max(1, min(3, int(raw_lines or cfg.get("max_lines") or 2)))
+    raw_max_dur = float(cfg.get("max_duration_sec", 6.0) or 6.0)
+    src_max_dur_ms = max(2500, int(round(raw_max_dur * 1000)))
+    raw_min_dur = float(cfg.get("min_duration_sec", 0.9) or 0.9)
+    src_min_dur_ms = max(700, min(1100, int(round(raw_min_dur * 1000)))) if raw_min_dur >= 0.7 else 900
+    hard_gap_ms = max(180, int(cfg.get("hard_gap_ms", 350) or 350))
+    short_merge_gap_ms = max(0, int(cfg.get("short_merge_gap_ms", 220) or 220))
+    raw_mw = cfg.get("llm_max_words") if mode == "llm" else cfg.get("max_words")
+    src_max_words = max(2, int(raw_mw or 14))
+    return {
+        "has_custom": bool(source_rechunk_config),
+        "src_cpl": src_cpl,
+        "src_lines": src_lines,
+        "src_max_dur_ms": src_max_dur_ms,
+        "src_min_dur_ms": src_min_dur_ms,
+        "hard_gap_ms": hard_gap_ms,
+        "short_merge_gap_ms": short_merge_gap_ms,
+        "src_max_words": src_max_words,
+    }
+
+
 def _lang_split_profile(lang_code: str) -> tuple[bool, int, int, int, int]:
     """(is_cjk_compact, line_cpl, max_cue_chars, min_cue_chars, min_dur_ms)."""
     code = (lang_code or "").strip().lower()
@@ -401,6 +435,38 @@ def _lang_split_profile(lang_code: str) -> tuple[bool, int, int, int, int]:
     if code == "ko":
         return False, 22, 44, 8, 900
     return False, 38, 76, 10, 900
+
+
+def _resolved_target_split_profile(
+    lang_code: str,
+    source_rechunk_config: Optional[dict] = None,
+) -> tuple[bool, int, int, int, int, int, int]:
+    """Tính hồ sơ tách cue đích; nếu có `source_rechunk_config` thì kế thừa gu CPL/số dòng/thời lượng gốc."""
+    is_cjk, line_cpl, max_cue_chars, min_cue_chars, min_dur_ms = _lang_split_profile(lang_code)
+    max_lines = 2
+    max_span_ms = 6500
+    if not isinstance(source_rechunk_config, dict) or not source_rechunk_config:
+        return is_cjk, line_cpl, max_cue_chars, min_cue_chars, min_dur_ms, max_lines, max_span_ms
+
+    sp = _extract_source_display_profile(source_rechunk_config)
+    code = (lang_code or "").strip().lower()
+    src_cpl = sp["src_cpl"]
+    max_lines = sp["src_lines"]
+    if code in ("ja", "zh"):
+        line_cpl = max(8, round(src_cpl * 18 / 42))
+    elif code == "ko":
+        line_cpl = max(10, round(src_cpl * 22 / 42))
+    else:
+        line_cpl = max(14, src_cpl)
+    if max_lines <= 1:
+        max_cue_chars = line_cpl
+    else:
+        pad = 2 if is_cjk else 0
+        max_cue_chars = max(line_cpl, line_cpl * max_lines - pad)
+    min_cue_chars = max(4 if is_cjk else 6, min(min_cue_chars, line_cpl // 2))
+    min_dur_ms = sp["src_min_dur_ms"]
+    max_span_ms = max(2500, sp["src_max_dur_ms"])
+    return is_cjk, line_cpl, max_cue_chars, min_cue_chars, min_dur_ms, max_lines, max_span_ms
 
 
 def _cjk_split_score(text: str, pos: int, target: int) -> float:
@@ -426,9 +492,9 @@ def _cjk_split_score(text: str, pos: int, target: int) -> float:
     return float(dist)
 
 
-def _wrap_cue_lines(text: str, line_cpl: int, is_cjk: bool) -> str:
+def _wrap_cue_lines(text: str, line_cpl: int, is_cjk: bool, max_lines: int = 2) -> str:
     txt = text.strip()
-    if not txt or "\n" in txt or len(txt) <= line_cpl:
+    if not txt or "\n" in txt or max_lines <= 1 or len(txt) <= line_cpl:
         return txt
     if is_cjk:
         target = len(txt) // 2
@@ -463,9 +529,17 @@ def _wrap_cue_lines(text: str, line_cpl: int, is_cjk: bool) -> str:
     return " ".join(words[:best_k]) + "\n" + " ".join(words[best_k:])
 
 
-def split_translated_sentence(text: str, lang_code: str, span_ms: int) -> List[str]:
-    """Chia một câu dịch hoàn chỉnh thành 1 hoặc nhiều khối phụ đề tự nhiên theo chuẩn ngôn ngữ đích."""
-    is_cjk, line_cpl, max_cue_chars, min_cue_chars, min_dur_ms = _lang_split_profile(lang_code)
+def split_translated_sentence(
+    text: str,
+    lang_code: str,
+    span_ms: int,
+    *,
+    source_rechunk_config: Optional[dict] = None,
+) -> List[str]:
+    """Chia một câu dịch hoàn chỉnh thành 1 hoặc nhiều khối phụ đề tự nhiên theo chuẩn ngôn ngữ đích & gu gốc."""
+    is_cjk, line_cpl, max_cue_chars, min_cue_chars, min_dur_ms, max_lines, max_span_ms = (
+        _resolved_target_split_profile(lang_code, source_rechunk_config)
+    )
     cleaned = " ".join((text or "").split())
     if is_cjk:
         cleaned = TextSanitizer.normalize_cjk_punctuation(cleaned)
@@ -473,8 +547,8 @@ def split_translated_sentence(text: str, lang_code: str, span_ms: int) -> List[s
         return []
 
     max_cues = max(1, int(span_ms) // min_dur_ms)
-    if max_cues <= 1 or (len(cleaned) <= max_cue_chars and span_ms <= 6500):
-        return [_wrap_cue_lines(cleaned, line_cpl, is_cjk)]
+    if max_cues <= 1 or (len(cleaned) <= max_cue_chars and span_ms <= max_span_ms):
+        return [_wrap_cue_lines(cleaned, line_cpl, is_cjk, max_lines)]
 
     # 1. Tách sơ bộ ở dấu kết thúc câu bên trong nếu có nhiều câu
     raw_pieces = [p.strip() for p in _SENT_SPLIT_RE.split(cleaned) if p.strip()]
@@ -540,11 +614,16 @@ def split_translated_sentence(text: str, lang_code: str, span_ms: int) -> List[s
         joiner = "" if is_cjk else " "
         final_pieces[idx_min:idx_min + 2] = [final_pieces[idx_min] + joiner + final_pieces[idx_min + 1]]
 
-    return [_wrap_cue_lines(p, line_cpl, is_cjk) for p in final_pieces if p.strip()]
+    return [_wrap_cue_lines(p, line_cpl, is_cjk, max_lines) for p in final_pieces if p.strip()]
 
 
-def distribute_span_timings(pieces: List[str], start_ms: int, end_ms: int) -> List[dict]:
-    """Phân bổ mốc thời gian theo trọng số độ dài chữ nằm gọn trong [start_ms .. end_ms]."""
+def distribute_span_timings(
+    pieces: List[str],
+    start_ms: int,
+    end_ms: int,
+    span_cues: Optional[List[tuple[int, int, str]]] = None,
+) -> List[dict]:
+    """Phân bổ mốc thời gian theo trọng số độ dài chữ (ưu tiên neo vào khe lặng thật trong `span_cues` nếu có)."""
     from src.core.types import SubtitleBlock
 
     s0 = max(0, int(start_ms))
@@ -552,6 +631,13 @@ def distribute_span_timings(pieces: List[str], start_ms: int, end_ms: int) -> Li
     clean = [p for p in pieces if p and p.strip()]
     if not clean:
         return []
+    internal_gaps: List[tuple[int, int]] = []
+    if span_cues and len(span_cues) >= 2:
+        for idx_g in range(len(span_cues) - 1):
+            g_start = int(span_cues[idx_g][1])
+            g_end = int(span_cues[idx_g + 1][0])
+            if g_end - g_start >= 120 and s0 + 120 <= g_start and g_end <= e0 - 120:
+                internal_gaps.append((g_start, g_end))
     weights = [max(1, len(re.sub(r"\s+", "", p))) for p in clean]
     total_w = sum(weights)
     total_ms = e0 - s0
@@ -560,12 +646,25 @@ def distribute_span_timings(pieces: List[str], start_ms: int, end_ms: int) -> Li
     acc_w = 0
     for idx, (txt, w) in enumerate(zip(clean, weights)):
         acc_w += w
+        next_s_override: Optional[int] = None
         if idx == len(clean) - 1:
             cur_e = e0
         else:
             remain = len(clean) - 1 - idx
             prop_e = s0 + int(round(total_ms * (acc_w / total_w)))
-            cur_e = max(cur_s + 120, min(e0 - remain * 120, prop_e))
+            min_e = cur_s + 120
+            max_e = e0 - remain * 120
+            cur_e = max(min_e, min(max_e, prop_e))
+            if internal_gaps:
+                tol = max(350, int(total_ms * 0.16))
+                best_gap = min(
+                    internal_gaps,
+                    key=lambda g: abs(((g[0] + g[1]) // 2) - prop_e),
+                )
+                mid_g = (best_gap[0] + best_gap[1]) // 2
+                if abs(mid_g - prop_e) <= tol and min_e <= best_gap[0] and best_gap[1] <= max_e + 120:
+                    cur_e = max(min_e, min(max_e, best_gap[0]))
+                    next_s_override = max(cur_e + 40, min(e0 - remain * 120, best_gap[1]))
         out.append({
             "start_ms": cur_s,
             "end_ms": max(cur_s + 80, cur_e),
@@ -573,7 +672,7 @@ def distribute_span_timings(pieces: List[str], start_ms: int, end_ms: int) -> Li
             "end": SubtitleBlock.ms_to_srt_time(max(cur_s + 80, cur_e)),
             "text": txt,
         })
-        cur_s = out[-1]["end_ms"]
+        cur_s = next_s_override if next_s_override is not None else out[-1]["end_ms"]
     return out
 
 
@@ -608,24 +707,91 @@ def _choose_sentence_window_end(cues: List[tuple[int, int, str]], start: int) ->
 _RANGE_TOKEN_RE = re.compile(r"(\d+)\s*[-–~]\s*(\d+)")
 
 
-def _deterministic_sentence_groups(cues: List[tuple[int, int, str]]) -> Optional[List[tuple[int, int]]]:
-    """Gom nhanh theo dấu câu (. ? ! 。 ？ ！) hoặc khoảng lặng >= 350ms nếu file vốn có ranh giới rõ ràng."""
+def _deterministic_sentence_groups(
+    cues: List[tuple[int, int, str]],
+    *,
+    hard_gap_ms: int = 350,
+    balance_mode: str = "smart_balanced",
+    lang_code: str = "",
+    source_profile: Optional[dict] = None,
+) -> Optional[List[tuple[int, int]]]:
+    """Gom ranh giới xác định theo dấu câu, khe lặng gốc và mức độ giữ nhịp gốc của chế độ Điểm ngọt."""
     if not cues:
         return []
+    sp = source_profile or _extract_source_display_profile(None)
+    code = (lang_code or "").strip().lower()
+    is_balanced = (balance_mode != "smart_sentence")
+    is_sov = code in _SOV_REORDER_CODES
+    keep_dur_ms = max(1800, int(sp["src_max_dur_ms"] * 0.45))
+    keep_words = max(6, round(sp["src_max_words"] * 0.6))
+
     groups: List[tuple[int, int]] = []
     start = 0
-    for i, (_s, e, txt) in enumerate(cues):
+    for i, (s, e, txt) in enumerate(cues):
         is_last = (i == len(cues) - 1)
         next_s = cues[i + 1][0] if not is_last else e
         gap = max(0, next_s - e)
-        has_end_punct = txt.rstrip().endswith((".", "?", "!", "。", "？", "！"))
+        stripped = txt.rstrip()
+        has_end_punct = stripped.endswith((".", "?", "!", "。", "？", "！"))
+        has_clause_punct = stripped.endswith((",", ";", ":", "，", "；", "："))
+        dur_i = max(0, e - s)
+        wc_i = len(txt.split())
         span_len = i - start + 1
-        if span_len >= 6 and not has_end_punct and (is_last or gap < 350):
-            return None  # Mảnh không dấu câu & không khe hở kéo dài (>= 6 khối) -> cần LLM gom ranh giới câu
-        if is_last or has_end_punct or gap >= 350:
+
+        # Trong chế độ Điểm ngọt cho ngôn ngữ thuận trật tự (SVO), giữ nguyên các khối vốn đã tách nhịp đẹp ở bản gốc
+        keep_svo_rhythm = False
+        if is_balanced and not is_sov and not is_last:
+            next_dur = max(0, cues[i + 1][1] - cues[i + 1][0])
+            next_wc = len(cues[i + 1][2].split())
+            if has_clause_punct and (dur_i >= 1500 or wc_i >= 5):
+                keep_svo_rhythm = True
+            elif (dur_i >= keep_dur_ms or wc_i >= keep_words) and (next_dur >= 1600 or next_wc >= 5):
+                keep_svo_rhythm = True
+
+        if span_len >= 6 and not has_end_punct and not keep_svo_rhythm and (is_last or gap < hard_gap_ms):
+            return None  # Mảnh không dấu câu & không khe hở kéo dài (>= 6 khối) -> cần LLM tìm ranh giới câu
+        if is_last or has_end_punct or gap >= hard_gap_ms or keep_svo_rhythm:
             groups.append((start, i))
             start = i + 1
     return groups
+
+
+def _enforce_balanced_span_cap(
+    groups: List[tuple[int, int]],
+    cues: List[tuple[int, int, str]],
+    *,
+    lang_code: str,
+    balance_mode: str,
+    source_profile: dict,
+) -> List[tuple[int, int]]:
+    """Áp trần an toàn cho mỗi cụm gộp ở chế độ Điểm ngọt: vượt trần thì tự tách tại khe nghỉ hoặc dấu phẩy giữa cụm."""
+    if balance_mode == "smart_sentence" or not groups:
+        return groups
+    is_sov = (lang_code or "").strip().lower() in _SOV_REORDER_CODES
+    cap_cues = 10 if is_sov else 6
+    cap_ms = max(12000, source_profile["src_max_dur_ms"] * 2) if is_sov else max(8000, int(round(source_profile["src_max_dur_ms"] * 1.4)))
+
+    def _split_if_needed(s0: int, e0: int) -> List[tuple[int, int]]:
+        span_dur = cues[e0][1] - cues[s0][0]
+        if e0 <= s0 or ((e0 - s0 + 1) <= cap_cues and span_dur <= cap_ms):
+            return [(s0, e0)]
+        mid_ms = (cues[s0][0] + cues[e0][1]) / 2.0
+        best_k = (s0 + e0) // 2
+        best_sc = -1e9
+        for k in range(s0, e0):
+            gap_k = max(0, cues[k + 1][0] - cues[k][1])
+            cut_ms = (cues[k][1] + cues[k + 1][0]) / 2.0
+            punct_bonus = 120.0 if cues[k][2].rstrip().endswith((",", ";", ":", "，", "；", "：")) else 0.0
+            sc = punct_bonus + float(gap_k) - abs(cut_ms - mid_ms) / 40.0
+            if sc > best_sc:
+                best_sc = sc
+                best_k = k
+        return _split_if_needed(s0, best_k) + _split_if_needed(best_k + 1, e0)
+
+    out: List[tuple[int, int]] = []
+    for s0, e0 in groups:
+        out.extend(_split_if_needed(s0, e0))
+    return out
 
 
 def _parse_group_ranges(reply: str, count: int) -> List[tuple[int, int]]:
@@ -661,18 +827,38 @@ def _parse_group_ranges(reply: str, count: int) -> List[tuple[int, int]]:
 def _group_window_with_llm(
     cues: List[tuple[int, int, str]],
     ask_group: Callable[[str, str], str],
+    *,
+    balance_mode: str = "smart_balanced",
+    language: str = "",
+    lang_code: str = "",
 ) -> List[tuple[int, int]]:
-    """Dùng LLM chỉ xuất khoảng số 'a-b, c-d' (~15 token, không lặp lại chữ) để gom câu hoàn chỉnh."""
-    sys_g = (
-        "Nối các mảnh phụ đề rời rạc thành từng CÂU TRỌN VẸN có đủ chủ ngữ, động từ và kết thúc ý "
-        "(không ngắt giữa cụm từ hay cụm thời gian). "
-        "Chỉ trả về các khoảng số dạng a-b nối nhau phủ hết 1..N, cách nhau bằng dấu phẩy. Không viết chữ."
-    )
+    """Dùng LLM chỉ xuất khoảng số 'a-b, c-d' (~15 token, không lặp lại chữ) theo mức giữ nhịp đã chọn."""
+    code = (lang_code or "").strip().lower()
+    lang_label = language or "ngôn ngữ đích"
+    if balance_mode == "smart_sentence":
+        sys_g = (
+            "Nối các mảnh phụ đề rời rạc thành từng CÂU TRỌN VẸN có đủ chủ ngữ, động từ và kết thúc ý "
+            "(không ngắt giữa cụm từ hay cụm thời gian). "
+            "Chỉ trả về các khoảng số dạng a-b nối nhau phủ hết 1..N, cách nhau bằng dấu phẩy. Không viết chữ."
+        )
+    elif code in _SOV_REORDER_CODES:
+        sys_g = (
+            f"Tìm ĐIỂM NGỌT giữ nhịp phụ đề khi dịch sang {lang_label}: "
+            "chỉ gộp các mảnh vụn thuộc CÙNG một mệnh đề/câu hoàn chỉnh để sắp xếp lại ngữ pháp tự nhiên; "
+            "KHÔNG gộp hai câu hoặc hai ý độc lập thành khối quá dài. "
+            "Chỉ trả về các khoảng số dạng a-b nối nhau phủ hết 1..N, cách nhau bằng dấu phẩy. Không viết chữ."
+        )
+    else:
+        sys_g = (
+            f"Tìm ĐIỂM NGỌT giữ nhịp phụ đề gốc khi dịch sang {lang_label}: "
+            "ưu tiên giữ tách các đoạn vốn đã đủ ý/có nhịp ngắt; chỉ gộp những mảnh quá ngắn bị chặt dở giữa cụm từ hoặc thiếu chủ-vị. "
+            "Chỉ trả về các khoảng số dạng a-b nối nhau phủ hết 1..N, cách nhau bằng dấu phẩy. Không viết chữ."
+        )
     user_g = (
         "Ví dụ 1..10 -> câu 1 từ 1 đến 6, câu 2 từ 7 đến 10:\n1-6, 7-10\n\n"
         f"Các mảnh 1..{len(cues)}:\n"
         + "\n".join(f"{i}. {c[2]}" for i, c in enumerate(cues, 1))
-        + f"\nCác khoảng câu trọn vẹn (1..{len(cues)}):"
+        + f"\nCác khoảng (1..{len(cues)}):"
     )
     reply = ask_group(sys_g, user_g)
     return _parse_group_ranges(reply, len(cues))
@@ -689,19 +875,29 @@ def translate_sentence_blocks(
     *,
     include_rules: bool = True,
     ask_group: Optional[Callable[[str, str], str]] = None,
+    balance_mode: str = "smart_balanced",
+    source_rechunk_config: Optional[dict] = None,
 ) -> SentenceTranslateResult:
-    """Dịch theo câu trọn vẹn (2 bước an toàn cho cả model nhỏ 2B–4B):
-    1) Gom các mảnh rời thành câu hoàn chỉnh (dựa trên dấu câu/khe hở hoặc prompt gom khoảng số ngắn gọn).
-    2) Dịch các câu hoàn chỉnh qua `translate_texts` (chống nhại tiếng gốc) -> ngắt nhịp ngôn ngữ đích -> trải mốc giờ.
+    """Dịch theo ngữ cảnh câu (2 bước an toàn cho cả model nhỏ 2B–4B):
+    - `balance_mode="smart_balanced"` (Điểm ngọt): tôn trọng cấu hình chia gốc & khe nghỉ nghệ thuật, chỉ gộp mảnh vụn cần thiết theo cặp ngôn ngữ.
+    - `balance_mode="smart_sentence"`: gom thành câu trọn vẹn trước khi dịch rồi chia lại nhịp ngôn ngữ đích.
     """
     norm_cues = [(max(0, int(s)), max(int(s) + 80, int(e)), " ".join((t or "").split())) for s, e, t in cues]
     non_empty = [(i, item) for i, item in enumerate(norm_cues) if item[2]]
     if not non_empty:
         return SentenceTranslateResult()
 
+    sp = _extract_source_display_profile(source_rechunk_config)
+    hard_gap_ms = sp["hard_gap_ms"]
     total = len(non_empty)
     items_only = [it for _, it in non_empty]
-    det = _deterministic_sentence_groups(items_only)
+    det = _deterministic_sentence_groups(
+        items_only,
+        hard_gap_ms=hard_gap_ms,
+        balance_mode=balance_mode,
+        lang_code=lang_code,
+        source_profile=sp,
+    )
     if det is not None:
         all_groups = det
     else:
@@ -713,14 +909,34 @@ def translate_sentence_blocks(
                 raise TranslationCancelled()
             end_pos = _choose_sentence_window_end(items_only, pos)
             win_cues = items_only[pos:end_pos]
-            win_det = _deterministic_sentence_groups(win_cues)
+            win_det = _deterministic_sentence_groups(
+                win_cues,
+                hard_gap_ms=hard_gap_ms,
+                balance_mode=balance_mode,
+                lang_code=lang_code,
+                source_profile=sp,
+            )
             if win_det is not None:
                 local_groups = win_det
             else:
-                local_groups = _group_window_with_llm(win_cues, group_fn)
+                local_groups = _group_window_with_llm(
+                    win_cues,
+                    group_fn,
+                    balance_mode=balance_mode,
+                    language=language,
+                    lang_code=lang_code,
+                )
             for s0, e0 in local_groups:
                 all_groups.append((pos + s0, pos + e0))
             pos = end_pos
+
+    all_groups = _enforce_balanced_span_cap(
+        all_groups,
+        items_only,
+        lang_code=lang_code,
+        balance_mode=balance_mode,
+        source_profile=sp,
+    )
 
     merged_texts = [
         " ".join(items_only[k][2] for k in range(s0, e0 + 1))
@@ -741,10 +957,16 @@ def translate_sentence_blocks(
     failed_spans: List[tuple[int, int]] = []
     failed_set = set(tr_res.failed)
     for g_idx, ((s0, e0), tr_text) in enumerate(zip(all_groups, tr_res.texts)):
-        span_start = items_only[s0][0]
-        span_end = max(span_start + 200, items_only[e0][1])
-        pieces = split_translated_sentence(tr_text, lang_code, span_end - span_start)
-        out_cues.extend(distribute_span_timings(pieces, span_start, span_end))
+        span_cues = items_only[s0:e0 + 1]
+        span_start = span_cues[0][0]
+        span_end = max(span_start + 200, span_cues[-1][1])
+        pieces = split_translated_sentence(
+            tr_text,
+            lang_code,
+            span_end - span_start,
+            source_rechunk_config=source_rechunk_config,
+        )
+        out_cues.extend(distribute_span_timings(pieces, span_start, span_end, span_cues=span_cues))
         if g_idx in failed_set:
             failed_spans.append((non_empty[s0][0], non_empty[e0][0]))
 

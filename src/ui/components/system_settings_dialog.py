@@ -857,7 +857,8 @@ class SystemSettingsDialog(QDialog):
         self.cmb_tr_mode = QComboBox()
         self.cmb_tr_mode.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.cmb_tr_mode.setMinimumContentsLength(10)
-        self.cmb_tr_mode.addItem("Theo câu trọn vẹn (Tự chia nhịp)", "smart_sentence")
+        self.cmb_tr_mode.addItem("Điểm ngọt (Theo cấu hình gốc)", "smart_balanced")
+        self.cmb_tr_mode.addItem("Theo câu trọn vẹn (Gộp mạnh)", "smart_sentence")
         self.cmb_tr_mode.addItem("Giữ đúng từng dòng (1-1)", "line_by_line")
         self.chk_spellcheck = AppleSwitch()
         self._add_group(lay, "Dịch & Chính tả", [
@@ -865,7 +866,7 @@ class SystemSettingsDialog(QDialog):
             self._row("Phong cách dịch", "Chọn giọng văn dịch hoặc bấm + để tự thêm phong cách riêng.", style_box),
             self._row("Dịch bằng", "Trên máy này: chạy không cần mạng, bấm nút tròn để tải model trước.", engine_box),
             self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z; Track mới giữ nguyên bản gốc.", self.cmb_tr_output),
-            self._row("Nhịp dịch", "Theo câu trọn vẹn: gom câu, dịch đúng ngữ pháp rồi chia lại nhịp khi xuất Track mới / SRT.", self.cmb_tr_mode),
+            self._row("Nhịp dịch", "Điểm ngọt giữ nhịp đã chia của bản gốc; Gộp mạnh gom cả câu trước khi dịch.", self.cmb_tr_mode),
             self._row("Sửa chính tả (AI)", "Bật/tắt lệnh Sửa chính tả khi bôi đen hoặc toàn bộ kịch bản.", self.chk_spellcheck),
         ])
 
@@ -1608,7 +1609,7 @@ class SystemSettingsDialog(QDialog):
             for combo, value in ((self.cmb_tr_language, cfg.translate_language),
                                  (self.cmb_tr_engine, engine_val),
                                  (self.cmb_tr_output, cfg.translate_output),
-                                 (self.cmb_tr_mode, getattr(cfg, "translate_mode", "smart_sentence"))):
+                                 (self.cmb_tr_mode, getattr(cfg, "translate_mode", "smart_balanced"))):
                 combo.setCurrentIndex(max(0, combo.findData(value)))
             self.chk_spellcheck.setChecked(bool(getattr(cfg, "enable_spellcheck", True)))
             self._custom_translation_styles = list(
@@ -1887,7 +1888,7 @@ class SystemSettingsDialog(QDialog):
             else:
                 cfg.translate_engine = "provider"
             cfg.translate_output = self.cmb_tr_output.currentData()
-            cfg.translate_mode = str(self.cmb_tr_mode.currentData() or "smart_sentence")
+            cfg.translate_mode = str(self.cmb_tr_mode.currentData() or "smart_balanced")
             cfg.custom_translation_styles = self.manager._coerce(
                 "custom_translation_styles", self._custom_translation_styles
             )

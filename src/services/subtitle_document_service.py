@@ -1231,6 +1231,8 @@ class SubtitleDocumentService:
                     short_merge_gap_sec=(max(0.0, short_merge_gap_ms / 1000.0) if short_merge_gap_ms is not None else None),
                     hard_gap_sec=(max(0.040, hard_gap_ms / 1000.0) if hard_gap_ms is not None else None),
                     mms_tail_follow=bool(mms_tail_follow),
+                    max_chars_per_line=max_chars_per_line,
+                    max_lines=max_lines,
                 )
         elif active_method == "llm":
             from src.processors.semantic_rechunker import rechunk_by_llm
@@ -1666,7 +1668,9 @@ class SubtitleDocumentService:
                            mms_only_missing_words: bool = False,
                            short_merge_gap_sec: Optional[float] = None,
                            hard_gap_sec: Optional[float] = None,
-                           mms_tail_follow: bool = True) -> List[SubtitleBlock]:
+                           mms_tail_follow: bool = True,
+                           max_chars_per_line: Optional[int] = None,
+                           max_lines: int = 2) -> List[SubtitleBlock]:
         """Nhịp thở trên từng clip (sàn nhiễu đo riêng mỗi tệp), rồi quy giờ cục bộ của clip về giờ timeline."""
         from src.audio import media_io
         windows = AssetService.clip_windows([AssetService.clean_unicode_path(p) for p in audio_list])
@@ -1772,6 +1776,8 @@ class SubtitleDocumentService:
                 )
                 if hybrid_max_words and hybrid_max_words > 0:
                     # Hybrid: ưu tiên AI ngữ nghĩa (nếu bật & sẵn sàng) cho câu nói liền không nghỉ, fallback DP
+                    hyb_cpl = int(max_chars_per_line) if max_chars_per_line else 42
+                    hyb_lines = max(1, int(max_lines or 2))
                     refined: List[SubtitleBlock] = []
                     for blk in clip_blocks:
                         toks, _ = block_tokens(blk.text, blk.words)
@@ -1783,8 +1789,8 @@ class SubtitleDocumentService:
                                     llm_pieces = rechunk_by_llm(
                                         [blk],
                                         max_words=hybrid_max_words,
-                                        max_chars_per_line=42,
-                                        max_lines=2,
+                                        max_chars_per_line=hyb_cpl,
+                                        max_lines=hyb_lines,
                                     )
                                     if llm_pieces:
                                         refined.extend(llm_pieces)
@@ -1794,8 +1800,8 @@ class SubtitleDocumentService:
                             if not llm_done:
                                 refined.extend(
                                     SubtitleDocumentService._rechunk_by_text(
-                                        [blk], [], max_words=hybrid_max_words, max_lines=2,
-                                        use_punctuation=True, max_chars_per_line=42, envelope_override=env,
+                                        [blk], [], max_words=hybrid_max_words, max_lines=hyb_lines,
+                                        use_punctuation=True, max_chars_per_line=hyb_cpl, envelope_override=env,
                                         is_forced_aligned=use_mms_align,
                                     )
                                 )
