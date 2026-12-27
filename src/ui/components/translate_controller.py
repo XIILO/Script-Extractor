@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QFileDialog
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager
 from src.processors.subtitle_translator import (
-    build_sentence_translation_system_prompt,
     build_spellcheck_system_prompt,
     build_translation_system_prompt,
     resolve_translation_style,
@@ -385,8 +384,6 @@ class TranslateController(QObject):
             )
             if is_spellcheck:
                 sys_prompt = build_spellcheck_system_prompt()
-            elif sentence_cues is not None:
-                sys_prompt = build_sentence_translation_system_prompt(language, style_instruction=cur_style_instr)
             else:
                 sys_prompt = build_translation_system_prompt(language, style_instruction=cur_style_instr)
 
@@ -394,6 +391,11 @@ class TranslateController(QObject):
                 return LLMAPIService.fetch_ai_sync(
                     config["base_url"], config["api_key"], config["model_name"],
                     sys_prompt, prompt, timeout_sec=REQUEST_TIMEOUT_SEC)
+
+            def _ask_group(group_sys: str, group_user: str) -> str:
+                return LLMAPIService.fetch_ai_sync(
+                    config["base_url"], config["api_key"], config["model_name"],
+                    group_sys, group_user, timeout_sec=REQUEST_TIMEOUT_SEC)
 
             if is_spellcheck:
                 result = spellcheck_texts([r[2] for r in rows], _ask,
@@ -403,12 +405,12 @@ class TranslateController(QObject):
                 result = translate_sentence_blocks(
                     sentence_cues, language, lang_code, _ask,
                     lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
-                    style_instruction=cur_style_instr, include_rules=False,
+                    style_instruction=cur_style_instr, include_rules=False, ask_group=_ask_group,
                 )
             else:
                 result = translate_texts([r[2] for r in rows], language, _ask,
                                          lambda done, total: self._progress.emit(done * 100 // total, ""), cancel,
-                                         style_instruction=cur_style_instr, include_rules=False)
+                                         style_instruction=cur_style_instr, include_rules=False, lang_code=lang_code)
             if dst:
                 if hasattr(result, "cues"):
                     out_rows = [{"start": c["start"], "end": c["end"], "text": c["text"]} for c in result.cues]

@@ -1303,13 +1303,16 @@ def test_sentence_aware_translation_splits_target_rhythm_and_distributes_time(tm
     ]
 
     def _mock_ask(prompt: str) -> str:
-        # Cửa sổ 1..10 giả lập LLM gom 1-7 và 8-10 (không có khoảng trắng sau dấu chấm như LLM Nhật hay trả)
+        # Bước 1 (gom câu): chỉ trả khoảng số '1-7, 8-10'
         if "1..10" in prompt:
-            return (
-                "1-7.最も初期の計算器具は、紀元前2500年頃にメソポタミアで発明されたそろばんです。\n"
-                "8-10. 手動で動作し、多くの数の加減算を行う計算機です。"
-            )
-        return "1. フォールバック"
+            return "1-7, 8-10"
+        # Bước 2 (dịch câu đã ghép): giả lập model nhỏ nhại lại tiếng Việt ở đầu rồi mới viết tiếng Nhật bên dưới
+        return (
+            "1. Thiết bị được sử dụng sớm nhất để tính toán đó là bàn tính abacus\n"
+            "2. Nó là một máy tính hoạt động bằng tay\n"
+            "1. 最も初期の計算器具は、紀元前2500年頃にメソポタミアで発明されたそろばんです。\n"
+            "2. 手動で動作し、多くの数の加減算を行う計算機です。"
+        )
 
     res = translate_sentence_blocks(cues, "Tiếng Nhật", "ja", _mock_ask, include_rules=False)
     assert res.failed_spans == []
@@ -1318,12 +1321,26 @@ def test_sentence_aware_translation_splits_target_rhythm_and_distributes_time(tm
     assert res.cues[0]["start_ms"] == 0
     assert res.cues[-1]["end_ms"] == 13888
     assert any(c["end_ms"] == 9740 for c in res.cues)
-    # Bảo toàn nguyên con số 2500 (không bị cắt đôi '25 / 00')
+    # Bảo toàn nguyên con số 2500 (không bị cắt đôi '25 / 00') và không lọt tiếng Việt nhại lại
     joined = "".join(c["text"].replace("\n", "") for c in res.cues)
-    assert "2500" in joined and "そろばん" in joined
+    assert "2500" in joined and "そろばん" in joined and "Thiết bị" not in joined
     for idx in range(len(res.cues) - 1):
         assert res.cues[idx]["end_ms"] <= res.cues[idx + 1]["start_ms"]
         assert res.cues[idx]["start_ms"] < res.cues[idx]["end_ms"]
+
+    # Từ chối khi model trả hoàn toàn ngôn ngữ gốc thay vì ngôn ngữ đích
+    from src.processors.subtitle_translator import translate_texts
+    try:
+        translate_texts(
+            ["Thiết bị được sử dụng để tính toán"],
+            "Tiếng Anh",
+            lambda _p: "1. Thiết bị được sử dụng để tính toán",
+            lang_code="en",
+            include_rules=False,
+        )
+        assert False, "Phải từ chối kết quả nhại nguyên tiếng gốc"
+    except RuntimeError:
+        pass
 
     # Tiếng Anh câu dài tự ngắt ở biên từ hợp lý
     en_pieces = split_translated_sentence(

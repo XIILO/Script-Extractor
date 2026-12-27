@@ -52,6 +52,9 @@ def target_language(code: str) -> tuple[str, str]:
 
 _LINE_RE = re.compile(r"^\s*\**(\d+)\s*[.):、]\**\s*(.+?)\s*$")
 _ECHOED_NUM_RE = re.compile(r"^\s*\d+\s*[.):、]\s*")
+_VI_SPECIFIC_RE = re.compile(r"[ăâđêôơưĂÂĐÊÔƠƯáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]")
+_HAS_ALPHA_RE = re.compile(r"[A-Za-zÀ-ỹ]")
+_HAS_CJK_KO_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 
 class TranslationCancelled(Exception):
@@ -78,11 +81,11 @@ def build_translation_system_prompt(language: str, style_instruction: str = "") 
     return "\n".join([
         f"Bạn là người dịch phụ đề chuyên nghiệp sang {language}.",
         f"- Phong cách dịch: {style_note}",
+        f"- BẮT BUỘC dịch toàn bộ sang {language}; tuyệt đối KHÔNG chép lại hay giữ nguyên câu ngôn ngữ gốc.",
         "- Trả về đúng số dòng, mỗi dòng dạng 'số. bản dịch', không thêm lời dẫn hay giải thích.",
         "- Chỉ viết số thứ tự một lần ở đầu dòng, KHÔNG lặp lại số thứ tự vào nội dung câu.",
         "- Không gộp, không tách, không bỏ câu nào, kể cả câu cụt vì câu sau nói tiếp.",
-        f"- Câu đã là {language} thì giữ nguyên nội dung.",
-        f"- Bản dịch chỉ dùng {language}; từ đang được giảng nghĩa thì giữ nguyên, phần nghĩa diễn đạt bằng từ khác.",
+        f"- Chỉ giữ nguyên tên riêng hoặc thuật ngữ đang được giảng nghĩa nằm trong câu {language}.",
     ])
 
 
@@ -112,10 +115,10 @@ def _build_prompt(
         parts.extend([
             f"Dịch {len(lines)} câu phụ đề sau sang {language}.",
             f"- Phong cách dịch: {style_note}",
+            f"- BẮT BUỘC dịch sang {language}; tuyệt đối KHÔNG chép lại câu gốc.",
             "- Trả về đúng số dòng, mỗi dòng dạng 'số. bản dịch', không thêm lời dẫn hay giải thích.",
             "- Không gộp, không tách, không bỏ câu nào, kể cả câu cụt vì câu sau nói tiếp.",
-            f"- Câu đã là {language} thì chép lại nguyên văn.",
-            f"- Bản dịch chỉ dùng {language}; từ đang được giảng nghĩa thì giữ nguyên, phần nghĩa diễn đạt bằng từ khác.",
+            f"- Chỉ giữ nguyên tên riêng hoặc thuật ngữ chuyên ngành nằm trong câu {language}.",
         ])
     if context:
         parts.append("\nCâu ngay trước (chỉ để hiểu ngữ cảnh, KHÔNG dịch):\n" + "\n".join(context))
@@ -123,13 +126,57 @@ def _build_prompt(
     return "\n".join(parts)
 
 
-def _parse_reply(reply: str, count: int) -> dict[int, str]:
-    """Lấy các dòng 'n. chữ' hợp lệ; số trùng thì giữ dòng đầu, số ngoài khoảng thì bỏ."""
+def _is_same_text(a: str, b: str) -> bool:
+    return " ".join((a or "").split()).lower() == " ".join((b or "").split()).lower()
+
+
+def _looks_untranslated(src: str, cand: str, lang_code: str) -> bool:
+    """Phát hiện model nhỏ nhại lại tiếng gốc thay vì dịch (để bỏ qua bản nhại hoặc hỏi lại)."""
+    if not cand or not src:
+        return False
+    code = (lang_code or "").strip().lower()
+    src_words = src.split()
+    cand_tokens = [t.strip(".,!?;:\"'()[]{}-") for t in cand.split() if t.strip(".,!?;:\"'()[]{}-")]
+    if code and code != "vi" and len(src_words) >= 2 and cand_tokens:
+        vi_tokens = sum(1 for t in cand_tokens if _VI_SPECIFIC_RE.search(t))
+        if (vi_tokens >= 3 and vi_tokens * 2 > len(cand_tokens)) or (
+            len(cand_tokens) >= 2 and vi_tokens == len(cand_tokens)
+        ):
+            return True
+    if code in ("ja", "zh", "ko") and _HAS_ALPHA_RE.search(cand) and not _HAS_CJK_KO_RE.search(cand):
+        # Câu dịch sang Nhật/Trung/Hàn khi câu nguồn >= 2 từ phải có chữ đích (tránh trả nguyên chữ Latin gốc)
+        if len(src_words) >= 2:
+            return True
+    if _is_same_text(src, cand) and len(src_words) >= 2:
+        if code in ("ja", "zh", "ko") and not _HAS_CJK_KO_RE.search(src):
+            return True
+        if code != "vi" and _VI_SPECIFIC_RE.search(src):
+            return True
+        if not code and len(src_words) >= 3:
+            return True
+    return False
+
+
+def _parse_reply(
+    reply: str,
+    count: int,
+    source_lines: Optional[List[str]] = None,
+    lang_code: str = "",
+) -> dict[int, str]:
+    """Lấy các dòng 'n. chữ' hợp lệ; ưu tiên bản đã dịch thay vì dòng model nhại lại nguyên văn ở đầu."""
     found: dict[int, str] = {}
+    found_is_echo: dict[int, bool] = {}
     for line in (reply or "").splitlines():
         match = _LINE_RE.match(line)
-        if match and 1 <= int(match.group(1)) <= count:
-            found.setdefault(int(match.group(1)) - 1, match.group(2))
+        if not match or not (1 <= int(match.group(1)) <= count):
+            continue
+        idx = int(match.group(1)) - 1
+        cand = match.group(2)
+        src = source_lines[idx] if (source_lines and 0 <= idx < len(source_lines)) else ""
+        is_echo = bool(src) and (_is_same_text(src, cand) or _looks_untranslated(src, cand, lang_code))
+        if idx not in found or (found_is_echo.get(idx, False) and not is_echo):
+            found[idx] = cand
+            found_is_echo[idx] = is_echo
     return found
 
 
@@ -167,8 +214,11 @@ def _run_line_batches(
     on_progress: Optional[Callable[[int, int], None]] = None,
     cancel_event: Optional[threading.Event] = None,
     empty_error_msg: str = "Model không trả về kết quả nào. Hãy thử model khác trong Cài đặt ▸ Cấu hình AI.",
+    *,
+    lang_code: str = "",
+    reject_untranslated: bool = False,
 ) -> TranslationResult:
-    """Chạy LLM theo cụm giữ đúng số lượng câu; câu thiếu hỏi lại 1 lần, vẫn thiếu thì giữ nguyên chữ gốc."""
+    """Chạy LLM theo cụm giữ đúng số lượng câu; câu thiếu/nhại lại hỏi lại, vẫn thiếu thì giữ chữ gốc."""
     flat = [" ".join(t.split()) for t in texts]
     out = list(texts)
     failed: List[int] = []
@@ -179,14 +229,22 @@ def _run_line_batches(
             raise TranslationCancelled()
         first = indices[0]
         context = [t for t in flat[max(0, first - CONTEXT_LINES):first] if t]
+        batch_lines = [flat[i] for i in indices]
         try:
-            reply = ask(prompt_builder([flat[i] for i in indices], context))
+            reply = ask(prompt_builder(batch_lines, context))
         except Exception as ex:
             # Hủy giữa lượt làm đứt kết nối tới model: đó là hủy, không phải lỗi
             if cancel_event is not None and cancel_event.is_set():
                 raise TranslationCancelled() from ex
             raise
-        return {indices[k]: v for k, v in _parse_reply(reply, len(indices)).items()}
+        parsed = _parse_reply(reply, len(indices), source_lines=batch_lines if reject_untranslated else None, lang_code=lang_code)
+        res: dict[int, str] = {}
+        for k, v in parsed.items():
+            src_line = batch_lines[k]
+            if reject_untranslated and _looks_untranslated(src_line, v, lang_code):
+                continue
+            res[indices[k]] = v
+        return res
 
     for start in range(0, len(todo), BATCH_SIZE):
         batch = todo[start:start + BATCH_SIZE]
@@ -225,6 +283,7 @@ def translate_texts(
     style_instruction: str = "",
     *,
     include_rules: bool = True,
+    lang_code: str = "",
 ) -> TranslationResult:
     """`ask(prompt) -> trả lời`. Câu thiếu trong cụm được hỏi lại; vẫn thiếu thì giữ chữ gốc và báo."""
     return _run_line_batches(
@@ -236,6 +295,8 @@ def translate_texts(
         on_progress=on_progress,
         cancel_event=cancel_event,
         empty_error_msg="Model không trả về câu dịch nào. Hãy thử model khác trong Cài đặt ▸ Cấu hình AI.",
+        lang_code=lang_code,
+        reject_untranslated=True,
     )
 
 
@@ -544,6 +605,79 @@ def _choose_sentence_window_end(cues: List[tuple[int, int, str]], start: int) ->
     return best_cut
 
 
+_RANGE_TOKEN_RE = re.compile(r"(\d+)\s*[-–~]\s*(\d+)")
+
+
+def _deterministic_sentence_groups(cues: List[tuple[int, int, str]]) -> Optional[List[tuple[int, int]]]:
+    """Gom nhanh theo dấu câu (. ? ! 。 ？ ！) hoặc khoảng lặng >= 350ms nếu file vốn có ranh giới rõ ràng."""
+    if not cues:
+        return []
+    groups: List[tuple[int, int]] = []
+    start = 0
+    for i, (_s, e, txt) in enumerate(cues):
+        is_last = (i == len(cues) - 1)
+        next_s = cues[i + 1][0] if not is_last else e
+        gap = max(0, next_s - e)
+        has_end_punct = txt.rstrip().endswith((".", "?", "!", "。", "？", "！"))
+        span_len = i - start + 1
+        if span_len >= 6 and not has_end_punct and (is_last or gap < 350):
+            return None  # Mảnh không dấu câu & không khe hở kéo dài (>= 6 khối) -> cần LLM gom ranh giới câu
+        if is_last or has_end_punct or gap >= 350:
+            groups.append((start, i))
+            start = i + 1
+    return groups
+
+
+def _parse_group_ranges(reply: str, count: int) -> List[tuple[int, int]]:
+    """Đọc các khoảng 'a-b' (0-based inclusive) phủ kín 0..count-1; tự vá phần thiếu hoặc chồng lấn."""
+    raw: List[tuple[int, int]] = []
+    for m in _RANGE_TOKEN_RE.finditer(reply or ""):
+        s1, e1 = int(m.group(1)), int(m.group(2))
+        if s1 > e1:
+            s1, e1 = e1, s1
+        if e1 < 1 or s1 > count:
+            continue
+        s0, e0 = max(0, s1 - 1), min(count - 1, e1 - 1)
+        raw.append((s0, e0))
+    if not raw:
+        return [(0, count - 1)] if count <= 6 else [(i, min(count - 1, i + 4)) for i in range(0, count, 5)]
+    raw.sort(key=lambda x: (x[0], x[1]))
+    out: List[tuple[int, int]] = []
+    cursor = 0
+    for s0, e0 in raw:
+        if e0 < cursor:
+            continue
+        if s0 > cursor:
+            out.append((cursor, s0 - 1))
+        s_eff = max(cursor, s0)
+        if s_eff <= e0:
+            out.append((s_eff, e0))
+            cursor = e0 + 1
+    if cursor < count:
+        out.append((cursor, count - 1))
+    return out
+
+
+def _group_window_with_llm(
+    cues: List[tuple[int, int, str]],
+    ask_group: Callable[[str, str], str],
+) -> List[tuple[int, int]]:
+    """Dùng LLM chỉ xuất khoảng số 'a-b, c-d' (~15 token, không lặp lại chữ) để gom câu hoàn chỉnh."""
+    sys_g = (
+        "Nối các mảnh phụ đề rời rạc thành từng CÂU TRỌN VẸN có đủ chủ ngữ, động từ và kết thúc ý "
+        "(không ngắt giữa cụm từ hay cụm thời gian). "
+        "Chỉ trả về các khoảng số dạng a-b nối nhau phủ hết 1..N, cách nhau bằng dấu phẩy. Không viết chữ."
+    )
+    user_g = (
+        "Ví dụ 1..10 -> câu 1 từ 1 đến 6, câu 2 từ 7 đến 10:\n1-6, 7-10\n\n"
+        f"Các mảnh 1..{len(cues)}:\n"
+        + "\n".join(f"{i}. {c[2]}" for i, c in enumerate(cues, 1))
+        + f"\nCác khoảng câu trọn vẹn (1..{len(cues)}):"
+    )
+    reply = ask_group(sys_g, user_g)
+    return _parse_group_ranges(reply, len(cues))
+
+
 def translate_sentence_blocks(
     cues: List[tuple[int, int, str]],
     language: str,
@@ -554,106 +688,65 @@ def translate_sentence_blocks(
     style_instruction: str = "",
     *,
     include_rules: bool = True,
+    ask_group: Optional[Callable[[str, str], str]] = None,
 ) -> SentenceTranslateResult:
-    """Dịch theo câu trọn vẹn: gom mảnh -> dịch nguyên câu -> ngắt nhịp theo ngôn ngữ đích -> trải mốc giờ."""
+    """Dịch theo câu trọn vẹn (2 bước an toàn cho cả model nhỏ 2B–4B):
+    1) Gom các mảnh rời thành câu hoàn chỉnh (dựa trên dấu câu/khe hở hoặc prompt gom khoảng số ngắn gọn).
+    2) Dịch các câu hoàn chỉnh qua `translate_texts` (chống nhại tiếng gốc) -> ngắt nhịp ngôn ngữ đích -> trải mốc giờ.
+    """
     norm_cues = [(max(0, int(s)), max(int(s) + 80, int(e)), " ".join((t or "").split())) for s, e, t in cues]
     non_empty = [(i, item) for i, item in enumerate(norm_cues) if item[2]]
     if not non_empty:
         return SentenceTranslateResult()
 
+    total = len(non_empty)
+    items_only = [it for _, it in non_empty]
+    det = _deterministic_sentence_groups(items_only)
+    if det is not None:
+        all_groups = det
+    else:
+        group_fn = ask_group if ask_group is not None else (lambda _s, u: ask(f"{_s}\n\n{u}"))
+        all_groups = []
+        pos = 0
+        while pos < total:
+            if cancel_event is not None and cancel_event.is_set():
+                raise TranslationCancelled()
+            end_pos = _choose_sentence_window_end(items_only, pos)
+            win_cues = items_only[pos:end_pos]
+            win_det = _deterministic_sentence_groups(win_cues)
+            if win_det is not None:
+                local_groups = win_det
+            else:
+                local_groups = _group_window_with_llm(win_cues, group_fn)
+            for s0, e0 in local_groups:
+                all_groups.append((pos + s0, pos + e0))
+            pos = end_pos
+
+    merged_texts = [
+        " ".join(items_only[k][2] for k in range(s0, e0 + 1))
+        for s0, e0 in all_groups
+    ]
+    tr_res = translate_texts(
+        merged_texts,
+        language,
+        ask,
+        on_progress=on_progress,
+        cancel_event=cancel_event,
+        style_instruction=style_instruction,
+        include_rules=include_rules,
+        lang_code=lang_code,
+    )
+
     out_cues: List[dict] = []
     failed_spans: List[tuple[int, int]] = []
-    total = len(non_empty)
-
-    def _ask_span(slice_items: List[tuple[int, int, str]], prev_ctx: List[str], next_ctx: List[str]) -> List[tuple[int, int, str]]:
-        if cancel_event is not None and cancel_event.is_set():
-            raise TranslationCancelled()
-        prompt = _build_span_user_prompt(
-            [it[2] for it in slice_items],
-            prev_ctx,
-            next_ctx,
-            include_rules=include_rules,
-            language=language,
-            style_instruction=style_instruction,
-        )
-        try:
-            reply = ask(prompt)
-        except Exception as ex:
-            if cancel_event is not None and cancel_event.is_set():
-                raise TranslationCancelled() from ex
-            raise
-        return _parse_span_reply(reply, len(slice_items))
-
-    pos = 0
-    while pos < total:
-        end_pos = _choose_sentence_window_end([it for _, it in non_empty], pos)
-        win_pairs = non_empty[pos:end_pos]
-        win_cues = [it for _, it in win_pairs]
-        prev_ctx = [non_empty[k][1][2] for k in range(max(0, pos - CONTEXT_LINES), pos)]
-        next_ctx = [non_empty[k][1][2] for k in range(end_pos, min(total, end_pos + CONTEXT_LINES))]
-
-        spans = _ask_span(win_cues, prev_ctx, next_ctx)
-        # Sửa lỗ hổng nếu LLM bỏ sót một đoạn chỉ số giữa cửa sổ
-        if not spans:
-            fb = translate_texts(
-                [c[2] for c in win_cues],
-                language,
-                ask,
-                cancel_event=cancel_event,
-                style_instruction=style_instruction,
-                include_rules=True,
-            )
-            for idx_k, (cue_item, tr_text) in enumerate(zip(win_cues, fb.texts)):
-                split_p = split_translated_sentence(tr_text, lang_code, cue_item[1] - cue_item[0])
-                out_cues.extend(distribute_span_timings(split_p, cue_item[0], cue_item[1]))
-                if idx_k in fb.failed:
-                    orig_idx = win_pairs[idx_k][0]
-                    failed_spans.append((orig_idx, orig_idx))
-        else:
-            # Điền các khoảng hổng chưa được phủ trong [0..len(win_cues)-1]
-            resolved_spans: List[tuple[int, int, str, bool]] = []
-            cursor = 0
-            for s0, e0, tr_text in spans:
-                if s0 > cursor:
-                    gap_cues = win_cues[cursor:s0]
-                    gap_spans = _ask_span(gap_cues, [win_cues[cursor - 1][2]] if cursor > 0 else prev_ctx, [win_cues[s0][2]])
-                    if gap_spans:
-                        for gs, ge, gtxt in gap_spans:
-                            resolved_spans.append((cursor + gs, cursor + ge, gtxt, False))
-                    else:
-                        fb_gap = translate_texts(
-                            [c[2] for c in gap_cues], language, ask,
-                            cancel_event=cancel_event, style_instruction=style_instruction, include_rules=True,
-                        )
-                        for gk, gtxt in enumerate(fb_gap.texts):
-                            resolved_spans.append((cursor + gk, cursor + gk, gtxt, gk in fb_gap.failed))
-                resolved_spans.append((s0, e0, tr_text, False))
-                cursor = e0 + 1
-            if cursor < len(win_cues):
-                gap_cues = win_cues[cursor:]
-                gap_spans = _ask_span(gap_cues, [win_cues[cursor - 1][2]], next_ctx)
-                if gap_spans:
-                    for gs, ge, gtxt in gap_spans:
-                        resolved_spans.append((cursor + gs, cursor + ge, gtxt, False))
-                else:
-                    fb_gap = translate_texts(
-                        [c[2] for c in gap_cues], language, ask,
-                        cancel_event=cancel_event, style_instruction=style_instruction, include_rules=True,
-                    )
-                    for gk, gtxt in enumerate(fb_gap.texts):
-                        resolved_spans.append((cursor + gk, cursor + gk, gtxt, gk in fb_gap.failed))
-
-            for s0, e0, tr_text, is_failed in resolved_spans:
-                span_start = win_cues[s0][0]
-                span_end = max(span_start + 200, win_cues[e0][1])
-                split_p = split_translated_sentence(tr_text, lang_code, span_end - span_start)
-                out_cues.extend(distribute_span_timings(split_p, span_start, span_end))
-                if is_failed:
-                    failed_spans.append((win_pairs[s0][0], win_pairs[e0][0]))
-
-        pos = end_pos
-        if on_progress:
-            on_progress(pos, total)
+    failed_set = set(tr_res.failed)
+    for g_idx, ((s0, e0), tr_text) in enumerate(zip(all_groups, tr_res.texts)):
+        span_start = items_only[s0][0]
+        span_end = max(span_start + 200, items_only[e0][1])
+        pieces = split_translated_sentence(tr_text, lang_code, span_end - span_start)
+        out_cues.extend(distribute_span_timings(pieces, span_start, span_end))
+        if g_idx in failed_set:
+            failed_spans.append((non_empty[s0][0], non_empty[e0][0]))
 
     if cancel_event is not None and cancel_event.is_set():
         raise TranslationCancelled()
