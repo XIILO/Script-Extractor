@@ -338,3 +338,76 @@ def test_build_pipeline_no_longer_ships_assets_or_skill_dirs():
     src_text = (REPO_ROOT / "tools" / "build" / "build_pipeline.py").read_text(encoding="utf-8")
     assert "jev-script-extractor-cli" not in src_text
     assert "jev-script-extractor-dev" not in src_text
+
+
+def test_test_changed_selects_only_related_module_tests():
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "release"))
+    import release
+
+    rules = jev_router.load_rules()
+    for src_f, tests in rules.get("file_tests", {}).items():
+        assert (REPO_ROOT / src_f).is_file(), src_f
+        for t in tests:
+            assert (REPO_ROOT / t).is_file(), t
+
+    # Sửa semantic_rechunker.py -> CHỈ chạy test_semantic_and_local_llm.py (không kéo theo audio/media/export)
+    r_sem = jev_router.tests_for_changed_files(["src/processors/semantic_rechunker.py"])
+    assert r_sem["tests"] == ["agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py"]
+
+    # Sửa text_sanitizer.py -> CHỈ chạy test_translation_track_and_cjk.py
+    r_san = jev_router.tests_for_changed_files(["src/processors/text_sanitizer.py"])
+    assert r_san["tests"] == ["agent-harness/cli_anything/script_extractor/tests/test_translation_track_and_cjk.py"]
+
+    # Sửa file test trực tiếp -> tự đưa chính file test đó vào danh sách chạy
+    r_self = jev_router.tests_for_changed_files(["agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py"])
+    assert r_self["tests"] == ["agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py"]
+
+    # release._related_tests_for giữ đúng danh sách hẹp theo các tệp được phát hành
+    rel_tests = release._related_tests_for(["src/services/local_llm.py", "src/core/version.py"])
+    assert "agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py" in rel_tests
+    assert not any("test_media_merge.py" in t or "test_pcm_waveform_fix.py" in t for t in rel_tests)
+
+
+def test_router_collect_changed_files_fallback_and_compile_fail_abort(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    # 1. Working tree sạch -> fallback sang diff-tree commit HEAD gần nhất, bỏ qua .fast/ và tệp riêng
+    def _fake_git(args, _repo):
+        if args[:2] == ["diff", "HEAD"]:
+            return ""
+        if args[:2] == ["ls-files", "--others"]:
+            return ".fast/state.json\n"
+        if args[:1] == ["diff-tree"]:
+            return "src/processors/subtitle_translator.py\nconfig/system_settings.json\n.fast/state.json\n"
+        return ""
+
+    monkeypatch.setattr(jev_router, "_git", _fake_git)
+    changed = jev_router.collect_changed_files("HEAD")
+    assert changed == ["src/processors/subtitle_translator.py"]
+
+    # 2. Gộp nhiều module khác nhau không trùng lặp test và vẫn không chạy module ngoài phạm vi
+    multi = jev_router.tests_for_changed_files([
+        "src/processors/subtitle_translator.py",
+        "src/services/local_llm.py",
+        "src/processors/semantic_rechunker.py",
+    ])
+    assert len(multi["tests"]) == len(set(multi["tests"]))
+    assert set(multi["tests"]) == {
+        "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_translation_track_and_cjk.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py",
+    }
+
+    # 3. run_related_tests dừng ngay nếu compileall lỗi mà không chạy tiếp pytest
+    cmds = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: (cmds.append(cmd), SimpleNamespace(returncode=2 if "compileall" in cmd else 0))[1],
+    )
+    rc = jev_router.run_related_tests(
+        ["agent-harness/cli_anything/script_extractor/tests/test_translation_track_and_cjk.py"],
+        compile_files=["src/processors/subtitle_translator.py"],
+    )
+    assert rc == 2 and len(cmds) == 1 and "compileall" in cmds[0]

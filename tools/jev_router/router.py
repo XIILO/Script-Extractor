@@ -200,24 +200,91 @@ def _dry_run_route(request: str, project_map: dict[str, list[str]]) -> tuple[str
 
 def _suggest_tests_for_files(files: list[str], rules: dict[str, Any]) -> list[str]:
     tests: list[str] = []
-    file_set = set(files)
+    norm_files = [f.replace("\\", "/") for f in files]
+    file_tests = rules.get("file_tests", {})
+
+    def _add(t: str) -> None:
+        if t not in tests:
+            tests.append(t)
+
+    # 1. Chính tệp test bị sửa trong bản update + ánh xạ hẹp theo từng tệp (file_tests)
+    unmatched: list[str] = []
+    for f in norm_files:
+        if "/tests/test_" in f or f.startswith("tests/test_"):
+            _add(f)
+            continue
+        if f in file_tests:
+            for t in file_tests[f]:
+                _add(t)
+        else:
+            unmatched.append(f)
+
+    # 2. Nhóm module (module_groups) và bộ dự phòng theo thư mục (fallback_tests) cho các tệp còn lại
+    unmatched_set = set(unmatched)
     grouped: set[str] = set()
     for ginfo in rules.get("module_groups", {}).values():
-        hit = file_set.intersection(ginfo.get("files", []))
+        hit = unmatched_set.intersection(ginfo.get("files", []))
         if hit:
             grouped |= hit
             for t in ginfo.get("tests", []):
-                if t not in tests:
-                    tests.append(t)
-    # Tệp chưa thuộc nhóm nào: dùng bộ test dự phòng theo thư mục
-    for f in sorted(file_set - grouped):
+                _add(t)
+    for f in sorted(unmatched_set - grouped):
         for prefix, fb in rules.get("fallback_tests", {}).items():
             if f.startswith(prefix):
                 for t in fb:
-                    if t not in tests:
-                        tests.append(t)
+                    _add(t)
                 break
     return tests
+
+
+def collect_changed_files(base_ref: str = "HEAD", repo: Path = REPO_ROOT) -> list[str]:
+    """Lấy các tệp vừa sửa (working tree + untracked; nếu sạch và base_ref=='HEAD' thì lấy commit HEAD mới nhất)."""
+    tracked = [x.strip() for x in _git(["diff", base_ref, "--name-only", "--diff-filter=d"], repo).splitlines() if x.strip()]
+    untracked = [x.strip() for x in _git(["ls-files", "--others", "--exclude-standard"], repo).splitlines() if x.strip()]
+    files = [
+        f for f in dict.fromkeys(tracked + untracked)
+        if not _is_private(f) and not f.startswith(".fast/")
+    ]
+    if not files and base_ref == "HEAD":
+        files = [
+            x.strip()
+            for x in _git(["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], repo).splitlines()
+            if x.strip() and not _is_private(x.strip()) and not x.strip().startswith(".fast/")
+        ]
+    return files
+
+
+def tests_for_changed_files(
+    files: list[str] | None = None,
+    *,
+    base_ref: str = "HEAD",
+    rules_path: Path = DEFAULT_RULES_PATH,
+    repo: Path = REPO_ROOT,
+) -> dict[str, Any]:
+    """Chọn CHỈ các tệp unit test tương ứng với các module vừa cập nhật."""
+    rules = load_rules(rules_path)
+    changed = [f.replace("\\", "/") for f in files] if files is not None else collect_changed_files(base_ref, repo)
+    suggested = [t for t in _suggest_tests_for_files(changed, rules) if (repo / t).is_file()]
+    return {"changed_files": changed, "tests": suggested}
+
+
+def run_related_tests(test_files: list[str], *, compile_files: list[str] | None = None, repo: Path = REPO_ROOT) -> int:
+    """Biên dịch tệp sửa và chạy tuần tự từng tệp test liên quan (tránh chạy thừa module không sửa & tránh xung đột Qt)."""
+    py = sys.executable
+    env = dict(os.environ, PYTHONPATH=str(repo / "agent-harness"), PYTHONIOENCODING="utf-8")
+    py_changed = [f for f in (compile_files or []) if f.endswith(".py") and (repo / f).is_file()]
+    if py_changed:
+        res = subprocess.run([py, "-m", "compileall", "-q", *py_changed], cwd=str(repo), env=env)
+        if res.returncode != 0:
+            return res.returncode
+    valid_tests = [t for t in test_files if (repo / t).is_file()]
+    for t in valid_tests:
+        cmd = [py, "-m", "pytest", t, "-q"]
+        print(f"[test-related] {' '.join(cmd)}")
+        res = subprocess.run(cmd, cwd=str(repo), env=env)
+        if res.returncode != 0:
+            return res.returncode
+    return 0
 
 
 def route_request(
@@ -651,6 +718,12 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("--run-checks", action="store_true", help="Chay them compileall + menu_snapshot + pytest")
     p_gate.add_argument("--json", action="store_true")
 
+    p_tc = sub.add_parser("test-changed", help="Chi chon va chay cac file test cua module lien quan toi thay doi")
+    p_tc.add_argument("--base", default="HEAD", help="Moc git diff (mac dinh HEAD, hoac HEAD~1 cho commit vua roi)")
+    p_tc.add_argument("--files", nargs="*", help="Danh sach tep chi dinh thay vi doc git diff")
+    p_tc.add_argument("--run", action="store_true", help="Chay compileall + pytest cho dung cac module lien quan")
+    p_tc.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     if args.cmd == "route":
         res = route_request(
@@ -693,6 +766,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.run_checks:
             routed = route_request(args.request, dry_run=True)
             return run_deterministic_checks(routed.get("suggested_tests"))
+        return 0
+
+    if args.cmd == "test-changed":
+        res = tests_for_changed_files(args.files, base_ref=args.base)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        else:
+            print("Tep thay doi :", ", ".join(res["changed_files"]) or "(khong co)")
+            print("Test lien quan:", ", ".join(res["tests"]) or "(khong co)")
+        if args.run:
+            return run_related_tests(res["tests"], compile_files=res["changed_files"])
         return 0
     return 1
 

@@ -83,7 +83,8 @@
         "src/core/task_manager.py"
       ],
       "tests": [
-        "agent-harness/cli_anything/script_extractor/tests/test_core.py"
+        "agent-harness/cli_anything/script_extractor/tests/test_core.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_translation_track_and_cjk.py"
       ]
     },
     "audio_media": {
@@ -118,8 +119,6 @@
       "label": "Rechunk nhịp thở, Căn chỉnh & Định dạng phụ đề (src/processors/*)",
       "files": [
         "src/processors/chunk_builder.py",
-        "src/processors/semantic_rechunker.py",
-        "src/processors/subtitle_translator.py",
         "src/processors/acoustic_aligner.py",
         "src/processors/subtitle_formatter.py"
       ],
@@ -127,6 +126,24 @@
         "agent-harness/cli_anything/script_extractor/tests/test_rechunk_performance.py",
         "agent-harness/cli_anything/script_extractor/tests/test_mms_smart_pacing.py",
         "agent-harness/cli_anything/script_extractor/tests/test_chunk_builder_static.py"
+      ]
+    },
+    "llm_translation": {
+      "label": "LLM tích hợp, Rechunk ngữ nghĩa, Dịch & Chính tả",
+      "files": [
+        "src/processors/subtitle_translator.py",
+        "src/processors/semantic_rechunker.py",
+        "src/processors/text_sanitizer.py",
+        "src/services/local_llm.py",
+        "src/services/llm_api_service.py",
+        "src/ui/components/translate_controller.py",
+        "src/ui/components/caption_menu.py",
+        "src/ui/components/model_download_button.py"
+      ],
+      "tests": [
+        "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py",
+        "agent-harness/cli_anything/script_extractor/tests/test_translation_track_and_cjk.py"
       ]
     },
     "services_storage": {
@@ -286,6 +303,60 @@
     "Giữ RUNTIME_ABI = 1: không thêm thư viện bên thứ ba mới vào src/ khi chưa bàn.",
     "Mọi thay đổi hành vi phải có test; không ghi đè tệp nguồn của người dùng."
   ],
+  "file_tests": {
+    "src/core/sequence.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_core.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_translation_track_and_cjk.py"
+    ],
+    "src/core/system_settings.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_core.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py"
+    ],
+    "src/processors/semantic_rechunker.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py"
+    ],
+    "src/processors/subtitle_translator.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_translation_track_and_cjk.py"
+    ],
+    "src/processors/text_sanitizer.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_translation_track_and_cjk.py"
+    ],
+    "src/services/local_llm.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py"
+    ],
+    "src/services/llm_api_service.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py"
+    ],
+    "src/ui/components/translate_controller.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py"
+    ],
+    "src/ui/components/system_settings_dialog.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_project_management.py"
+    ],
+    "src/ui/components/visual_timeline.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_caption_mark_in_out.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_wave_resume_mms_cpu_updater.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py"
+    ],
+    "src/ui/main_window.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_shortcuts_and_veil.py"
+    ],
+    "src/ui/components/script_export_dialog.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_script_export_dialog.py"
+    ],
+    "src/ui/panels/export_history_panel.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_export_history.py"
+    ],
+    "src/ui/components/welcome_dashboard.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_project_management.py"
+    ]
+  },
   "fallback_tests": {
     "src/processors/": [
       "agent-harness/cli_anything/script_extractor/tests/test_rechunk_performance.py",

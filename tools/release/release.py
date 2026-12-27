@@ -89,7 +89,20 @@ def _run(cmd: list[str], label: str) -> bool:
     return subprocess.run(cmd, cwd=str(REPO_ROOT), env=env).returncode == 0
 
 
-def preflight(version: str, files: list[str], skip_tests: bool, accept_new_modules: bool) -> list[str]:
+def _related_tests_for(files: list[str]) -> list[str]:
+    """Định tuyến sang CHỈ các tệp unit test liên quan tới danh sách tệp của bản update."""
+    try:
+        jev_dir = REPO_ROOT / "tools" / "jev_router"
+        if str(jev_dir) not in sys.path:
+            sys.path.insert(0, str(jev_dir))
+        import router as jev_router  # noqa: E402
+
+        return jev_router.tests_for_changed_files(files)["tests"]
+    except Exception:
+        return []
+
+
+def preflight(version: str, files: list[str], skip_tests: bool, accept_new_modules: bool, *, full_tests: bool = False) -> list[str]:
     """Danh sách lỗi chặn phát hành (rỗng = sẵn sàng)."""
     problems: list[str] = []
     tags = set(_git("tag", "-l").splitlines())
@@ -118,7 +131,12 @@ def preflight(version: str, files: list[str], skip_tests: bool, accept_new_modul
         print(f"[warn] Không đọc được latest.json để đối chiếu thư viện: {ex}")
     if not skip_tests:
         py = sys.executable
-        if not _run([py, "-m", "pytest", TESTS_DIR, f"--ignore={TESTS_DIR}/test_full_e2e.py", "-q", "-p", "no:cacheprovider"], "pytest toàn bộ (bỏ test_full_e2e đã lỗi sẵn)"):
+        related = [] if full_tests else _related_tests_for(files)
+        if related:
+            for t in related:
+                if not _run([py, "-m", "pytest", t, "-q", "-p", "no:cacheprovider"], f"pytest liên quan: {os.path.basename(t)}"):
+                    problems.append(f"pytest lỗi ({t})")
+        elif not _run([py, "-m", "pytest", TESTS_DIR, f"--ignore={TESTS_DIR}/test_full_e2e.py", "-q", "-p", "no:cacheprovider"], "pytest toàn bộ (bỏ test_full_e2e đã lỗi sẵn)"):
             problems.append("pytest có test lỗi")
         for cmd, label in (([py, "tools/quality/menu_snapshot.py"], "menu_snapshot"), ([py, "tools/quality/regression.py"], "regression"), ([py, "tools/quality/selfcheck.py"], "selfcheck")):
             if not _run(cmd, label):
@@ -156,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--files", nargs="+", required=True, help="Các tệp thuộc thay đổi cần commit (version.py tự thêm)")
     ap.add_argument("--execute", action="store_true", help="Thực hiện thật (mặc định chỉ kiểm tra + in kế hoạch)")
     ap.add_argument("--skip-tests", action="store_true", help="Bỏ qua bước chạy test (chỉ khi vừa chạy xong)")
+    ap.add_argument("--full-tests", action="store_true", help="Chạy toàn bộ pytest thay vì chỉ các module liên quan")
     ap.add_argument("--accept-new-modules", action="store_true")
     ap.add_argument("--trailer", default=DEFAULT_TRAILER)
     a = ap.parse_args(argv)
@@ -164,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     if VERSION_FILE not in files:
         files.append(VERSION_FILE)
 
-    problems = preflight(version, files, a.skip_tests, a.accept_new_modules)
+    problems = preflight(version, files, a.skip_tests, a.accept_new_modules, full_tests=a.full_tests)
     print(f"\n=== KẾ HOẠCH PHÁT HÀNH v{version} (hiện tại {APP_VERSION}) ===")
     print("Commit:", commit_message(version, a.notes, a.trailer).splitlines()[0])
     print("Tệp  :", ", ".join(files))

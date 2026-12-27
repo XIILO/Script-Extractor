@@ -12,7 +12,7 @@ from typing import Callable, List, Optional
 
 from src.processors.text_sanitizer import TextSanitizer
 
-BATCH_SIZE = 20     # Giảm số lượt gọi prompt-eval trên CPU mà vẫn giữ định dạng đánh số ổn định
+BATCH_SIZE = 20     # Giữ batch chuẩn cho câu hoàn chỉnh / sửa chính tả; mảnh vụn ngắn tự hạ xuống 6 dòng để chống trượt số dòng
 SENTENCE_WINDOW_SIZE = 24  # Số mảnh tối đa trong 1 cửa sổ gom câu (khớp tự nhiên ngữ cảnh 1 đoạn ngắn)
 CONTEXT_LINES = 2   # Câu liền trước gửi kèm để hiểu câu bị ngắt giữa chừng (không dịch lại)
 
@@ -207,6 +207,29 @@ def _build_spellcheck_prompt(lines: List[str], context: List[str], *, include_ru
     return "\n".join(parts)
 
 
+_END_SENT_PUNCT = (".", "?", "!", "。", "？", "！")
+
+
+def _has_line_shift(batch_lines: List[str], parsed: dict[int, str]) -> bool:
+    """Phát hiện model gộp/tách dòng làm số thứ tự bị kéo lệch (kể cả khi tổng số dòng vẫn khớp)."""
+    n = len(batch_lines)
+    if n < 2 or not parsed:
+        return False
+    # 1. Trả về ít dòng hơn và chỉ có dải liên tục 0..K-1 (rớt phần đuôi)
+    if len(parsed) < n and n >= 4 and set(parsed.keys()) == set(range(len(parsed))):
+        return True
+    # 2. Dấu kết câu ở nguồn nằm ở k nhưng trong bản trả lời lại nhảy sang k-1 hoặc k+1
+    for k in range(n):
+        src_k_end = batch_lines[k].rstrip().endswith(_END_SENT_PUNCT)
+        if not src_k_end or parsed.get(k, "").rstrip().endswith(_END_SENT_PUNCT):
+            continue
+        for nb in (k - 1, k + 1):
+            if 0 <= nb < n and not batch_lines[nb].rstrip().endswith(_END_SENT_PUNCT):
+                if parsed.get(nb, "").rstrip().endswith(_END_SENT_PUNCT):
+                    return True
+    return False
+
+
 def _run_line_batches(
     texts: List[str],
     prompt_builder: Callable[[List[str], List[str]], str],
@@ -217,14 +240,15 @@ def _run_line_batches(
     *,
     lang_code: str = "",
     reject_untranslated: bool = False,
+    batch_size: int = BATCH_SIZE,
 ) -> TranslationResult:
-    """Chạy LLM theo cụm giữ đúng số lượng câu; câu thiếu/nhại lại hỏi lại, vẫn thiếu thì giữ chữ gốc."""
+    """Chạy LLM theo cụm giữ đúng số lượng câu; phát hiện trượt số dòng để chia nhỏ lại, không để lệch mốc."""
     flat = [" ".join(t.split()) for t in texts]
     out = list(texts)
     failed: List[int] = []
     todo = [i for i, t in enumerate(flat) if t]
 
-    def _ask(indices: List[int]) -> dict[int, str]:
+    def _ask_raw(indices: List[int]) -> tuple[dict[int, str], dict[int, str]]:
         if cancel_event is not None and cancel_event.is_set():
             raise TranslationCancelled()
         first = indices[0]
@@ -244,17 +268,59 @@ def _run_line_batches(
             if reject_untranslated and _looks_untranslated(src_line, v, lang_code):
                 continue
             res[indices[k]] = v
-        return res
+        return parsed, res
 
-    for start in range(0, len(todo), BATCH_SIZE):
-        batch = todo[start:start + BATCH_SIZE]
-        got = _ask(batch)
-        missing = [i for i in batch if not got.get(i)]
-        if len(missing) > 1:
-            got.update(_ask(missing))
+    def _solve_batch(indices: List[int]) -> dict[int, str]:
+        if not indices:
+            return {}
+        batch_lines = [flat[i] for i in indices]
+        parsed_raw, got = _ask_raw(indices)
+        if len(indices) >= 2 and _has_line_shift(batch_lines, parsed_raw):
+            mid = len(indices) // 2
+            merged = _solve_batch(indices[:mid])
+            merged.update(_solve_batch(indices[mid:]))
+            return merged
+        missing = [i for i in indices if not got.get(i)]
+        if len(missing) > 1 and len(missing) < len(indices):
+            _, retry_got = _ask_raw(missing)
+            got.update(retry_got)
             missing = [i for i in missing if not got.get(i)]
+        for i in list(missing):
+            _, single_got = _ask_raw([i])
+            if single_got.get(i):
+                got[i] = single_got[i]
+        # Nếu câu trước nuốt/lặp gần giống câu sau (trong khi câu gốc khác nhau) -> hỏi tách riêng từng câu
+        if reject_untranslated and len(indices) >= 2:
+            for idx_pos in range(1, len(indices)):
+                prev_i, cur_i = indices[idx_pos - 1], indices[idx_pos]
+                src_p_w = set(flat[prev_i].lower().split())
+                src_c_w = set(flat[cur_i].lower().split())
+                if not src_p_w or not src_c_w:
+                    continue
+                if len(src_p_w & src_c_w) * 2 >= min(len(src_p_w), len(src_c_w)) and flat[prev_i].lower() == flat[cur_i].lower():
+                    continue
+                p_txt = (got.get(prev_i) or "").rstrip(" .,!?;:。？！").lower()
+                c_txt = (got.get(cur_i) or "").strip(" .,!?;:。？！").lower()
+                if not p_txt or not c_txt:
+                    continue
+                pw = set(p_txt.split())
+                cw = set(c_txt.split())
+                min_w = min(len(pw), len(cw))
+                high_overlap = (min_w >= 4 and len(pw & cw) * 3 >= min_w * 2 and len(src_p_w & src_c_w) * 2 < min(len(src_p_w), len(src_c_w)))
+                if (len(c_txt) >= 6 and (p_txt == c_txt or p_txt.endswith(c_txt))) or high_overlap:
+                    fix_targets = [indices[j] for j in range(max(0, idx_pos - 2), idx_pos + 1)]
+                    for fix_i in fix_targets:
+                        _, single_fix = _ask_raw([fix_i])
+                        if single_fix.get(fix_i):
+                            got[fix_i] = single_fix[fix_i]
+        return got
+
+    step_bs = max(1, int(batch_size or BATCH_SIZE))
+    for start in range(0, len(todo), step_bs):
+        batch = todo[start:start + step_bs]
+        got = _solve_batch(batch)
         for i in batch:
-            text = got.get(i) or (_ask([i]).get(i) if i in missing else None)
+            text = got.get(i)
             if text:
                 if not _ECHOED_NUM_RE.match(flat[i]):
                     while _ECHOED_NUM_RE.match(text):
@@ -268,7 +334,7 @@ def _run_line_batches(
             else:
                 failed.append(i)
         if on_progress:
-            on_progress(min(start + BATCH_SIZE, len(todo)), len(todo))
+            on_progress(min(start + step_bs, len(todo)), len(todo))
     if cancel_event is not None and cancel_event.is_set():
         raise TranslationCancelled()
     if todo and len(failed) == len(todo):
@@ -288,6 +354,10 @@ def translate_texts(
     lang_code: str = "",
 ) -> TranslationResult:
     """`ask(prompt) -> trả lời`. Câu thiếu trong cụm được hỏi lại; vẫn thiếu thì giữ chữ gốc và báo."""
+    non_empty_wc = [len(t.split()) for t in texts if t and t.strip()]
+    avg_wc = (sum(non_empty_wc) / len(non_empty_wc)) if non_empty_wc else 10.0
+    # Mảnh phụ đề cắt vụn (<= 6 từ/dòng) dễ bị model nhỏ gộp/trượt số dòng -> hạ cỡ batch còn 6 để giữ khít 1-1
+    eff_batch = 6 if avg_wc <= 6.5 else BATCH_SIZE
     return _run_line_batches(
         texts,
         lambda lines, ctx: _build_prompt(
@@ -299,6 +369,7 @@ def translate_texts(
         empty_error_msg="Model không trả về câu dịch nào. Hãy thử model khác trong Cài đặt ▸ Cấu hình AI.",
         lang_code=lang_code,
         reject_untranslated=True,
+        batch_size=eff_batch,
     )
 
 

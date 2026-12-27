@@ -695,6 +695,7 @@ def test_qwen35_4b_q4_builtin_model_selection_and_restart(tmp_path, monkeypatch)
     from PySide6.QtWidgets import QApplication
     from src.core.system_settings import SystemSettings, SystemSettingsManager
     from src.services import local_llm
+    from src.services.llm_api_service import LLMAPIService
     from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
 
     models = {m["id"]: m for m in local_llm.list_builtin_models()}
@@ -858,6 +859,7 @@ def test_local_llm_runtime_tuning_and_settings_ui(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
     from src.core.system_settings import SystemSettings, SystemSettingsManager
     from src.services import local_llm
+    from src.services.llm_api_service import LLMAPIService
     from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
 
     # 1. Mặc định tối ưu: KV cache q8_0, Flash Attention on, threads & threads_batch hợp lệ
@@ -1216,6 +1218,7 @@ def test_delete_builtin_model_and_timeline_caption_drag_create_and_snap(tmp_path
     from src.core.system_settings import SystemSettings, SystemSettingsManager
     from src.core.types import SubtitleBlock
     from src.services import local_llm
+    from src.services.llm_api_service import LLMAPIService
     from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
     from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
     from src.ui.components.visual_timeline import VisualTimelineCanvas
@@ -1542,6 +1545,7 @@ def test_universal_split_dedupe_auto_spellcheck_and_prewarm(tmp_path, monkeypatc
     from src.core.types import SubtitleBlock
     from src.processors.subtitle_translator import split_translated_sentence, translate_texts
     from src.services import local_llm
+    from src.services.llm_api_service import LLMAPIService
     from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
     from src.ui.components.translate_controller import TranslateController
 
@@ -1607,6 +1611,41 @@ def test_universal_split_dedupe_auto_spellcheck_and_prewarm(tmp_path, monkeypatc
         monkeypatch.setattr(ctrl, "_confirm_download", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("Không được hỏi tải khi chạy tự động")))
         ctrl.start(mode="spellcheck", silent_unready=True)
         assert not ctrl.is_busy
+
+        # 4. Dịch toàn bộ kịch bản với Kết quả='replace' + Nhịp='smart_balanced' vẫn chạy translate_sentence_blocks và hỗ trợ 1 bước Undo
+        from src.ui.viewmodels.script_editor_vm import ScriptEditorViewModel
+
+        vm2 = ScriptEditorViewModel()
+        vm2.load_blocks_direct([
+            SubtitleBlock("00:00:00,000", "00:00:01,500", "The city feels"),
+            SubtitleBlock("00:00:01,500", "00:00:03,500", "noticeably cooler"),
+            SubtitleBlock("00:00:03,500", "00:00:05,500", "after the rain."),
+        ], "s")
+        win2 = QWidget()
+        win2.script_editor_panel = SimpleNamespace(vm=vm2, commit_pending_edits=lambda: None, apply_block_texts=vm2.replace_block_texts)
+        mgr.settings = SystemSettings(translate_language="vi", translate_mode="smart_balanced", translate_output="replace")
+        monkeypatch.setattr(local_llm, "missing_bytes", lambda _mid=None: 0)
+        monkeypatch.setattr(local_llm, "ensure_running", lambda *_a, **_k: ("http://127.0.0.1:5/v1", "k"))
+        monkeypatch.setattr(
+            LLMAPIService,
+            "fetch_ai_sync",
+            staticmethod(lambda _b, _k, _m, _s, prompt, **_kw: "1. Thành phố trở nên mát mẻ hơn rõ rệt sau cơn mưa." if "Cần dịch:" in prompt else "1-3"),
+        )
+        ctrl2 = TranslateController(win2)
+        from PySide6.QtCore import QEventLoop, QTimer
+        ctrl2.start(target_indices=None)
+        lp = QEventLoop()
+        pt = QTimer()
+        pt.timeout.connect(lambda: None if ctrl2.is_busy else lp.quit())
+        pt.start(20)
+        QTimer.singleShot(5000, lp.quit)
+        lp.exec()
+        pt.stop()
+        assert not ctrl2.is_busy
+        assert "mát mẻ" in " ".join(b.text for b in vm2.blocks)
+        assert vm2.blocks[-1].end_ms == 5500
+        vm2.undo(0)
+        assert [b.text for b in vm2.blocks] == ["The city feels", "noticeably cooler", "after the rain."]
     finally:
         mgr.config_path = orig_path
         mgr.settings = orig_settings

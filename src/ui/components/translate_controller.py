@@ -125,10 +125,20 @@ class TranslateController(QObject):
 
         items = [(b.start, b.end, b.text) for b in rows.values()]
         cues_ms = [(b.start_ms, b.end_ms, b.text) for b in rows.values()]
+        whole_script_unlocked = (
+            target_indices is None
+            and not is_spellcheck
+            and hasattr(vm, "replace_blocks_in_ranges")
+            and not any(
+                (getattr(b, "locked", False) or getattr(b, "disabled", False))
+                for b in vm.blocks
+                if not getattr(b, "is_metadata", False) and not getattr(b, "is_header_metadata", False)
+            )
+        )
         use_sentence_mode = (
             not is_spellcheck
-            and output_mode in ("new_track", "srt")
             and getattr(settings, "translate_mode", "smart_balanced") != "line_by_line"
+            and (output_mode in ("new_track", "srt") or whole_script_unlocked)
         )
         if output_mode in ("replace", "new_track"):
             if output_mode == "new_track":
@@ -155,7 +165,15 @@ class TranslateController(QObject):
                     list(rows), items, result, code, language, src_track=src_track, snapshot=snapshot
                 )
             else:
-                on_done = lambda result: self._replace_in_script(list(rows), items, result, is_spellcheck=is_spellcheck)
+                replace_ranges = [(int(b.start_ms), max(int(b.start_ms) + 1, int(b.end_ms))) for b in rows.values()]
+                on_done = lambda result: self._replace_in_script(
+                    list(rows),
+                    items,
+                    result,
+                    is_spellcheck=is_spellcheck,
+                    lang_code=code,
+                    replace_ranges=replace_ranges,
+                )
             kw: dict = {}
             if model_id != local_llm.DEFAULT_MODEL_ID or is_spellcheck:
                 kw["model_id"] = model_id
@@ -310,9 +328,36 @@ class TranslateController(QObject):
         self._report(result, indices, f"{verb} {track.name} ({len(new_blocks)} câu sang {language})")
 
     def _replace_in_script(self, indices: list[int], items: list[tuple[str, str, str]], result,
-                           *, is_spellcheck: bool = False) -> None:
+                           *, is_spellcheck: bool = False, lang_code: str = "",
+                           replace_ranges: list[tuple[int, int]] | None = None) -> None:
+        from src.core.types import SubtitleBlock
+
         panel = self._win.script_editor_panel
         blocks = panel.vm.blocks
+        if hasattr(result, "cues") and hasattr(panel.vm, "replace_blocks_in_ranges"):
+            new_blocks = [
+                SubtitleBlock(
+                    start=cue["start"],
+                    end=cue["end"],
+                    text=cue["text"],
+                    is_metadata=False,
+                    words=None,
+                    source=f"translate:{lang_code}" if lang_code else "",
+                    words_source="",
+                )
+                for cue in result.cues
+            ]
+            if new_blocks:
+                ranges = replace_ranges or [
+                    (
+                        min(int(blocks[i].start_ms) for i in indices),
+                        max(int(blocks[i].end_ms) for i in indices),
+                    )
+                ]
+                panel.vm.replace_blocks_in_ranges(ranges, new_blocks)
+                self.script_changed.emit()
+                self._report(result, indices, f"Đã dịch {len(new_blocks)} câu (Ctrl+Z để hoàn tác)", is_spellcheck=False)
+                return
         # Chỉ thay câu vẫn còn đúng chữ đã gửi đi: kịch bản đổi trong lúc chờ thì không ghi nhầm khối
         changes = {i: text for i, (_, _, old), text in zip(indices, items, result.texts)
                    if text != old and i < len(blocks) and blocks[i].text == old}
