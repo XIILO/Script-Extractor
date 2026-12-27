@@ -263,6 +263,7 @@ _running_model_id: Optional[str] = None
 _running_signature: Optional[tuple] = None
 _endpoint: tuple[str, str] = ("", "")
 _idle_timer: Optional[threading.Timer] = None
+_keep_warm: bool = False  # True -> giữ tiến trình llama-server sống trong RAM tới khi tắt app hoặc người dùng tắt tuỳ chọn
 _job_handle = None
 _CREATE_NO_WINDOW = 0x08000000
 _BELOW_NORMAL_PRIORITY = 0x00004000  # Model dùng gần hết CPU: nhường giao diện, phát video và chương trình khác
@@ -431,12 +432,57 @@ def _wait_ready(proc: subprocess.Popen, root: str) -> bool:
     return False
 
 
+def set_idle_keep_alive(keep_warm: bool) -> None:
+    """Bật/tắt chế độ giữ model sẵn trong RAM (không tự tắt sau 5 phút rảnh khi app đang mở)."""
+    global _keep_warm, _idle_timer
+    with _lock:
+        _keep_warm = bool(keep_warm)
+        if _keep_warm:
+            if _idle_timer is not None:
+                _idle_timer.cancel()
+                _idle_timer = None
+        elif _proc is not None and _proc.poll() is None:
+            if _idle_timer is not None:
+                _idle_timer.cancel()
+            _idle_timer = threading.Timer(IDLE_STOP_SEC, stop)
+            _idle_timer.daemon = True
+            _idle_timer.start()
+
+
+def prewarm_async(model_id: str | None = None, on_done: Optional[Callable[[bool], None]] = None) -> bool:
+    """Âm thầm nạp sẵn model vào RAM trên luồng nền nếu đã tải đủ tệp; trả True nếu bắt đầu hoặc đã sẵn sàng."""
+    target_id = resolve_model_id(model_id)
+    need = missing_bytes() if target_id == DEFAULT_MODEL_ID else missing_bytes(target_id)
+    if need > 0 or is_downloading():
+        return False
+
+    def _bg() -> None:
+        ok = False
+        try:
+            if target_id == DEFAULT_MODEL_ID:
+                ensure_running()
+            else:
+                ensure_running(target_id)
+            ok = True
+        except Exception as ex:
+            logger.debug(f"[LLM] Bỏ qua kích hoạt sẵn model ({target_id}): {ex}")
+        if on_done is not None:
+            try:
+                on_done(ok)
+            except Exception:
+                pass
+
+    threading.Thread(target=_bg, name="local-llm-prewarm", daemon=True).start()
+    return True
+
+
 def ensure_running(model_id: str | None = None) -> tuple[str, str]:
     """Bật model nếu chưa chạy; trả (base_url, api_key). Chặn vài giây tới vài chục giây: chỉ gọi ngoài luồng giao diện."""
     global _proc, _running_model_id, _running_signature, _endpoint, _idle_timer
     with _lock:
         if _idle_timer is not None:
             _idle_timer.cancel()
+            _idle_timer = None
         target_id = resolve_model_id(model_id) if model_id is not None else (_running_model_id or DEFAULT_MODEL_ID)
         opts = get_runtime_options()
         sig = (target_id, tuple(sorted(opts.items())))
@@ -446,9 +492,10 @@ def ensure_running(model_id: str | None = None) -> tuple[str, str]:
             stop()
         if _proc is None or _proc.poll() is not None:
             _start(target_id, opts)
-        _idle_timer = threading.Timer(IDLE_STOP_SEC, stop)
-        _idle_timer.daemon = True
-        _idle_timer.start()
+        if not _keep_warm:
+            _idle_timer = threading.Timer(IDLE_STOP_SEC, stop)
+            _idle_timer.daemon = True
+            _idle_timer.start()
         return _endpoint
 
 
@@ -493,10 +540,14 @@ def _start(model_id: str | None = None, runtime_opts: dict | None = None) -> Non
 
 def stop() -> None:
     """Tắt model, trả RAM/VRAM. Không lấy _lock: luồng giao diện gọi lúc đóng app, không được chờ model nạp xong."""
-    global _stop_count, _running_model_id, _running_signature
+    global _stop_count, _running_model_id, _running_signature, _idle_timer
     _stop_count += 1
     _running_model_id = None
     _running_signature = None
+    timer = _idle_timer
+    _idle_timer = None
+    if timer is not None:
+        timer.cancel()
     proc = _proc
     if proc is not None and proc.poll() is None:
         proc.kill()

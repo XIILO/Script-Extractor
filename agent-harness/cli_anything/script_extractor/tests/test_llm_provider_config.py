@@ -1533,3 +1533,80 @@ def test_sweet_spot_mode_uses_source_rechunk_config_and_wires_semantic_llm(tmp_p
         span_cues=[(0, 1300, "Xin chào mọi người"), (1600, 3000, "chào mừng quay lại")],
     )
     assert gap_timed[0]["end_ms"] == 1300 and gap_timed[1]["start_ms"] == 1600
+
+
+def test_universal_split_dedupe_auto_spellcheck_and_prewarm(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication, QWidget
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.core.types import SubtitleBlock
+    from src.processors.subtitle_translator import split_translated_sentence, translate_texts
+    from src.services import local_llm
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+    from src.ui.components.translate_controller import TranslateController
+
+    # 1. Tổng quát: không cắt đôi số '2.500' / '2. 500', không tạo cue siêu ngắn, ưu tiên giữ cụm từ dính nghĩa
+    de_pieces = split_translated_sentence(
+        "Es wurde in Mesopotamien vor etwa 2. 500 Jahren erfunden.",
+        "de", 4000,
+        source_rechunk_config={"max_chars_per_line": 28, "max_lines": 1, "max_duration_sec": 4.0},
+    )
+    assert any("2.500" in p for p in de_pieces)
+    assert all(not p.rstrip().endswith("2.") and not p.startswith("500") for p in de_pieces)
+
+    ko_pieces = split_translated_sentence(
+        "예를 들어 한 마을에 수천 명의 사람들이 살고 있어요.",
+        "ko", 4200,
+        source_rechunk_config={"max_chars_per_line": 30, "max_lines": 1, "max_duration_sec": 4.0},
+    )
+    assert not any(p.rstrip().endswith("한") for p in ko_pieces)
+
+    # 2. Chống lặp nguyên câu trong bản dịch (mọi ngôn ngữ)
+    dedup = translate_texts(
+        ["Quy mô của xã hội đã dần trở nên lớn hơn"],
+        "Tiếng Đức",
+        lambda _p: "1. Die Größe der Gesellschaft hat sich allmählich verändert. Die Größe der Gesellschaft hat sich allmählich verändert.",
+        lang_code="de",
+        include_rules=False,
+    )
+    assert dedup.texts[0] == "Die Größe der Gesellschaft hat sich allmählich verändert."
+
+    # 3. Cài đặt auto_spellcheck_after_generate & keep_local_llm_warm + silent_unready không hiện modal khi thiếu model
+    QApplication.instance() or QApplication([])
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    try:
+        mgr.config_path = str(tmp_path / "settings.json")
+        mgr.settings = SystemSettings()
+        kept, prewarmed = [], []
+        monkeypatch.setattr(local_llm, "set_idle_keep_alive", lambda flag: kept.append(flag))
+        monkeypatch.setattr(local_llm, "prewarm_async", lambda mid=None: (prewarmed.append(mid), True)[1])
+
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            assert not dlg.chk_auto_spellcheck.isChecked()
+            assert dlg.chk_llm_prewarm.isChecked()
+            dlg.chk_auto_spellcheck.setChecked(True)
+            dlg.chk_llm_prewarm.setChecked(True)
+            dlg._action_save()
+            assert mgr.settings.auto_spellcheck_after_generate is True
+            assert mgr.settings.keep_local_llm_warm is True
+            assert kept[-1] is True and prewarmed
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+
+        # silent_unready=True bỏ qua nhẹ nhàng khi model chưa tải (không bật hộp thoại xác nhận tải)
+        win = QWidget()
+        win.script_editor_panel = SimpleNamespace(
+            vm=SimpleNamespace(blocks=[SubtitleBlock("00:00:00,000", "00:00:02,000", "xin chao")]),
+            commit_pending_edits=lambda: None,
+        )
+        ctrl = TranslateController(win)
+        monkeypatch.setattr(local_llm, "missing_bytes", lambda _mid=None: 123456)
+        monkeypatch.setattr(ctrl, "_confirm_download", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("Không được hỏi tải khi chạy tự động")))
+        ctrl.start(mode="spellcheck", silent_unready=True)
+        assert not ctrl.is_busy
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings

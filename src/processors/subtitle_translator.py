@@ -262,6 +262,8 @@ def _run_line_batches(
                         if not stripped:
                             break
                         text = stripped
+                if reject_untranslated:
+                    text = _dedupe_repeated_sentences(text)
                 out[i] = TextSanitizer.normalize_cjk_punctuation(_keep_two_lines(texts[i], text))
             else:
                 failed.append(i)
@@ -325,8 +327,34 @@ def spellcheck_texts(
 _SPAN_LINE_RE = re.compile(
     r"^\s*(?:\[\**\s*(\d+)(?:\s*[-–~]\s*(\d+))?\s*\**\]|\**\s*(\d+)(?:\s*[-–~]\s*(\d+))?\s*\**\s*[.):、:])\s*(.+?)\s*$"
 )
-_SENT_SPLIT_RE = re.compile(r"(?<=[.?!。？！])\s*")
+_SENT_SPLIT_RE = re.compile(r"(?<!\d)(?<=[.?!])\s+|(?<=[。？！])\s*|(?<=\d[?!。？！])\s*")
+_THOUSAND_GAP_RE = re.compile(r"(\d+)\.\s+(?=\d{3}\b)")
+_ORDINAL_OR_NUM_RE = re.compile(r"^\d+\.?$")
 _JA_PARTICLES = frozenset("はがをにでともへのや")
+
+
+def _dedupe_repeated_sentences(text: str) -> str:
+    """Chống model nhỏ lặp lại y hệt một câu hoặc một vế dài nhiều lần liên tiếp (tổng quát mọi ngôn ngữ)."""
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) < 28:
+        return cleaned
+    parts = [p.strip() for p in _SENT_SPLIT_RE.split(cleaned) if p.strip()]
+    if len(parts) >= 2:
+        deduped: List[str] = []
+        for p in parts:
+            norm_p = re.sub(r"\s+", " ", p).strip().lower()
+            if deduped and len(norm_p) >= 16 and re.sub(r"\s+", " ", deduped[-1]).strip().lower() == norm_p:
+                continue
+            deduped.append(p)
+        if len(deduped) < len(parts):
+            return " ".join(deduped)
+    # Trường hợp lặp nguyên cả chuỗi không có dấu chấm ở giữa
+    words = cleaned.split()
+    if len(words) >= 8 and len(words) % 2 == 0:
+        half = len(words) // 2
+        if " ".join(words[:half]).lower() == " ".join(words[half:]).lower():
+            return " ".join(words[:half])
+    return cleaned
 
 
 def build_sentence_translation_system_prompt(language: str, style_instruction: str = "") -> str:
@@ -492,6 +520,29 @@ def _cjk_split_score(text: str, pos: int, target: int) -> float:
     return float(dist)
 
 
+def _space_split_score(words: List[str], k: int) -> float:
+    """Chấm điểm vị trí cắt ở khoảng trắng (tổng quát mọi ngôn ngữ): ưu tiên dấu phẩy, tránh để từ quá ngắn/con số mồ côi ở rìa."""
+    l1 = " ".join(words[:k])
+    l2 = " ".join(words[k:])
+    sc = float(abs(len(l1) - len(l2)))
+    left_tok = words[k - 1]
+    right_tok = words[k]
+    if left_tok.endswith((",", ";", ":", ".", "?", "!", "—")):
+        sc -= 18.0
+    bare_l = left_tok.strip(".,!?;:\"'()[]{}-")
+    bare_r = right_tok.strip(".,!?;:\"'()[]{}-")
+    if bare_l and _ORDINAL_OR_NUM_RE.match(bare_l):
+        sc += 24.0
+    elif bare_l and not left_tok.endswith((",", ";", ":", ".", "?", "!")):
+        # Tránh bỏ rơi mạo từ / giới từ / định từ ngắn sát mép cắt (vd 'am', 'in', 'the', '한', '네')
+        if (bare_l.isascii() and len(bare_l) <= 3) or (not bare_l.isascii() and len(bare_l) <= 1):
+            sc += 16.0
+    if bare_r and not bare_r.isascii() and len(bare_r) <= 1 and not bare_r.isdigit():
+        # Tránh tách danh từ phụ thuộc / hậu tố 1 ký tự sang đầu mảnh sau (vd '때', '수', '것')
+        sc += 14.0
+    return sc
+
+
 def _wrap_cue_lines(text: str, line_cpl: int, is_cjk: bool, max_lines: int = 2) -> str:
     txt = text.strip()
     if not txt or "\n" in txt or max_lines <= 1 or len(txt) <= line_cpl:
@@ -515,17 +566,7 @@ def _wrap_cue_lines(text: str, line_cpl: int, is_cjk: bool, max_lines: int = 2) 
     words = txt.split()
     if len(words) <= 1:
         return txt
-    best_k = max(1, len(words) // 2)
-    best_diff = float("inf")
-    for k in range(1, len(words)):
-        l1 = " ".join(words[:k])
-        l2 = " ".join(words[k:])
-        diff = abs(len(l1) - len(l2))
-        if l1.endswith((",", ";", ":", ".", "?", "!")):
-            diff -= 4
-        if diff < best_diff:
-            best_diff = diff
-            best_k = k
+    best_k = min(range(1, len(words)), key=lambda idx_k: _space_split_score(words, idx_k))
     return " ".join(words[:best_k]) + "\n" + " ".join(words[best_k:])
 
 
@@ -540,7 +581,7 @@ def split_translated_sentence(
     is_cjk, line_cpl, max_cue_chars, min_cue_chars, min_dur_ms, max_lines, max_span_ms = (
         _resolved_target_split_profile(lang_code, source_rechunk_config)
     )
-    cleaned = " ".join((text or "").split())
+    cleaned = _THOUSAND_GAP_RE.sub(r"\1.", " ".join((text or "").split()))
     if is_cjk:
         cleaned = TextSanitizer.normalize_cjk_punctuation(cleaned)
     if not cleaned:
@@ -582,16 +623,13 @@ def split_translated_sentence(
             words = piece.split()
             if len(words) < 4:
                 return [piece]
-            target_k = len(words) // 2
             best_k, best_sc = None, float("inf")
             for k in range(2, len(words) - 1):
                 l1 = " ".join(words[:k])
                 l2 = " ".join(words[k:])
                 if len(l1) < min_cue_chars or len(l2) < min_cue_chars:
                     continue
-                sc = abs(len(l1) - len(l2))
-                if l1.endswith((",", ";", ":", ".", "?", "!")):
-                    sc -= 10
+                sc = _space_split_score(words, k)
                 if sc < best_sc:
                     best_sc, best_k = sc, k
             if best_k is None:
@@ -608,10 +646,30 @@ def split_translated_sentence(
     for p in merged_pieces:
         b = max(1, round(desired_total * len(p) / max(1, len(cleaned))))
         final_pieces.extend(_split_piece(p, b))
-    # Giới hạn không vượt max_cues
-    while len(final_pieces) > max_cues and len(final_pieces) >= 2:
-        idx_min = min(range(len(final_pieces) - 1), key=lambda k: len(final_pieces[k]) + len(final_pieces[k + 1]))
-        joiner = "" if is_cjk else " "
+    # Giới hạn không vượt max_cues và tránh mảnh quá ngắn chớp nhoáng (< min_cue_chars hoặc ước lượng < 650ms)
+    joiner = "" if is_cjk else " "
+    total_w = max(1, sum(len(re.sub(r"\s+", "", x)) for x in final_pieces))
+    while len(final_pieces) >= 2:
+        too_many = len(final_pieces) > max_cues
+        tiny_idx = next(
+            (
+                idx_p for idx_p, xp in enumerate(final_pieces)
+                if len(xp) < min_cue_chars
+                or (span_ms * len(re.sub(r"\s+", "", xp)) / total_w) < 650
+            ),
+            None,
+        )
+        if not too_many and tiny_idx is None:
+            break
+        if tiny_idx is not None:
+            if tiny_idx == 0:
+                idx_min = 0
+            elif tiny_idx == len(final_pieces) - 1:
+                idx_min = len(final_pieces) - 2
+            else:
+                idx_min = tiny_idx - 1 if len(final_pieces[tiny_idx - 1]) <= len(final_pieces[tiny_idx + 1]) else tiny_idx
+        else:
+            idx_min = min(range(len(final_pieces) - 1), key=lambda k: len(final_pieces[k]) + len(final_pieces[k + 1]))
         final_pieces[idx_min:idx_min + 2] = [final_pieces[idx_min] + joiner + final_pieces[idx_min + 1]]
 
     return [_wrap_cue_lines(p, line_cpl, is_cjk, max_lines) for p in final_pieces if p.strip()]

@@ -861,6 +861,7 @@ class SystemSettingsDialog(QDialog):
         self.cmb_tr_mode.addItem("Theo câu trọn vẹn (Gộp mạnh)", "smart_sentence")
         self.cmb_tr_mode.addItem("Giữ đúng từng dòng (1-1)", "line_by_line")
         self.chk_spellcheck = AppleSwitch()
+        self.chk_auto_spellcheck = AppleSwitch()
         self._add_group(lay, "Dịch & Chính tả", [
             self._row("Dịch sang", "Lệnh dịch trong menu chạy thẳng theo các lựa chọn này.", self.cmb_tr_language),
             self._row("Phong cách dịch", "Chọn giọng văn dịch hoặc bấm + để tự thêm phong cách riêng.", style_box),
@@ -868,6 +869,11 @@ class SystemSettingsDialog(QDialog):
             self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z; Track mới giữ nguyên bản gốc.", self.cmb_tr_output),
             self._row("Nhịp dịch", "Điểm ngọt giữ nhịp đã chia của bản gốc; Gộp mạnh gom cả câu trước khi dịch.", self.cmb_tr_mode),
             self._row("Sửa chính tả (AI)", "Bật/tắt lệnh Sửa chính tả khi bôi đen hoặc toàn bộ kịch bản.", self.chk_spellcheck),
+            self._row(
+                "Tự kiểm tra chính tả khi tạo phụ đề",
+                "Mỗi lần trích xuất xong phụ đề mới, tự động chạy Sửa chính tả (AI) (bỏ qua nếu chưa tải model).",
+                self.chk_auto_spellcheck,
+            ),
         ])
 
         self.cmb_llm_gpu_mode = QComboBox()
@@ -918,7 +924,14 @@ class SystemSettingsDialog(QDialog):
         for ub_v, ub_lbl in ((256, "256"), (512, "512 (Mặc định)"), (1024, "1024")):
             self.cmb_llm_ubatch.addItem(ub_lbl, ub_v)
 
+        self.chk_llm_prewarm = AppleSwitch()
+
         self._add_group(lay, "Hiệu năng LLM cục bộ (llama.cpp)", [
+            self._row(
+                "Kích hoạt sẵn trong RAM",
+                "Tự nạp sẵn model trên máy khi mở app và giữ sống suốt phiên để dịch/sửa chính tả phản hồi ngay.",
+                self.chk_llm_prewarm,
+            ),
             self._row("Thiết bị chạy", "Chọn tự động dùng GPU rời, ép GPU hoặc chỉ chạy CPU.", self.cmb_llm_gpu_mode),
             self._row("Cửa sổ ngữ cảnh (-c)", "Độ dài ngữ cảnh tối đa; lớn hơn tốn thêm RAM/VRAM.", self.cmb_llm_ctx),
             self._row("Giới hạn trả lời (-n)", "Số token tối đa cho mỗi lượt model phản hồi.", self.cmb_llm_max_reply),
@@ -1612,6 +1625,8 @@ class SystemSettingsDialog(QDialog):
                                  (self.cmb_tr_mode, getattr(cfg, "translate_mode", "smart_balanced"))):
                 combo.setCurrentIndex(max(0, combo.findData(value)))
             self.chk_spellcheck.setChecked(bool(getattr(cfg, "enable_spellcheck", True)))
+            self.chk_auto_spellcheck.setChecked(bool(getattr(cfg, "auto_spellcheck_after_generate", False)))
+            self.chk_llm_prewarm.setChecked(bool(getattr(cfg, "keep_local_llm_warm", True)))
             self._custom_translation_styles = list(
                 self.manager._coerce("custom_translation_styles", getattr(cfg, "custom_translation_styles", []))
             )
@@ -1894,6 +1909,8 @@ class SystemSettingsDialog(QDialog):
             )
             cfg.translate_style = str(self.cmb_tr_style.currentData() or "natural")
             cfg.enable_spellcheck = self.chk_spellcheck.isChecked()
+            cfg.auto_spellcheck_after_generate = self.chk_auto_spellcheck.isChecked()
+            cfg.keep_local_llm_warm = self.chk_llm_prewarm.isChecked()
             prev_lcfg = dict(getattr(cfg, "local_llm_config", {}) or {})
             new_lcfg = self.manager._coerce("local_llm_config", {
                 "gpu_mode": self.cmb_llm_gpu_mode.currentData(),
@@ -1910,6 +1927,9 @@ class SystemSettingsDialog(QDialog):
             cfg.local_llm_config = new_lcfg
             if new_lcfg != prev_lcfg:
                 local_llm.stop()
+            local_llm.set_idle_keep_alive(cfg.keep_local_llm_warm)
+            if cfg.keep_local_llm_warm and cfg.translate_engine != "provider":
+                local_llm.prewarm_async(cfg.translate_builtin_model)
         if self._page_built[RECHUNK_PAGE_INDEX]:
             mode_map = {0: "smart", 1: "text", 2: "llm"}
             rc_mode = mode_map.get(self.rc_mode_group.checkedId(), "smart")

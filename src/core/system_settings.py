@@ -189,6 +189,8 @@ class SystemSettings:
     translate_builtin_model: str = "gemma-4-e2b"  # 'gemma-4-e2b' | 'qwen3.5-4b-q4' | 'qwen3.5-2b-q4'
     translate_output: str = "replace"     # 'replace' | 'new_track' | 'srt'
     enable_spellcheck: bool = True        # Bật/tắt lệnh Sửa chính tả (AI) trong menu ngữ cảnh & menu Chỉnh sửa
+    auto_spellcheck_after_generate: bool = False  # Tự động chạy Sửa chính tả (AI) mỗi khi tạo xong phụ đề mới
+    keep_local_llm_warm: bool = True    # Kích hoạt sẵn model LLM trong RAM khi mở app & giữ ấm giữa các lượt gọi
     # Tham số tối ưu & cấu hình runtime cho LLM tích hợp (llama-server)
     local_llm_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_LOCAL_LLM_CONFIG))
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'

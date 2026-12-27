@@ -56,13 +56,13 @@ class TranslateController(QObject):
             self._dlg.lbl_msg.setText(message)
 
     def start(self, target_indices: set[int] | None = None, mode: str = "translate",
-              language_code: str | None = None) -> None:
+              language_code: str | None = None, *, silent_unready: bool = False) -> None:
         """target_indices: chỉ số khối trong kịch bản; None = toàn bộ. mode: 'translate' | 'spellcheck'."""
         is_spellcheck = (mode == "spellcheck")
         if self.is_busy:
             return
         settings = SystemSettingsManager().settings
-        if is_spellcheck and not getattr(settings, "enable_spellcheck", True):
+        if is_spellcheck and not silent_unready and not getattr(settings, "enable_spellcheck", True):
             event_bus.notify.emit("info", "Tính năng Sửa chính tả đang tắt trong Cài đặt ▸ Cấu hình AI.", 3500)
             return
         panel = self._win.script_editor_panel
@@ -105,7 +105,20 @@ class TranslateController(QObject):
                 4000,
             )
             return
-        if builtin and not self._confirm_download(model_id, is_spellcheck=is_spellcheck):
+        if builtin and silent_unready:
+            need = (
+                local_llm.missing_bytes()
+                if (model_id is None or model_id == local_llm.DEFAULT_MODEL_ID)
+                else local_llm.missing_bytes(model_id)
+            )
+            if need > 0:
+                event_bus.notify.emit(
+                    "info",
+                    f"Chưa tải {spec['label']} nên bỏ qua tự kiểm tra chính tả sau tạo phụ đề.",
+                    3500,
+                )
+                return
+        elif builtin and not self._confirm_download(model_id, is_spellcheck=is_spellcheck):
             return
         if builtin:
             config = {"base_url": BUILTIN_BASE_URL, "model_name": spec["label"], "api_key": ""}

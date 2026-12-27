@@ -110,8 +110,24 @@ class AppWindow(QMainWindow):
         theme.theme_changed.connect(self._on_theme_changed_shell)
         self.show_dashboard()
 
+        self._pending_auto_spellcheck_ranges: list[tuple[int, int]] | None = None
         QApplication.instance().installEventFilter(self)
         QTimer.singleShot(3000, self._schedule_deferred_housekeeping)
+        QTimer.singleShot(2500, self._prewarm_local_llm_on_startup)
+
+    def _prewarm_local_llm_on_startup(self, *, force: bool = False) -> None:
+        """Kích hoạt sẵn model LLM trên máy ngay khi mở app (nếu đã tải và bật giữ ấm) để không phải chờ lượt gọi đầu."""
+        if not force and (os.environ.get("STT_NO_UPDATE_CHECK") or os.environ.get("PYTEST_CURRENT_TEST")):
+            return
+        from src.core.system_settings import SystemSettingsManager
+        from src.services import local_llm
+
+        settings = SystemSettingsManager().settings
+        keep_warm = bool(getattr(settings, "keep_local_llm_warm", True))
+        local_llm.set_idle_keep_alive(keep_warm)
+        if keep_warm and getattr(settings, "translate_engine", "builtin") != "provider":
+            mid = local_llm.resolve_model_id(getattr(settings, "translate_builtin_model", None))
+            local_llm.prewarm_async(mid)
 
     @staticmethod
     def _schedule_deferred_housekeeping():
@@ -1520,12 +1536,18 @@ class AppWindow(QMainWindow):
     def _is_ai_busy(self) -> bool:
         return self.task_manager.is_running or self.script_editor_panel.vm.is_rechunking
 
-    def _on_rechunk_timeline_unlock(self, *_args):
+    def _on_rechunk_timeline_unlock(self, *args):
         if not self.task_manager.is_running:
             self.media_studio.set_timeline_edit_locked(False)
             if self._active_plan is not None:
                 self._clear_activity()
         QTimer.singleShot(0, self.timeline_history.commit)
+        err = args[2] if len(args) >= 3 and isinstance(args[2], str) else ""
+        if self._pending_auto_spellcheck_ranges is not None:
+            ranges = self._pending_auto_spellcheck_ranges
+            self._pending_auto_spellcheck_ranges = None
+            if not err:
+                QTimer.singleShot(80, lambda r=(ranges or None): self._run_auto_spellcheck(r))
 
     def _record_history_domain(self, domain: str):
         if getattr(self, "_replaying_history", False) or getattr(self, "_loading_project", False):
@@ -2832,7 +2854,8 @@ class AppWindow(QMainWindow):
             self.show_workspace()
             self._focus_script_editor()
             self._sync_splitter_sizes()
-            self._auto_rechunk_after_generate()
+            rechunk_started = self._auto_rechunk_after_generate()
+            self._schedule_auto_spellcheck_after_generate(rechunk_started=rechunk_started)
             self.queue_panel._update_control_states()
             self._sync_primary_action_state()
             return
@@ -2854,7 +2877,8 @@ class AppWindow(QMainWindow):
             self.show_workspace()
             self._focus_script_editor()
             self._sync_splitter_sizes()
-            self._auto_rechunk_after_generate()
+            rechunk_started = self._auto_rechunk_after_generate()
+            self._schedule_auto_spellcheck_after_generate(rechunk_started=rechunk_started)
 
         self.queue_panel._update_control_states()
         self._sync_primary_action_state()
@@ -2867,13 +2891,43 @@ class AppWindow(QMainWindow):
             self._translator.script_changed.connect(lambda: QTimer.singleShot(0, self.timeline_history.commit))
         self._translator.start(target_indices, language_code=language_code)
 
-    def spellcheck_subtitles(self, target_indices: set[int] | None = None) -> None:
+    def spellcheck_subtitles(self, target_indices: set[int] | None = None, *, silent_unready: bool = False) -> None:
         """Sửa chính tả phụ đề bằng AI: các khối bôi đen (menu chuột phải) hoặc toàn bộ (Chỉnh sửa ▸ Kịch bản)."""
         if self._translator is None:
             from src.ui.components.translate_controller import TranslateController
             self._translator = TranslateController(self)
             self._translator.script_changed.connect(lambda: QTimer.singleShot(0, self.timeline_history.commit))
-        self._translator.start(target_indices, mode="spellcheck")
+        self._translator.start(target_indices, mode="spellcheck", silent_unready=silent_unready)
+
+    def _schedule_auto_spellcheck_after_generate(
+        self,
+        *,
+        rechunk_started: bool,
+        ranges: list[tuple[int, int]] | None = None,
+    ) -> None:
+        from src.core.system_settings import SystemSettingsManager
+        if not bool(getattr(SystemSettingsManager().settings, "auto_spellcheck_after_generate", False)):
+            return
+        if rechunk_started:
+            self._pending_auto_spellcheck_ranges = [] if ranges is None else list(ranges)
+        else:
+            QTimer.singleShot(60, lambda r=ranges: self._run_auto_spellcheck(r))
+
+    def _run_auto_spellcheck(self, ranges: list[tuple[int, int]] | None = None) -> None:
+        panel = getattr(self, "script_editor_panel", None)
+        if panel is None or not getattr(panel.vm, "blocks", None):
+            return
+        target_indices: set[int] | None = None
+        if ranges:
+            target_indices = {
+                i for i, b in enumerate(panel.vm.blocks)
+                if not getattr(b, "is_metadata", False)
+                and not getattr(b, "is_header_metadata", False)
+                and any(int(b.end_ms) > g1 and int(b.start_ms) < g2 for g1, g2 in ranges)
+            }
+            if not target_indices:
+                return
+        self.spellcheck_subtitles(target_indices, silent_unready=True)
 
     def _open_rechunk_settings(self) -> None:
         from src.ui.components.system_settings_dialog import RECHUNK_PAGE_INDEX
@@ -2883,18 +2937,18 @@ class AppWindow(QMainWindow):
         self,
         target_indices: set[int] | None = None,
         scope_label: str = "toàn bộ",
-    ) -> None:
+    ) -> bool:
         """Tự động chạy cấu hình Rechunk mặc định sau khi trích xuất xong (cấu hình duy nhất tại Cài đặt -> Rechunk)."""
         from src.core.system_settings import SystemSettingsManager
         from src.ui.panels.scripteditor.rechunk_dialog import build_rechunk_runtime_config
         mgr = SystemSettingsManager()
         if not getattr(mgr.settings, "auto_rechunk_after_generate", True):
-            return
+            return False
         panel = getattr(self, "script_editor_panel", None)
         if panel is None or not panel.vm.blocks or panel.vm.is_rechunking:
-            return
+            return False
         if target_indices is not None and not target_indices:
-            return
+            return False
         has_audio = bool(panel._get_active_audio_sources())
         cfg = build_rechunk_runtime_config(
             has_audio=has_audio,
@@ -2915,6 +2969,7 @@ class AppWindow(QMainWindow):
         self._set_activity_plan(plan)
         self._show_activity(f"Đang chia lại câu tự động ({scope_label})...", PROGRESS_BUSY)
         panel._apply_rechunk(cfg, target_indices, scope_label)
+        return bool(panel.vm.is_rechunking)
 
     def _place_extracted_captions(self, run_paths: list[str]):
         """
@@ -3795,10 +3850,11 @@ class AppWindow(QMainWindow):
             and any(int(b.end_ms) > g1 and int(b.start_ms) < g2 for g1, g2 in ranges)
         }
         if inserted_indices:
-            self._auto_rechunk_after_generate(
+            rechunk_started = self._auto_rechunk_after_generate(
                 target_indices=inserted_indices,
                 scope_label="vùng vừa tạo",
             )
+            self._schedule_auto_spellcheck_after_generate(rechunk_started=rechunk_started, ranges=ranges)
 
     def _handle_regenerate_request(self, start_ms: int, end_ms: int):
         if self.task_manager.is_running:
