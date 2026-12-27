@@ -1649,3 +1649,44 @@ def test_universal_split_dedupe_auto_spellcheck_and_prewarm(tmp_path, monkeypatc
     finally:
         mgr.config_path = orig_path
         mgr.settings = orig_settings
+
+
+def test_translate_new_track_keeps_timeline_duration_exact():
+    """Dịch xong ra track mới trên timeline có clip 25s không làm kéo dài track thành 60s hay +1s."""
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication, QWidget
+    from src.core.types import SubtitleBlock
+    from src.ui.components.media_studio_panel import MediaStudioPanel
+    from src.ui.components.translate_controller import TranslateController
+    from src.ui.viewmodels.script_editor_vm import ScriptEditorViewModel
+
+    app = QApplication.instance() or QApplication([])
+    studio = MediaStudioPanel()
+    vm = ScriptEditorViewModel()
+    win = QWidget()
+    try:
+        seq = studio.timeline_sequence
+        seq.audio_main.clips = [{"path": "demo.mp4", "start_ms": 0, "end_ms": 25000}]
+        canvas = studio.audio_station.timeline_canvas
+        canvas.set_duration(25000)
+        vm.load_blocks_direct([SubtitleBlock("00:00:22,000", "00:00:24,600", "Hello world")], "demo")
+
+        win.media_studio = studio
+        win.script_editor_panel = SimpleNamespace(vm=vm, commit_pending_edits=lambda: None)
+        ctrl = TranslateController(win)
+        result = SimpleNamespace(texts=["Xin chào thế giới"], failed=[])
+        ctrl._create_new_caption_track(
+            [0],
+            [("00:00:22,000", "00:00:24,600", "Hello world")],
+            result,
+            "vi",
+            "Tiếng Việt",
+            src_track=seq.caption_main,
+        )
+        assert canvas.duration_ms == 25000
+    finally:
+        win.close()
+        win.deleteLater()
+        studio.close()
+        studio.deleteLater()
+        app.processEvents()

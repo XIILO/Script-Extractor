@@ -1332,6 +1332,11 @@ class SubtitleDocumentService:
             shifted: List[SubtitleBlock] = []
             offset_changed = False
             n_res = len(result)
+            max_clip_end_ms = (
+                max((int(s_ms) + int(d_ms) for _, s_ms, d_ms, _ in AssetService.clip_windows(audio_list)), default=0)
+                if (audio_list and off_e > 0)
+                else 0
+            )
             for idx, b in enumerate(result):
                 if (
                     _is_meta(b)
@@ -1348,6 +1353,8 @@ class SubtitleDocumentService:
                         new_s = max(new_s, prev_b.end_ms)
                 min_keep = min(50, max(20, b.end_ms - b.start_ms))
                 new_e = max(new_s + min_keep, b.end_ms + off_e)
+                if max_clip_end_ms > 0 and b.end_ms <= max_clip_end_ms and new_s + min_keep <= max_clip_end_ms:
+                    new_e = min(new_e, max_clip_end_ms)
                 # Không để mốc kết thúc chèn đè sang khối kế tiếp
                 if idx + 1 < n_res:
                     nxt = result[idx + 1]
@@ -1887,8 +1894,25 @@ class SubtitleDocumentService:
             is_forced_aligned=eff_forced_aligned)
         out_w_src = "mms" if (eff_forced_aligned or any(getattr(b, "words_source", "") == "mms" for b in blocks)) else ""
         min_keep_sec = 0.02 if max_words <= 1 else 0.08
-        return [
-            SubtitleBlock.from_seconds(c["start"], c["end"], c["text"], words=c.get("words"), words_source=out_w_src)
-            for c in new_raw_chunks
-            if c.get("text", "").strip() and (c["end"] - c["start"]) >= min_keep_sec
-        ]
+        max_clip_end_ms = (
+            max((int(s_ms) + int(d_ms) for _, s_ms, d_ms, _ in AssetService.clip_windows(audio_list)), default=0)
+            if audio_list
+            else 0
+        )
+        max_clip_end_sec = (
+            (max_clip_end_ms / 1000.0)
+            if (max_clip_end_ms > 0 and all(b.end_ms <= max_clip_end_ms for b in non_empty_blocks))
+            else 0.0
+        )
+        out_blocks: List[SubtitleBlock] = []
+        for c in new_raw_chunks:
+            if not c.get("text", "").strip():
+                continue
+            cs, ce = float(c["start"]), float(c["end"])
+            if max_clip_end_sec > 0.0 and cs < max_clip_end_sec < ce:
+                ce = max_clip_end_sec
+            if (ce - cs) >= min_keep_sec:
+                out_blocks.append(
+                    SubtitleBlock.from_seconds(cs, ce, c["text"], words=c.get("words"), words_source=out_w_src)
+                )
+        return out_blocks

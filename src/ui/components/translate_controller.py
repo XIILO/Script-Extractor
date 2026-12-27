@@ -311,10 +311,8 @@ class TranslateController(QObject):
         if hasattr(track, "caption_language"):
             track.caption_language = lang_code
 
-        max_end = max((int(b.end_ms) for b in non_meta), default=0)
-        cur_dur = int(getattr(canvas, "duration_ms", 0) or 0)
-        if max_end + 1000 > cur_dur and hasattr(canvas, "set_duration"):
-            canvas.set_duration(max(60000, max_end + 1000), keep_view=True)
+        if hasattr(canvas, "ensure_caption_duration"):
+            canvas.ensure_caption_duration(non_meta, keep_view=True)
 
         if hasattr(canvas, "_other_cap_cache"):
             canvas._other_cap_cache.clear()

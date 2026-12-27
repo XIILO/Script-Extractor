@@ -454,3 +454,34 @@ def test_subtitle_edit_box_matches_floating_subtitle_and_grows_with_text():
         preview.close()
         preview.deleteLater()
         app.processEvents()
+
+
+def test_ensure_caption_duration_respects_media_clips():
+    """Không kéo dài thêm +1000ms hoặc nhảy lên 60s khi timeline đã có clip media."""
+    app = _get_app()
+    studio = MediaStudioPanel()
+    canvas = studio.audio_station.timeline_canvas
+    try:
+        # 1. Đã có clip media dài 25s; phụ đề kết thúc tại 24.5s (trong 1s cuối) -> giữ nguyên 25000ms
+        seq = canvas.sequence
+        seq.audio_main.clips = [{"path": "clip.mp4", "start_ms": 0, "end_ms": 25000}]
+        canvas.set_duration(25000)
+        blocks_inside = [SubtitleBlock("00:00:22,000", "00:00:24,500", "Cuoi clip")]
+        canvas.ensure_caption_duration(blocks_inside, keep_view=True)
+        assert canvas.duration_ms == 25000
+
+        # 2. Phụ đề nạp ngoài dài hơn clip (28s > 25s) -> chỉ mở vừa khít 28000ms, không cộng đệm +1000ms hay kéo lên 60s
+        blocks_over = [SubtitleBlock("00:00:24,000", "00:00:28,000", "Dai hon clip")]
+        canvas.ensure_caption_duration(blocks_over, keep_view=True)
+        assert canvas.duration_ms == 28000
+
+        # 3. Timeline chưa có clip media nào (chỉ biên tập SRT thuần) -> bảo đảm tối thiểu 60s và đệm +1000ms
+        seq.audio_main.clips = []
+        seq.video_main.clips = []
+        canvas.set_duration(1000)
+        canvas.ensure_caption_duration([SubtitleBlock("00:01:05,000", "00:01:08,000", "SRT only")], keep_view=False)
+        assert canvas.duration_ms == 69000
+    finally:
+        studio.close()
+        studio.deleteLater()
+        app.processEvents()

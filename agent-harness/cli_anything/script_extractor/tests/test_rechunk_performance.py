@@ -1270,6 +1270,51 @@ def test_marker_track_marquee_select_drag_copy_paste_and_batch_delete():
     assert m3 in c.sequence.markers
 
 
+def test_rechunk_and_asr_clamp_trailing_caption_to_media_duration(tmp_path):
+    """Tạo phụ đề / rechunk (kể cả offset_end_ms > 0) không đẩy khối cuối vượt quá thời lượng clip thực."""
+    import wave
+    from types import SimpleNamespace
+    from src.core.types import ProcessingOptions
+    from src.services.subtitle_service import SubtitleService
+
+    wav_path = str(tmp_path / "sample_3s.wav")
+    with wave.open(wav_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 48000)  # Đúng 3000ms
+
+    blocks = [
+        SubtitleBlock("00:00:00,200", "00:00:01,500", "First line here."),
+        SubtitleBlock("00:00:01,600", "00:00:02,800", "Second line ending near clip end."),
+    ]
+    out_blocks, _, _ = SubtitleDocumentService.rechunk_blocks(
+        blocks,
+        [wav_path],
+        method="text",
+        max_words=10,
+        max_lines=2,
+        offset_end_ms=2000,
+    )
+    assert out_blocks and out_blocks[-1].end_ms <= 3000
+
+    # SubtitleService.transcribe_to_chunks kẹp theo get_accurate_audio_duration_ms dù info.duration hơi dài hơn
+    from src.processors.chunk_builder import ChunkBuilder
+    fake_engine = SimpleNamespace(
+        transcribe=lambda *_a, **_kw: (
+            [SimpleNamespace(start=0.2, end=4.8, text="Hello world", words=[])],
+            SimpleNamespace(language="en", duration=5.0),
+        )
+    )
+    svc = SubtitleService(fake_engine, ChunkBuilder())
+    with patch("src.services.subtitle_service.AcousticAligner.load_audio_samples", return_value=None):
+        chunks, _dur = svc.transcribe_to_chunks(
+            wav_path,
+            ProcessingOptions(language_code="en", forced_alignment=False, timestamp_offset_end=2.0),
+        )
+    assert chunks and chunks[-1]["end"] <= 3.001
+
+
 
 
 

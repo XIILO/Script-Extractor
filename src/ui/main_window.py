@@ -2107,11 +2107,8 @@ class AppWindow(QMainWindow):
 
         track.caption_source = srt_path
         track.subtitle_blocks = list(blocks)
-        # Bảo đảm timeline có đủ thời lượng để hiển thị phụ đề ngay cả khi chưa nạp video/audio
-        max_end = max((int(b.end_ms) for b in blocks if not getattr(b, "is_metadata", False)), default=0)
-        needed_dur = max(60000, max_end + 1000) if not seq.all_clips() else max(canvas.duration_ms, max_end + 1000)
-        if needed_dur > canvas.duration_ms:
-            canvas.set_duration(needed_dur, keep_view=False)
+        # Bảo đảm timeline đủ thời lượng cho phụ đề (không kéo dài thêm khoảng thừa khi đã có clip media)
+        canvas.ensure_caption_duration(blocks, keep_view=False)
         seq.set_active_caption_track(track)
         canvas.refresh_layout()
         self._on_caption_track_focused(track)

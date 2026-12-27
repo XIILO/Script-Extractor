@@ -611,11 +611,15 @@ class SubtitleService:
                     ch["words_source"] = w_src
             chunks += built
         chunks = [ch for ch in chunks if ch.get("text", "").strip()]
-        # Offset đuôi (mặc định 2000ms / 2s) có thể đẩy cue cuối vượt độ dài media: kẹp lại để SRT không dài hơn video
-        if duration > 0:
+        # Offset đuôi (mặc định 2000ms / 2s) hoặc sai lệch info.duration có thể đẩy cue cuối vượt độ dài media: kẹp theo thời lượng clip thực
+        media_dur_ms = get_accurate_audio_duration_ms(path)
+        media_dur = (media_dur_ms / 1000.0) if media_dur_ms > 0 else 0.0
+        max_cue_end = min(duration, media_dur) if (duration > 0 and media_dur > 0) else (media_dur or duration)
+        if max_cue_end > 0:
             for ch in chunks:
-                if ch.get("end", 0) > duration:
-                    ch["end"] = max(ch.get("start", 0) + 0.05, duration)
+                if ch.get("end", 0) > max_cue_end:
+                    s_val = float(ch.get("start", 0) or 0)
+                    ch["end"] = max_cue_end if s_val < max_cue_end else max(s_val + 0.05, max_cue_end)
         logger.info(f"  [CHUNK RESULT] '{name}': {len(chunks)} khối phụ đề.")
         return chunks, duration
 

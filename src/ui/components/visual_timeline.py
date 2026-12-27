@@ -790,6 +790,24 @@ class VisualTimelineCanvas(QWidget):
         self._invalidate_path_cache()
         self.update()
 
+    def ensure_caption_duration(self, blocks: list, *, keep_view: bool = True) -> None:
+        """Mở rộng timeline cho vừa phụ đề khi chưa có clip media; không cộng đệm thừa khi đã có clip."""
+        max_end = max(
+            (
+                int(getattr(b, "end_ms", 0) or 0)
+                for b in (blocks or ())
+                if not getattr(b, "is_metadata", False) and not getattr(b, "is_header_metadata", False)
+            ),
+            default=0,
+        )
+        if max_end <= 0:
+            return
+        cur_dur = int(getattr(self, "duration_ms", 0) or 0)
+        has_clips = bool(getattr(self, "sequence", None) and self.sequence.all_clips())
+        needed = max(cur_dur, max_end) if has_clips else max(60000, max_end + 1000)
+        if needed > cur_dur:
+            self.set_duration(needed, keep_view=keep_view)
+
     def _playhead_px(self, pos_ms: float) -> tuple[int, int]:
         """(cột kết thúc lớp sóng đã phát, cột kim): paintEvent cắt lớp đã phát bằng int() nhưng đặt kim bằng round()."""
         x = ((float(pos_ms) - self.view_start_ms) / max(1.0, self.view_duration_ms)) * self.width()
