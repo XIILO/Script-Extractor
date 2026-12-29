@@ -17,7 +17,13 @@ from src.core.types import (
     TranscriptionInfo,
     Word
 )
-from .base_engine import MODEL_MARKER_FILE, BaseCTranslate2Engine, TranscriptionCancelled
+from .base_engine import (
+    MODEL_MARKER_FILE,
+    BaseCTranslate2Engine,
+    BaseVadEngine,
+    EngineCapabilities,
+    TranscriptionCancelled,
+)
 
 if TYPE_CHECKING:
     from faster_whisper import WhisperModel
@@ -150,7 +156,21 @@ class WhisperEngine(BaseCTranslate2Engine):
     - Tự hạ cấp GPU -> GPU int8 -> CPU khi gặp lỗi phần cứng.
     """
 
-    def __init__(self):
+    capabilities: EngineCapabilities = EngineCapabilities(
+        provides_word_timestamps=True,
+        supports_language_probe=True,
+        supports_language_regions=True,
+        needs_vad_chunking=False,
+        supports_non_latin_words=True,
+        supports_compute_type=True,
+        supports_beam_decoding=True,
+        supports_initial_prompt=True,
+        supports_gpu_acceleration=True,
+        always_uses_cpu_threads=False,
+        runtime_label="CTranslate2 (GPU CUDA / CPU)",
+    )
+
+    def __init__(self, vad_engine: BaseVadEngine | None = None):
         super().__init__()
         self._cuda_disabled_for_session: bool = False
         # UI worker và Local API dùng chung 1 engine: get_model() có thể nạp lại model giữa chừng,
@@ -158,6 +178,8 @@ class WhisperEngine(BaseCTranslate2Engine):
         self._inference_lock = threading.RLock()
         self._probe_model: WhisperModel | None = None
         self._probe_config: tuple | None = None
+        self._vad_engine: BaseVadEngine | None = vad_engine
+        self._vad_manager: Any = None
 
     def get_model(
         self,
@@ -233,6 +255,9 @@ class WhisperEngine(BaseCTranslate2Engine):
         super().release()
         self._probe_model = None
         self._probe_config = None
+        with self._inference_lock:
+            if self._vad_manager is not None:
+                self._vad_manager.release()
 
     @staticmethod
     def _peak_normalize(samples: np.ndarray, label: str) -> np.ndarray:
@@ -704,13 +729,24 @@ class WhisperEngine(BaseCTranslate2Engine):
 
         return collected, TranscriptionInfo(language=info.language, duration=info.duration)
 
-    @staticmethod
+    def _resolve_vad_engine(self, options: ProcessingOptions) -> BaseVadEngine:
+        if self._vad_engine is not None:
+            return self._vad_engine
+        with self._inference_lock:
+            if self._vad_manager is None:
+                from src.engines.model_manager import VadManager
+                self._vad_manager = VadManager()
+            prefer_gpu = str(getattr(options, "device", "auto") or "auto").lower() != "cpu"
+            vad_id = getattr(options, "vad_model", None)
+            return self._vad_manager.get_vad(vad_id=vad_id, prefer_gpu=prefer_gpu)
+
     def _detect_vad_intervals(
+        self,
         audio_input: np.ndarray,
         options: ProcessingOptions,
         notify: Callable,
     ) -> list[tuple[float, float]]:
-        """Tách các đoạn có tiếng người nói (giây) bằng FireRedVAD (ONNX) phục vụ nhận diện vùng ngôn ngữ."""
+        """Tách các đoạn có tiếng người nói (giây) qua module VAD phục vụ nhận diện vùng ngôn ngữ."""
         threshold = min(0.99, max(0.01, float(_opt(options.vad_threshold, 0.50))))
         # Với dò ngôn ngữ tự động, dùng khoảng lặng gộp >= 600ms để không băm câu thành các mảnh 1-2s khó đoán ngôn ngữ
         min_silence_ms = max(600, int(_opt(options.min_silence_duration_ms, 600)))
@@ -718,9 +754,9 @@ class WhisperEngine(BaseCTranslate2Engine):
         dur = float(len(audio_input)) / 16000.0 if hasattr(audio_input, "__len__") and len(audio_input) > 0 else 0.0
 
         try:
-            from src.engines.firered_vad import FireRedVadEngine
+            vad_engine = self._resolve_vad_engine(options)
             notify("Đang phân tách đoạn thoại để nhận diện ngôn ngữ...")
-            intervals = FireRedVadEngine.instance().detect_speech_timestamps(
+            intervals = vad_engine.detect_speech_timestamps(
                 audio_input,
                 threshold=threshold,
                 min_silence_duration_ms=min_silence_ms,
@@ -731,7 +767,7 @@ class WhisperEngine(BaseCTranslate2Engine):
             if valid:
                 return valid
         except Exception as ex:
-            logger.warning(f"[AutoVAD-Lang] FireRedVAD không khả dụng ({ex}), dùng toàn bộ độ dài audio.")
+            logger.warning(f"[AutoVAD-Lang] Module VAD không khả dụng ({ex}), dùng toàn bộ độ dài audio.")
         return [(0.0, dur)] if dur > 0 else []
 
     @staticmethod

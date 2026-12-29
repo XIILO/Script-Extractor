@@ -142,8 +142,16 @@ class WhisperConfigViewModel(QObject):
 
     def build_processing_config(self, raw_ui: dict) -> dict:
         cap_key = CAPITALIZATION_MODES.get(raw_ui.get("cap_mode"), "none")
-        model_label = raw_ui.get("model_label", "")
-        model_path = self.available_models.get(model_label, {}).get("path", "") if self.available_models else ""
+        stt_source = str(raw_ui.get("stt_source") or "local").strip().lower()
+        if stt_source not in ("local", "api"):
+            stt_source = "local"
+        if stt_source == "api":
+            pid = str(raw_ui.get("stt_api_provider") or "groq").strip().lower() or "groq"
+            model_label = f"API - {pid}"
+            model_path = f"api:{pid}"
+        else:
+            model_label = raw_ui.get("model_label", "")
+            model_path = self.available_models.get(model_label, {}).get("path", "") if self.available_models else ""
 
         try:
             effective_hallucination = float(raw_ui.get("hallucination_threshold", _D.whisper.hallucination_silence_threshold))
@@ -164,6 +172,10 @@ class WhisperConfigViewModel(QObject):
         return {
             "model_label": model_label,
             "model_size": model_path,
+            "stt_source": stt_source,
+            "stt_api_provider": str(raw_ui.get("stt_api_provider") or "").strip().lower(),
+            "stt_api_base_url": str(raw_ui.get("stt_api_base_url") or "").strip(),
+            "stt_api_model": str(raw_ui.get("stt_api_model") or "").strip(),
             "connect_outputs": False,
             "language_code": None if raw_lang in (LANGUAGE_MULTI, LANGUAGE_AUTO_VAD) else raw_lang,
             "multilingual": (raw_lang == LANGUAGE_MULTI),
@@ -250,7 +262,20 @@ class WhisperConfigViewModel(QObject):
         threads = _safe_int(config.get("cpu_threads"), _D.cpu_threads)
         if threads <= 0:
             threads = self.cpu_physical_cores
+        model_size_cfg = str(config.get("model_size") or "").strip()
+        stt_source = str(
+            config.get("stt_source") or ("api" if model_size_cfg.lower().startswith("api:") else "local")
+        ).strip().lower()
+        if stt_source not in ("local", "api"):
+            stt_source = "local"
+        stt_api_provider = str(config.get("stt_api_provider") or "").strip().lower()
+        if not stt_api_provider and model_size_cfg.lower().startswith("api:"):
+            stt_api_provider = model_size_cfg.split(":", 1)[1].strip().lower()
         return {
+            "stt_source": stt_source,
+            "stt_api_provider": stt_api_provider,
+            "stt_api_base_url": str(config.get("stt_api_base_url") or "").strip(),
+            "stt_api_model": str(config.get("stt_api_model") or "").strip(),
             "model_label": config.get("model_label"),
             "device_label": self._find_label(DEVICE_OPTIONS, config.get("device")) or default_dev_label,
             "compute_type": config.get("compute_type") or default_compute,

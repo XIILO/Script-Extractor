@@ -16,6 +16,8 @@ from src.ui.components.model_download_button import ModelDownloadButton
 from src.ui.components.scrub_spinbox import ScrubSpinBox
 from src.ui.components.segmented_control import SegmentedControl
 from src.ui.components.update_controller import UpdateController
+from src.ui.background import run_in_background
+from src.ui.panels.whisper_panel import EditableModelCombo
 from src.core.event_bus import event_bus
 from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS, DEFAULT_LOCAL_LLM_CONFIG
 from src.core.version import APP_VERSION
@@ -24,7 +26,12 @@ from src.processors.subtitle_translator import (
     TARGET_LANGUAGES,
     resolve_translation_style,
 )
-from src.services.llm_api_service import LLMAPIService, LLM_PROVIDERS
+from src.services.llm_api_service import (
+    BUILTIN_PROVIDER_ID,
+    DEFAULT_LLM_CONFIG,
+    LLMAPIService,
+    LLM_PROVIDERS,
+)
 from src.services import local_llm
 from src.services.local_llm import list_builtin_models, resolve_model_id
 
@@ -492,6 +499,10 @@ class SystemSettingsDialog(QDialog):
 
     def prepare_open(self, start_page: int = 0):
         """Chuẩn bị mở lại dialog đã tạo sẵn (tránh dựng lại toàn bộ trang không dùng)."""
+        self._llm_probe_seq = getattr(self, "_llm_probe_seq", 0) + 1
+        if hasattr(self, "btn_llm_api_test"):
+            self.btn_llm_api_test.setEnabled(True)
+            self.btn_llm_api_test.setText("Kiểm tra kết nối")
         self._ai_snapshot = self._ai_panel.get_config() if self._ai_panel is not None else None
         idx = start_page if 0 <= start_page < len(SETTINGS_PAGES) else 0
         self._ensure_page_built(idx)
@@ -653,7 +664,7 @@ class SystemSettingsDialog(QDialog):
         return page
 
     def _page_ai(self) -> QWidget:
-        """Trang Cấu hình AI: chọn Whisper hoặc LLM (các loại AI khác có thể thêm vào stack sau này)."""
+        """Trang Cấu hình AI: tách riêng từng loại model (STT, VAD, Aligner/MMS, LLM)."""
         page = QWidget()
         page.setObjectName("settingsPageBody")
         page.setAttribute(Qt.WA_StyledBackground, True)
@@ -663,14 +674,14 @@ class SystemSettingsDialog(QDialog):
 
         top = QWidget(page)
         top_lay = QVBoxLayout(top)
-        top_lay.setContentsMargins(28, 22, 28, 0)
+        top_lay.setContentsMargins(28, 22, 28, T.SPACING_SM)
         top_lay.setSpacing(T.SPACING_SM)
-        lbl_title = QLabel("Cấu hình AI", top)
+        lbl_title = QLabel("Cấu hình các mô hình AI", top)
         lbl_title.setObjectName("settingsPageTitle")
         top_lay.addWidget(lbl_title)
         lbl_sub = QLabel(
-            "Cấu hình các lõi AI dùng trong app: Whisper (nhận dạng giọng nói) và LLM "
-            "(Trợ lý AI, Dịch phụ đề, Rechunk ngữ nghĩa, Marker AI).",
+            "Quản lý, lựa chọn và tải từng nhóm mô hình AI riêng biệt: Nhận dạng giọng nói (STT), "
+            "Lọc thoại (VAD), Căn mốc từng từ (MMS) và Trợ lý / Dịch (LLM).",
             top,
         )
         lbl_sub.setObjectName("settingsHint")
@@ -679,40 +690,25 @@ class SystemSettingsDialog(QDialog):
         top_lay.addSpacing(T.SPACING_SM)
 
         self.seg_ai_type = SegmentedControl(
-            ["Whisper (nhận dạng)", "LLM / Trợ lý"], button_height=CONTROL_H
+            ["Nhận dạng (STT)", "Lọc thoại (VAD)", "Căn chỉnh (MMS)", "LLM / Trợ lý"],
+            button_height=CONTROL_H,
         )
         self.seg_ai_type.group.button(0).setChecked(True)
         top_lay.addWidget(self.seg_ai_type, 0, Qt.AlignLeft)
-
-        model_box = QWidget()
-        model_box.setFixedSize(CONTROL_W, CONTROL_H)
-        model_lay = QHBoxLayout(model_box)
-        model_lay.setContentsMargins(0, 0, 0, 0)
-        model_lay.setSpacing(6)
-        self.txt_model_dir = QLineEdit(model_box)
-        self.txt_model_dir.setPlaceholderText("models/ trong thư mục ứng dụng")
-        self.txt_model_dir.setFixedHeight(CONTROL_H)
-        btn_browse = QPushButton("Chọn...", model_box)
-        btn_browse.setFixedSize(62, CONTROL_H)
-        btn_browse.setCursor(Qt.PointingHandCursor)
-        btn_browse.clicked.connect(self._action_browse_model_dir)
-        model_lay.addWidget(self.txt_model_dir)
-        model_lay.addWidget(btn_browse)
-        self._model_dir_lbl, self._model_dir_card = self._add_group(
-            top_lay, "", [self._row("Thư mục gói AI", RESTART_HINT, model_box)]
-        )
         outer.addWidget(top)
 
         self.ai_type_stack = QStackedWidget(page)
+
+        # Tab 0: Nhận dạng giọng nói (STT)
         whisper_page = QWidget(self.ai_type_stack)
         whisper_lay = QVBoxLayout(whisper_page)
         whisper_lay.setContentsMargins(0, 0, 0, 0)
         whisper_lay.setSpacing(0)
         if self._ai_panel is not None:
-            # Section của panel đã có lề ngang 10px (QSS #datagridSection): bù để thẳng mép 28px với khối phía trên
+            # Lề ngang 28px nằm bên trong viewport của WhisperPanel giống _wrap_ai_tab_scroll để thanh cuộn nằm sát mép ngoài
             holder = QWidget(whisper_page)
             holder_lay = QVBoxLayout(holder)
-            holder_lay.setContentsMargins(18, 0, 18, 0)
+            holder_lay.setContentsMargins(0, 0, 0, 0)
             holder_lay.setSpacing(0)
             self._ai_panel.setParent(holder)
             holder_lay.addWidget(self._ai_panel)
@@ -722,26 +718,151 @@ class SystemSettingsDialog(QDialog):
             whisper_lay.addStretch(1)
         self.ai_type_stack.addWidget(whisper_page)
 
-        llm_scroll = QScrollArea(self.ai_type_stack)
-        llm_scroll.setObjectName("settingsScroll")
-        llm_scroll.setWidgetResizable(True)
-        llm_scroll.setFrameShape(QFrame.NoFrame)
-        llm_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        llm_body = QWidget()
-        llm_body.setObjectName("settingsPageBody")
-        llm_body.setAttribute(Qt.WA_StyledBackground, True)
-        llm_lay = QVBoxLayout(llm_body)
-        llm_lay.setContentsMargins(28, 0, 28, 12)
-        llm_lay.setSpacing(T.SPACING_SM)
-        self._build_llm_config_section(llm_lay)
-        llm_lay.addStretch(1)
-        llm_scroll.setWidget(llm_body)
+        # Tab 1: Lọc thoại (VAD)
+        vad_scroll = self._wrap_ai_tab_scroll(self._build_vad_config_section)
+        self.ai_type_stack.addWidget(vad_scroll)
+
+        # Tab 2: Căn chỉnh mốc từ (MMS)
+        mms_scroll = self._wrap_ai_tab_scroll(self._build_aligner_config_section)
+        self.ai_type_stack.addWidget(mms_scroll)
+
+        # Tab 3: LLM / Trợ lý
+        llm_scroll = self._wrap_ai_tab_scroll(self._build_llm_config_section)
         self.ai_type_stack.addWidget(llm_scroll)
         outer.addWidget(self.ai_type_stack, 1)
 
         self.seg_ai_type.group.idClicked.connect(self._switch_ai_type)
         self._switch_ai_type(0)
         return page
+
+    def _wrap_ai_tab_scroll(self, builder) -> QScrollArea:
+        scroll = QScrollArea(self.ai_type_stack)
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        body.setObjectName("settingsPageBody")
+        body.setAttribute(Qt.WA_StyledBackground, True)
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(28, 0, 28, 12)
+        lay.setSpacing(T.SPACING_SM)
+        builder(lay)
+        lay.addStretch(1)
+        scroll.setWidget(body)
+        return scroll
+
+    @staticmethod
+    def _make_model_delete_button(tip: str, handler) -> QPushButton:
+        btn = QPushButton()
+        btn.setObjectName("modelDeleteButton")
+        btn.setIcon(get_icon("trash", "danger", 14))
+        btn.setIconSize(QSize(14, 14))
+        btn.setFixedSize(CONTROL_H, CONTROL_H)
+        btn.setStyleSheet(
+            "QPushButton#modelDeleteButton { background-color: @{surface}; border: 1px solid @{outline_variant}; "
+            "padding: 0px; min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; border-radius: 6px; }"
+            "QPushButton#modelDeleteButton:hover:enabled { background-color: @{danger_container}; "
+            "border-color: @{danger}; }"
+        )
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setToolTip(tip)
+        btn.clicked.connect(handler)
+        return btn
+
+    def _build_vad_config_section(self, lay: QVBoxLayout) -> None:
+        from src.engines import model_manager as mm
+
+        self.cmb_ai_vad_model = QComboBox()
+        self.cmb_ai_vad_model.view().setMinimumWidth(360)
+        for spec in mm.list_builtin_vad_models():
+            self.cmb_ai_vad_model.addItem(spec["label"], spec["id"])
+        self.btn_ai_vad_download = ModelDownloadButton(
+            get_spec=self._ai_vad_spec,
+            missing_bytes=self._ai_vad_missing_bytes,
+            download_fn=self._ai_vad_download,
+            resolve_id=self._ai_vad_resolve_id,
+        )
+        self.btn_ai_vad_delete = self._make_model_delete_button(
+            "Xóa gói model VAD đang chọn khỏi máy",
+            self._on_delete_ai_vad_model,
+        )
+        self.btn_ai_vad_download.state_changed.connect(self._refresh_ai_vad_controls)
+        self.cmb_ai_vad_model.currentIndexChanged.connect(self._on_ai_vad_changed)
+
+        vad_box = QWidget()
+        vad_box.setFixedWidth(CONTROL_W)
+        vad_lay = QHBoxLayout(vad_box)
+        vad_lay.setContentsMargins(0, 0, 0, 0)
+        vad_lay.setSpacing(6)
+        vad_lay.addWidget(self.cmb_ai_vad_model, 1)
+        vad_lay.addWidget(self.btn_ai_vad_download)
+        vad_lay.addWidget(self.btn_ai_vad_delete)
+
+        self._lbl_ai_vad_hint = QLabel("", self)
+        self._lbl_ai_vad_hint.setObjectName("settingsHint")
+        self._lbl_ai_vad_hint.setWordWrap(True)
+        self._add_group(lay, "Mô hình lọc giọng nói (VAD)", [
+            self._row(
+                "Chọn & tải mô hình VAD",
+                "FireRedVAD lọc nhạc nền tốt; Silero VAD v5 cực nhẹ và nhanh cho CPU.",
+                vad_box,
+            ),
+        ])
+        lay.addWidget(self._lbl_ai_vad_hint)
+        self._refresh_ai_vad_controls()
+
+    def _build_aligner_config_section(self, lay: QVBoxLayout) -> None:
+        from src.engines import model_manager as mm
+
+        self.cmb_ai_aligner_model = QComboBox()
+        self.cmb_ai_aligner_model.view().setMinimumWidth(360)
+        for spec in mm.list_builtin_aligner_models():
+            self.cmb_ai_aligner_model.addItem(spec["label"], spec["id"])
+        self.btn_ai_aligner_download = ModelDownloadButton(
+            get_spec=self._ai_aligner_spec,
+            missing_bytes=self._ai_aligner_missing_bytes,
+            download_fn=self._ai_aligner_download,
+            resolve_id=self._ai_aligner_resolve_id,
+        )
+        self.btn_ai_aligner_delete = self._make_model_delete_button(
+            "Xóa gói model căn chỉnh MMS đang chọn khỏi máy",
+            self._on_delete_ai_aligner_model,
+        )
+        self.btn_ai_aligner_download.state_changed.connect(self._refresh_ai_aligner_controls)
+        self.cmb_ai_aligner_model.currentIndexChanged.connect(self._on_ai_aligner_changed)
+
+        aligner_box = QWidget()
+        aligner_box.setFixedWidth(CONTROL_W)
+        aligner_lay = QHBoxLayout(aligner_box)
+        aligner_lay.setContentsMargins(0, 0, 0, 0)
+        aligner_lay.setSpacing(6)
+        aligner_lay.addWidget(self.cmb_ai_aligner_model, 1)
+        aligner_lay.addWidget(self.btn_ai_aligner_download)
+        aligner_lay.addWidget(self.btn_ai_aligner_delete)
+
+        self.chk_ai_mms_enabled = AppleSwitch()
+        self._lbl_ai_aligner_hint = QLabel(
+            "MMS-300M (ONNX CPU) căn chỉnh mốc thời gian chính xác từng từ (~15–25 ms) cho ngôn ngữ Latin/chuyển tự.",
+            self,
+        )
+        self._lbl_ai_aligner_hint.setObjectName("settingsHint")
+        self._lbl_ai_aligner_hint.setWordWrap(True)
+
+        self._add_group(lay, "Mô hình căn chỉnh mốc từ (Forced Alignment)", [
+            self._row(
+                "Gói dữ liệu MMS",
+                "Bấm nút tròn để tải sẵn model (~303 MB) hoặc nút thùng rác để xóa.",
+                aligner_box,
+            ),
+            self._row(
+                "Dùng MMS căn chỉnh khi tạo phụ đề",
+                "Đồng bộ với tùy chọn Căn mốc từng từ chính xác ở trang Rechunk.",
+                self.chk_ai_mms_enabled,
+            ),
+        ])
+        lay.addWidget(self._lbl_ai_aligner_hint)
+        self._refresh_ai_aligner_controls()
 
     def _switch_ai_type(self, index: int) -> None:
         if not hasattr(self, "ai_type_stack"):
@@ -751,17 +872,178 @@ class SystemSettingsDialog(QDialog):
         btn = self.seg_ai_type.group.button(index)
         if btn is not None and not btn.isChecked():
             btn.setChecked(True)
-        if getattr(self, "_model_dir_card", None) is not None:
-            self._model_dir_card.setVisible(index == 0)
+
+    @staticmethod
+    def _ai_vad_spec(vid: str | None = None) -> dict:
+        from src.engines import model_manager as mm
+        return mm.get_vad_model_spec(vid)
+
+    @staticmethod
+    def _ai_vad_missing_bytes(vid: str | None = None) -> int:
+        from src.engines import model_manager as mm
+        return mm.vad_model_missing_bytes(vid)
+
+    @staticmethod
+    def _ai_vad_download(cb, ev, model_id: str | None = None) -> str:
+        from src.engines import model_manager as mm
+        return mm.download_vad_model(cb, ev, model_id=model_id)
+
+    @staticmethod
+    def _ai_vad_resolve_id(vid: str | None = None) -> str:
+        from src.engines import model_manager as mm
+        return mm.get_vad_model_spec(vid)["id"]
+
+    def _on_ai_vad_changed(self) -> None:
+        self._refresh_ai_vad_controls()
+        if self._ai_panel is not None and hasattr(self._ai_panel, "combo_vad_model"):
+            vid = str(self.cmb_ai_vad_model.currentData() or "firered")
+            idx = self._ai_panel.combo_vad_model.findData(vid)
+            if idx >= 0 and self._ai_panel.combo_vad_model.currentIndex() != idx:
+                self._ai_panel.combo_vad_model.setCurrentIndex(idx)
+
+    def _refresh_ai_vad_controls(self) -> None:
+        if not hasattr(self, "cmb_ai_vad_model"):
+            return
+        from src.engines import model_manager as mm
+        vid = str(self.cmb_ai_vad_model.currentData() or mm.DEFAULT_VAD_ID)
+        self.btn_ai_vad_download.set_model_id(vid, enabled=True)
+        missing = mm.vad_model_missing_bytes(vid)
+        self.btn_ai_vad_delete.setEnabled(missing == 0 and not self.btn_ai_vad_download.is_downloading)
+        spec = mm.get_vad_model_spec(vid)
+        self._lbl_ai_vad_hint.setText(
+            f"{spec.get('summary', '')}\n"
+            f"• Trạng thái: {'Đã sẵn sàng trên máy.' if missing == 0 else 'Chưa tải — bấm nút tròn để tải về.'}"
+        )
+        if hasattr(self, "chk_rc_vad"):
+            from src.engines.firered_vad import FireRedVadEngine, SileroVadEngine
+            self.chk_rc_vad.setEnabled(FireRedVadEngine.is_downloaded() or SileroVadEngine.is_downloaded())
+
+    def _on_delete_ai_vad_model(self) -> None:
+        from src.engines import model_manager as mm
+        vid = str(self.cmb_ai_vad_model.currentData() or mm.DEFAULT_VAD_ID)
+        spec = mm.get_vad_model_spec(vid)
+        if ThemedConfirmDialog.ask_confirm(
+            self,
+            title="Xóa model VAD",
+            message=f"Xóa '{spec['label']}' khỏi ổ đĩa? Có thể tải lại bất kỳ lúc nào.",
+            icon_name="trash",
+            tone="warning",
+            primary_text="Xóa",
+            cancel_text="Giữ lại",
+        ):
+            if mm.delete_vad_model(vid):
+                self._refresh_ai_vad_controls()
+                event_bus.notify.emit("info", f"Đã xóa {spec['label']}.", 2500)
+
+    @staticmethod
+    def _ai_aligner_spec(aid: str | None = None) -> dict:
+        from src.engines import model_manager as mm
+        return mm.get_aligner_model_spec(aid)
+
+    @staticmethod
+    def _ai_aligner_missing_bytes(aid: str | None = None) -> int:
+        from src.engines import model_manager as mm
+        return mm.aligner_model_missing_bytes(aid)
+
+    @staticmethod
+    def _ai_aligner_download(cb, ev, model_id: str | None = None) -> str:
+        from src.engines import model_manager as mm
+        return mm.download_aligner_model(cb, ev, model_id=model_id)
+
+    @staticmethod
+    def _ai_aligner_resolve_id(aid: str | None = None) -> str:
+        from src.engines import model_manager as mm
+        return mm.get_aligner_model_spec(aid)["id"]
+
+    def _on_ai_aligner_changed(self) -> None:
+        self._refresh_ai_aligner_controls()
+        if hasattr(self, "chk_ai_mms_enabled"):
+            aid = str(self.cmb_ai_aligner_model.currentData() or "mms_fa")
+            self.chk_ai_mms_enabled.setChecked(aid != "stt_native")
+
+    def _refresh_ai_aligner_controls(self) -> None:
+        if not hasattr(self, "cmb_ai_aligner_model"):
+            return
+        from src.engines import model_manager as mm
+        aid = str(self.cmb_ai_aligner_model.currentData() or mm.DEFAULT_ALIGNER_ID)
+        is_native = (aid == "stt_native")
+        self.btn_ai_aligner_download.set_model_id(aid, enabled=not is_native)
+        missing = mm.aligner_model_missing_bytes(aid)
+        self.btn_ai_aligner_delete.setEnabled(not is_native and missing == 0 and not self.btn_ai_aligner_download.is_downloading)
+        if hasattr(self, "btn_dl_mms"):
+            self.btn_dl_mms.setVisible(mm.aligner_model_missing_bytes(mm.DEFAULT_ALIGNER_ID) > 0)
+        if getattr(self, "_lbl_ai_aligner_hint", None) is not None:
+            spec = mm.get_aligner_model_spec(aid)
+            status = "Sẵn sàng (không cần tải)" if is_native else ("Đã tải sẵn trên máy" if missing == 0 else "Chưa tải — bấm nút tròn để tải về")
+            self._lbl_ai_aligner_hint.setText(f"{spec.get('summary', '')}\n• Trạng thái: {status}")
+
+    def _on_delete_ai_aligner_model(self) -> None:
+        from src.engines import model_manager as mm
+        aid = str(self.cmb_ai_aligner_model.currentData() or mm.DEFAULT_ALIGNER_ID)
+        spec = mm.get_aligner_model_spec(aid)
+        if ThemedConfirmDialog.ask_confirm(
+            self,
+            title="Xóa model MMS",
+            message=f"Xóa '{spec['label']}' khỏi ổ đĩa? Có thể tải lại bất kỳ lúc nào.",
+            icon_name="trash",
+            tone="warning",
+            primary_text="Xóa",
+            cancel_text="Giữ lại",
+        ):
+            if mm.delete_aligner_model(aid):
+                self._refresh_ai_aligner_controls()
+                event_bus.notify.emit("info", f"Đã xóa {spec['label']}.", 2500)
 
     def _build_llm_config_section(self, lay: QVBoxLayout) -> None:
+        self.seg_llm_source = SegmentedControl(
+            ["Trên máy", "Dùng API"],
+            button_height=max(24, CONTROL_H - 6),
+            expand=True,
+        )
+        self.seg_llm_source.group.button(0).setChecked(True)
+        self.seg_llm_source.group.idClicked.connect(self._on_llm_source_changed)
+        self._last_local_llm_engine = "builtin"
+
+        self.cmb_tr_engine = QComboBox()
+        self.cmb_tr_engine.view().setMinimumWidth(380)
+        for spec in list_builtin_models():
+            item_data = "builtin" if spec["id"] == "gemma-4-e2b" else f"builtin:{spec['id']}"
+            self.cmb_tr_engine.addItem(f"Trên máy này ({spec['label']})", item_data)
+        self.cmb_tr_engine.addItem("Nhà cung cấp LLM bên dưới", "provider")
+        # Ẩn mục "provider" khỏi danh sách thả xuống vì đã tách hẳn bằng Mode Switch Trên máy / Dùng API
+        provider_row_idx = self.cmb_tr_engine.count() - 1
+        self.cmb_tr_engine.view().setRowHidden(provider_row_idx, True)
+        self.btn_tr_download = ModelDownloadButton()
+        self.btn_tr_delete = self._make_model_delete_button(
+            "Xoá tệp model cục bộ đang chọn khỏi máy",
+            self._on_delete_tr_model,
+        )
+        self.btn_tr_download.state_changed.connect(self._refresh_tr_delete_btn)
+        self.cmb_tr_engine.currentIndexChanged.connect(self._on_translate_engine_changed)
+        engine_box = QWidget()
+        engine_box.setFixedWidth(CONTROL_W)
+        engine_lay = QHBoxLayout(engine_box)
+        engine_lay.setContentsMargins(0, 0, 0, 0)
+        engine_lay.setSpacing(6)
+        engine_lay.addWidget(self.cmb_tr_engine, 1)
+        engine_lay.addWidget(self.btn_tr_download)
+        engine_lay.addWidget(self.btn_tr_delete)
+
         self.cmb_llm_provider = QComboBox()
+        self.cmb_llm_provider.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_llm_provider.setMinimumContentsLength(10)
+        self.cmb_llm_provider.view().setMinimumWidth(360)
         for preset in LLM_PROVIDERS:
+            if preset["id"] == BUILTIN_PROVIDER_ID:
+                continue
             self.cmb_llm_provider.addItem(preset["label"], preset["id"])
         self.cmb_llm_provider.currentIndexChanged.connect(self._on_llm_provider_changed)
 
+        self._llm_destroyed = False
+        self._llm_probe_seq = 0
+        self.destroyed.connect(self._on_dialog_destroyed)
         self.txt_llm_base_url = QLineEdit()
-        self.txt_llm_model = QLineEdit()
+        self.txt_llm_model = EditableModelCombo()
         self.txt_llm_api_key = QLineEdit()
         self.txt_llm_api_key.setEchoMode(QLineEdit.Password)
         self._llm_key_visible = False
@@ -777,13 +1059,42 @@ class SystemSettingsDialog(QDialog):
         key_lay.addWidget(self.btn_llm_key_toggle)
         key_box.setFixedWidth(CONTROL_W)
 
-        rows = [
-            self._row("Nhà cung cấp", "Chọn dịch vụ OpenAI-compatible qua API key hoặc máy chủ tự host.", self.cmb_llm_provider),
-            self._row("Base URL", "App tự nối thêm /chat/completions.", self.txt_llm_base_url),
-            self._row("Model", "Tên model do nhà cung cấp hoặc máy chủ cung cấp.", self.txt_llm_model),
-            self._row("API key", "Lưu cục bộ trên máy này; để trống nếu self-host không yêu cầu.", key_box),
+        self.btn_llm_api_test = QPushButton("Kiểm tra kết nối")
+        self.btn_llm_api_test.setCursor(Qt.PointingHandCursor)
+        self.btn_llm_api_test.clicked.connect(self._on_llm_api_test_clicked)
+
+        self._llm_source_row = self._row(
+            "Nguồn xử lý LLM",
+            "Chạy trực tiếp trên máy (riêng tư, không cần mạng) hoặc kết nối tới API ngoài.",
+            self.seg_llm_source,
+        )
+        self._llm_local_row = self._row(
+            "Mô hình LLM / Dịch",
+            "Trên máy này: chạy không cần mạng, bấm nút tròn để tải model trước.",
+            engine_box,
+        )
+        self._llm_provider_row = self._row(
+            "Nhà cung cấp API",
+            "Chọn dịch vụ Cloud hoặc máy chủ chạy LLM nội bộ (Ollama / LM Studio).",
+            self.cmb_llm_provider,
+        )
+        self._llm_url_row = self._row("Địa chỉ Server (Base URL)", "App tự nối thêm /chat/completions.", self.txt_llm_base_url)
+        self._llm_model_row = self._row("Model API", "Chọn nhanh từ danh sách hoặc tự nhập tên model.", self.txt_llm_model)
+        self._llm_key_row = self._row("API key", "Lưu cục bộ trên máy này.", key_box)
+        self._llm_test_row = self._row(
+            "Kiểm tra kết nối",
+            "Thử kết nối & tự nạp danh sách model từ máy chủ (nếu hỗ trợ /models).",
+            self.btn_llm_api_test,
+        )
+        self._llm_api_rows = [
+            self._llm_provider_row,
+            self._llm_url_row,
+            self._llm_model_row,
+            self._llm_key_row,
+            self._llm_test_row,
         ]
-        self._add_group(lay, "LLM (OpenAI-compatible)", rows)
+        rows = [self._llm_source_row, self._llm_local_row, *self._llm_api_rows]
+        self._llm_group_lbl, self._llm_group_card = self._add_group(lay, "Mô hình LLM & Nhà cung cấp", rows)
         self.lbl_llm_hint = QLabel("", self)
         self.lbl_llm_hint.setObjectName("settingsHint")
         self.lbl_llm_hint.setWordWrap(True)
@@ -820,36 +1131,6 @@ class SystemSettingsDialog(QDialog):
         style_lay.addWidget(self.btn_del_tr_style)
         self._reload_tr_styles("natural")
 
-        self.cmb_tr_engine = QComboBox()
-        for spec in list_builtin_models():
-            item_data = "builtin" if spec["id"] == "gemma-4-e2b" else f"builtin:{spec['id']}"
-            self.cmb_tr_engine.addItem(f"Trên máy này ({spec['label']})", item_data)
-        self.cmb_tr_engine.addItem("Nhà cung cấp LLM ở trên", "provider")
-        self.btn_tr_download = ModelDownloadButton()
-        self.btn_tr_delete = QPushButton()
-        self.btn_tr_delete.setObjectName("modelDeleteButton")
-        self.btn_tr_delete.setIcon(get_icon("trash", "danger", 14))
-        self.btn_tr_delete.setIconSize(QSize(14, 14))
-        self.btn_tr_delete.setFixedSize(CONTROL_H, CONTROL_H)
-        self.btn_tr_delete.setStyleSheet(
-            "QPushButton#modelDeleteButton { padding: 0px; min-width: 26px; max-width: 26px; "
-            "min-height: 26px; max-height: 26px; border-radius: 6px; }"
-            "QPushButton#modelDeleteButton:hover:enabled { background-color: @{danger_container}; "
-            "border-color: @{danger}; }"
-        )
-        self.btn_tr_delete.setCursor(Qt.PointingHandCursor)
-        self.btn_tr_delete.setToolTip("Xoá tệp model cục bộ đang chọn khỏi máy")
-        self.btn_tr_delete.clicked.connect(self._on_delete_tr_model)
-        self.btn_tr_download.state_changed.connect(self._refresh_tr_delete_btn)
-        self.cmb_tr_engine.currentIndexChanged.connect(self._on_translate_engine_changed)
-        engine_box = QWidget()
-        engine_box.setFixedWidth(CONTROL_W)
-        engine_lay = QHBoxLayout(engine_box)
-        engine_lay.setContentsMargins(0, 0, 0, 0)
-        engine_lay.setSpacing(6)
-        engine_lay.addWidget(self.cmb_tr_engine, 1)
-        engine_lay.addWidget(self.btn_tr_download)
-        engine_lay.addWidget(self.btn_tr_delete)
         self.cmb_tr_output = QComboBox()
         self.cmb_tr_output.addItem("Thay ngay trong kịch bản", "replace")
         self.cmb_tr_output.addItem("Tạo track phụ đề mới (C2, C3...)", "new_track")
@@ -860,12 +1141,15 @@ class SystemSettingsDialog(QDialog):
         self.cmb_tr_mode.addItem("Điểm ngọt (Theo cấu hình gốc)", "smart_balanced")
         self.cmb_tr_mode.addItem("Theo câu trọn vẹn (Gộp mạnh)", "smart_sentence")
         self.cmb_tr_mode.addItem("Giữ đúng từng dòng (1-1)", "line_by_line")
+        for cmb in (self.cmb_tr_language, self.cmb_tr_output):
+            cmb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cmb.setMinimumContentsLength(10)
+            cmb.view().setMinimumWidth(340)
         self.chk_spellcheck = AppleSwitch()
         self.chk_auto_spellcheck = AppleSwitch()
         self._add_group(lay, "Dịch & Chính tả", [
             self._row("Dịch sang", "Lệnh dịch trong menu chạy thẳng theo các lựa chọn này.", self.cmb_tr_language),
             self._row("Phong cách dịch", "Chọn giọng văn dịch hoặc bấm + để tự thêm phong cách riêng.", style_box),
-            self._row("Dịch bằng", "Trên máy này: chạy không cần mạng, bấm nút tròn để tải model trước.", engine_box),
             self._row("Kết quả", "Thay trong kịch bản thì hoàn tác được bằng Ctrl+Z; Track mới giữ nguyên bản gốc.", self.cmb_tr_output),
             self._row("Nhịp dịch", "Điểm ngọt giữ nhịp đã chia của bản gốc; Gộp mạnh gom cả câu trước khi dịch.", self.cmb_tr_mode),
             self._row("Sửa chính tả (AI)", "Bật/tắt lệnh Sửa chính tả khi bôi đen hoặc toàn bộ kịch bản.", self.chk_spellcheck),
@@ -925,8 +1209,21 @@ class SystemSettingsDialog(QDialog):
             self.cmb_llm_ubatch.addItem(ub_lbl, ub_v)
 
         self.chk_llm_prewarm = AppleSwitch()
+        for cmb in (
+            self.cmb_llm_gpu_mode,
+            self.cmb_llm_ctx,
+            self.cmb_llm_max_reply,
+            self.cmb_llm_ctk,
+            self.cmb_llm_ctv,
+            self.cmb_llm_fa,
+            self.cmb_llm_batch,
+            self.cmb_llm_ubatch,
+        ):
+            cmb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cmb.setMinimumContentsLength(10)
+            cmb.view().setMinimumWidth(340)
 
-        self._add_group(lay, "Hiệu năng LLM cục bộ (llama.cpp)", [
+        self._llm_local_perf_lbl, self._llm_local_perf_card = self._add_group(lay, "Hiệu năng LLM cục bộ (llama.cpp)", [
             self._row(
                 "Kích hoạt sẵn trong RAM",
                 "Tự nạp sẵn model trên máy khi mở app và giữ sống suốt phiên để dịch/sửa chính tả phản hồi ngay.",
@@ -1059,15 +1356,94 @@ class SystemSettingsDialog(QDialog):
         if removed:
             event_bus.notify.emit("info", f"Đã xoá {spec['label']} khỏi máy.", 3000)
 
+    @staticmethod
+    def _sync_card_dividers(card: QFrame) -> None:
+        card_lay = card.layout()
+        if card_lay is None:
+            return
+        widgets = [card_lay.itemAt(i).widget() for i in range(card_lay.count())]
+        widgets = [w for w in widgets if w is not None]
+        has_visible_before = False
+        for idx, w in enumerate(widgets):
+            if w.objectName() == "settingsRowDivider":
+                has_visible_after = any(
+                    later.objectName() != "settingsRowDivider" and not later.isHidden()
+                    for later in widgets[idx + 1:]
+                )
+                w.setVisible(has_visible_before and has_visible_after)
+            elif not w.isHidden():
+                has_visible_before = True
+
+    def _sync_llm_source_visibility(self, is_api: bool) -> None:
+        if hasattr(self, "_llm_local_row"):
+            self._llm_local_row.setVisible(not is_api)
+        if not is_api:
+            for row in getattr(self, "_llm_api_rows", ()):
+                row.setVisible(False)
+        else:
+            preset = LLMAPIService.get_llm_provider(
+                self.cmb_llm_provider.currentData() if hasattr(self, "cmb_llm_provider") else None
+            )
+            show_url = bool(preset.get("show_url", False))
+            show_key = bool(preset.get("requires_key")) or not bool(preset.get("is_local"))
+            self._llm_provider_row.setVisible(True)
+            self._llm_url_row.setVisible(show_url)
+            self._llm_model_row.setVisible(True)
+            self._llm_key_row.setVisible(show_key)
+            self._llm_test_row.setVisible(True)
+        if hasattr(self, "lbl_llm_hint"):
+            self.lbl_llm_hint.setVisible(is_api)
+        if getattr(self, "_llm_local_perf_lbl", None) is not None:
+            self._llm_local_perf_lbl.setVisible(not is_api)
+        if getattr(self, "_llm_local_perf_card", None) is not None:
+            self._llm_local_perf_card.setVisible(not is_api)
+        if getattr(self, "_llm_group_card", None) is not None:
+            self._sync_card_dividers(self._llm_group_card)
+
+    def _on_llm_source_changed(self, source_id: int) -> None:
+        if not hasattr(self, "cmb_tr_engine"):
+            return
+        is_api = source_id == 1
+        cur = str(self.cmb_tr_engine.currentData() or "builtin")
+        if is_api:
+            if cur != "provider":
+                self._last_local_llm_engine = cur
+            target_idx = self.cmb_tr_engine.findData("provider")
+        else:
+            target = getattr(self, "_last_local_llm_engine", "builtin") or "builtin"
+            if target == "provider":
+                target = "builtin"
+            target_idx = self.cmb_tr_engine.findData(target)
+            if target_idx < 0:
+                target_idx = 0
+        if target_idx >= 0 and self.cmb_tr_engine.currentIndex() != target_idx:
+            self.cmb_tr_engine.blockSignals(True)
+            self.cmb_tr_engine.setCurrentIndex(target_idx)
+            self.cmb_tr_engine.blockSignals(False)
+        self._on_translate_engine_changed()
+
     def _on_translate_engine_changed(self) -> None:
         if not hasattr(self, "btn_tr_download") or not hasattr(self, "cmb_tr_engine"):
             return
+        eng = str(self.cmb_tr_engine.currentData() or "builtin")
+        is_provider = eng == "provider"
         mid = self._selected_builtin_model_id()
         if mid is not None:
             self.btn_tr_download.set_model_id(mid, enabled=True)
         else:
             self.btn_tr_download.set_model_id(None, enabled=False)
         self._refresh_tr_delete_btn()
+        if not is_provider:
+            self._last_local_llm_engine = eng
+        if hasattr(self, "seg_llm_source"):
+            self.seg_llm_source.group.blockSignals(True)
+            btn = self.seg_llm_source.group.button(1 if is_provider else 0)
+            if btn is not None:
+                btn.setChecked(True)
+            self.seg_llm_source.group.blockSignals(False)
+        if hasattr(self, "lbl_llm_status") and not is_provider:
+            self.lbl_llm_status.hide()
+        self._sync_llm_source_visibility(is_provider)
 
     def _llm_config_base_dir(self) -> str:
         return self._llm_base_dir or self.manager.base_dir
@@ -1077,21 +1453,25 @@ class SystemSettingsDialog(QDialog):
         if not hasattr(self, "cmb_llm_provider"):
             return
         cfg = LLMAPIService.load_llm_config(self._llm_config_base_dir())
+        if cfg["provider"] == BUILTIN_PROVIDER_ID:
+            # Chế độ API tách biệt khỏi model tích hợp sẵn; nếu file cũ lưu 'builtin' thì nạp mặc định cho tab API
+            cfg = dict(DEFAULT_LLM_CONFIG)
         idx = self.cmb_llm_provider.findData(cfg["provider"])
         self.cmb_llm_provider.blockSignals(True)
         self.cmb_llm_provider.setCurrentIndex(idx if idx >= 0 else 0)
         self.cmb_llm_provider.blockSignals(False)
         self.txt_llm_base_url.setText(cfg["base_url"])
-        self.txt_llm_model.setText(cfg["model_name"])
+        preset = LLMAPIService.get_llm_provider(self.cmb_llm_provider.currentData())
+        self.txt_llm_model.set_choices(preset.get("models") or (), preferred=cfg["model_name"])
         self.txt_llm_api_key.setText(cfg["api_key"])
         self._llm_key_visible = False
         self.txt_llm_api_key.setEchoMode(QLineEdit.Password)
         self.btn_llm_key_toggle.setText("Hiện")
         self._llm_loaded_config = {
-            "provider": cfg["provider"],
-            "base_url": cfg["base_url"],
-            "model_name": cfg["model_name"],
-            "api_key": cfg["api_key"],
+            "provider": str(self.cmb_llm_provider.currentData() or cfg["provider"]),
+            "base_url": self.txt_llm_base_url.text().strip(),
+            "model_name": self.txt_llm_model.text().strip(),
+            "api_key": self.txt_llm_api_key.text().strip(),
         }
         self.lbl_llm_status.hide()
         self._update_llm_hint()
@@ -1111,22 +1491,23 @@ class SystemSettingsDialog(QDialog):
         preset = LLMAPIService.get_llm_provider(self.cmb_llm_provider.currentData())
         if preset.get("base_url"):
             self.txt_llm_base_url.setText(preset["base_url"])
-        if preset.get("default_model"):
-            self.txt_llm_model.setText(preset["default_model"])
+        self.txt_llm_model.set_choices(preset.get("models") or (), preferred=str(preset.get("default_model") or ""))
         # Không tự mang API key của nhà cung cấp cũ sang nhà cung cấp mới.
         had_key = bool(self.txt_llm_api_key.text().strip())
         self.txt_llm_api_key.clear()
         self._llm_key_visible = False
         self.txt_llm_api_key.setEchoMode(QLineEdit.Password)
         self.btn_llm_key_toggle.setText("Hiện")
-        if had_key:
-            self.lbl_llm_status.setText(
-                "Đã đổi nhà cung cấp — vui lòng nhập lại API key nếu nhà cung cấp mới yêu cầu."
+        if had_key and (preset.get("requires_key") or not preset.get("is_local")):
+            self._set_llm_status(
+                "Đã đổi nhà cung cấp — vui lòng nhập lại API key nếu nhà cung cấp mới yêu cầu.",
+                tone="warning",
             )
-            self.lbl_llm_status.show()
         else:
             self.lbl_llm_status.hide()
         self._update_llm_hint()
+        is_provider = hasattr(self, "cmb_tr_engine") and str(self.cmb_tr_engine.currentData() or "") == "provider"
+        self._sync_llm_source_visibility(is_provider)
 
     def _toggle_llm_api_key(self) -> None:
         self._llm_key_visible = not self._llm_key_visible
@@ -1135,10 +1516,73 @@ class SystemSettingsDialog(QDialog):
         )
         self.btn_llm_key_toggle.setText("Ẩn" if self._llm_key_visible else "Hiện")
 
+    def _set_llm_status(self, message: str, *, tone: str = "warning") -> None:
+        if not hasattr(self, "lbl_llm_status"):
+            return
+        roles = {"success": "success", "info": "text_muted", "warning": "warning", "error": "danger"}
+        role = roles.get(tone, "warning")
+        self.lbl_llm_status.setStyleSheet(f"color: @{{{role}}}; font-weight: 500;")
+        self.lbl_llm_status.setText(message)
+        self.lbl_llm_status.setVisible(bool(message.strip()))
+
     def _show_llm_error(self, message: str) -> None:
-        self.lbl_llm_status.setText(f"⚠ {message}")
-        self.lbl_llm_status.show()
+        self._set_llm_status(f"⚠ {message}", tone="error")
         event_bus.notify.emit("warning", message, 4000)
+
+    def _on_dialog_destroyed(self, *_args) -> None:
+        self._llm_destroyed = True
+        self._llm_probe_seq = getattr(self, "_llm_probe_seq", 0) + 1
+
+    def _on_llm_api_test_clicked(self) -> None:
+        if not hasattr(self, "btn_llm_api_test"):
+            return
+        pid = str(self.cmb_llm_provider.currentData() or "custom")
+        base_url = self.txt_llm_base_url.text().strip()
+        model_name = self.txt_llm_model.text().strip()
+        api_key = self.txt_llm_api_key.text().strip()
+        self._llm_probe_seq = getattr(self, "_llm_probe_seq", 0) + 1
+        seq = self._llm_probe_seq
+        self.btn_llm_api_test.setEnabled(False)
+        self.btn_llm_api_test.setText("Đang kiểm tra...")
+        self._set_llm_status("Đang kết nối tới máy chủ LLM...", tone="info")
+        run_in_background(
+            lambda: LLMAPIService.probe_llm_api_connection(
+                provider_id=pid,
+                base_url=base_url,
+                model_name=model_name,
+                api_key=api_key,
+            ),
+            on_done=lambda res, s=seq: self._on_llm_api_test_done(res, s),
+            on_error=lambda ex, s=seq: self._on_llm_api_test_error(ex, s),
+        )
+
+    def _on_llm_api_test_done(self, result, seq: int | None = None) -> None:
+        if getattr(self, "_llm_destroyed", False):
+            return
+        if seq is not None and seq != getattr(self, "_llm_probe_seq", 0):
+            return
+        try:
+            self.btn_llm_api_test.setEnabled(True)
+            self.btn_llm_api_test.setText("Kiểm tra kết nối")
+            ok, msg, discovered = result if isinstance(result, tuple) and len(result) == 3 else (False, str(result), [])
+            if ok and discovered and hasattr(self.txt_llm_model, "merge_discovered_models"):
+                self.txt_llm_model.merge_discovered_models(discovered)
+                msg = f"{msg} (Đã nạp {len(discovered)} model)."
+            self._set_llm_status(msg, tone="success" if ok else "error")
+        except RuntimeError:
+            pass
+
+    def _on_llm_api_test_error(self, exc: Exception, seq: int | None = None) -> None:
+        if getattr(self, "_llm_destroyed", False):
+            return
+        if seq is not None and seq != getattr(self, "_llm_probe_seq", 0):
+            return
+        try:
+            self.btn_llm_api_test.setEnabled(True)
+            self.btn_llm_api_test.setText("Kiểm tra kết nối")
+            self._set_llm_status(f"Lỗi kiểm tra kết nối: {exc}", tone="error")
+        except RuntimeError:
+            pass
 
     def _save_llm_config(self) -> bool:
         # Ghi file cấu hình nhỏ (<1KB, atomic) khi bấm Lưu; không gọi mạng/giải mã media.
@@ -1270,8 +1714,8 @@ class SystemSettingsDialog(QDialog):
         self.spin_rc_cap.valueChanged.connect(lambda v: self.chk_rc_hybrid_llm.setEnabled(v > 0))
 
         try:
-            from src.engines.firered_vad import FireRedVadEngine
-            vad_ok = FireRedVadEngine.is_downloaded()
+            from src.engines.firered_vad import FireRedVadEngine, SileroVadEngine
+            vad_ok = FireRedVadEngine.is_downloaded() or SileroVadEngine.is_downloaded()
         except Exception:
             vad_ok = False
         self.chk_rc_vad = AppleSwitch()
@@ -1611,7 +2055,11 @@ class SystemSettingsDialog(QDialog):
             self.chk_show_clip_names.setChecked(getattr(cfg, "show_clip_names_on_waveform", True))
             self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
         elif idx == AI_PAGE_INDEX:
-            self.txt_model_dir.setText(cfg.custom_models_dir)
+            if hasattr(self, "chk_ai_mms_enabled"):
+                rc = self.manager.get_rechunk_config(has_audio=True, vad_available=True, mms_available=True)
+                self.chk_ai_mms_enabled.setChecked(bool(rc.get("use_mms_align", True)))
+            self._refresh_ai_vad_controls()
+            self._refresh_ai_aligner_controls()
             self._load_llm_config()
             b_mid = resolve_model_id(getattr(cfg, "translate_builtin_model", None))
             engine_val = (
@@ -1760,17 +2208,37 @@ class SystemSettingsDialog(QDialog):
         except (RuntimeError, TypeError):
             pass
 
+    def _cancel_llm_probe(self) -> None:
+        self._llm_probe_seq = getattr(self, "_llm_probe_seq", 0) + 1
+        if hasattr(self, "btn_llm_api_test"):
+            self.btn_llm_api_test.setEnabled(True)
+            self.btn_llm_api_test.setText("Kiểm tra kết nối")
+
+    def closeEvent(self, event):
+        self._cancel_llm_probe()
+        for btn_name in ("btn_ai_vad_download", "btn_ai_aligner_download", "btn_tr_download"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.cancel()
+        if getattr(self, "_ai_panel", None) is not None and hasattr(self._ai_panel, "cancel_background_tasks"):
+            self._ai_panel.cancel_background_tasks()
+        super().closeEvent(event)
+
     def reject(self):
-        # Hủy (kể cả nút X) thì trả lại cấu hình AI lúc mở hộp thoại, bỏ bản xem trước
-        if self._ai_panel is not None and self._ai_snapshot is not None:
-            if self._ai_panel.get_config() != self._ai_snapshot:
+        self._cancel_llm_probe()
+        for btn_name in ("btn_ai_vad_download", "btn_ai_aligner_download", "btn_tr_download"):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.cancel()
+        if getattr(self, "_ai_panel", None) is not None:
+            if hasattr(self._ai_panel, "cancel_background_tasks"):
+                self._ai_panel.cancel_background_tasks()
+            # Hủy (kể cả nút X) thì khôi phục lại cả API form đã lưu trên đĩa lẫn cấu hình lúc mở
+            if hasattr(self._ai_panel, "_load_stt_api_values"):
+                self._ai_panel._load_stt_api_values()
+            if self._ai_snapshot is not None and self._ai_panel.get_config() != self._ai_snapshot:
                 self._ai_panel._apply_config_to_ui(self._ai_snapshot)
         super().reject()
-
-    def _action_browse_model_dir(self):
-        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa Model AI", self.txt_model_dir.text())
-        if folder:
-            self.txt_model_dir.setText(folder)
 
     def _action_download_mms_model(self):
         from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
@@ -1891,7 +2359,13 @@ class SystemSettingsDialog(QDialog):
             cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
             cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
         if self._page_built[AI_PAGE_INDEX]:
-            cfg.custom_models_dir = self.txt_model_dir.text().strip()
+            if hasattr(self, "chk_ai_mms_enabled"):
+                use_mms = self.chk_ai_mms_enabled.isChecked()
+                prev_rc = dict(getattr(cfg, "rechunk_config", None) or {})
+                prev_rc["use_mms_align"] = use_mms
+                cfg.rechunk_config = prev_rc
+                if hasattr(self, "chk_rc_mms"):
+                    self.chk_rc_mms.setChecked(use_mms)
             cfg.translate_language = self.cmb_tr_language.currentData()
             eng_data = str(self.cmb_tr_engine.currentData() or "builtin")
             if eng_data == "builtin":
@@ -1993,8 +2467,18 @@ class SystemSettingsDialog(QDialog):
             cfg.auto_import_srt_with_media = self.chk_auto_import_srt.isChecked()
             cfg.srt_drop_placement = str(self.cmb_srt_drop_placement.currentData() or "ask")
 
-        if self._page_built[AI_PAGE_INDEX] and not self._save_llm_config():
-            return
+        if self._page_built[AI_PAGE_INDEX]:
+            if getattr(self, "_ai_panel", None) is not None and not self._ai_panel.save_stt_api_config():
+                event_bus.notify.emit(
+                    "warning",
+                    "Vui lòng nhập đầy đủ Endpoint URL, Model và API key STT trước khi lưu.",
+                    4000,
+                )
+                self._switch_ai_type(0)
+                return
+            if not self._save_llm_config():
+                self._switch_ai_type(3)
+                return
 
         if self.manager.save():
             # Toast thay hộp thoại "Đã lưu" phải bấm OK: lưu là thao tác thường, không cần chặn người dùng

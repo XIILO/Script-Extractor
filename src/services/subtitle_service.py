@@ -9,7 +9,9 @@ from typing import Callable, Iterable, Sequence, Any, Tuple
 from src.core.logger import logger, get_log_dir
 from src.core.types import ProcessingOptions, shift_words, TranscriptionSegment, LANGUAGE_MULTI, LANGUAGE_AUTO_VAD
 from src.core.utils import clean_unicode_path
-from src.engines.base_engine import BaseSpeechEngine, TranscriptionCancelled
+from src.engines.base_engine import BaseForcedAligner, BaseSpeechEngine, EngineCapabilities, TranscriptionCancelled
+from src.engines.ctc_aligner import NON_LATIN_LANGS
+from src.engines.model_manager import AlignerManager, VadManager
 from src.processors.chunk_builder import ChunkBuilder
 from src.processors.subtitle_formatter import SubtitleFormatter
 from src.processors.acoustic_aligner import AcousticAligner
@@ -30,7 +32,7 @@ EN_TOLERANT_HOSTS = {"vi"}
 PROBE_MIN_PROB = 0.70
 PROBE_EARLY_STOP_AGREE = 2  # Số cửa sổ cùng 1 ngôn ngữ (khác 'en') đủ để dừng dò sớm
 REGION_EDGE_PAD_MS = 1500  # Đệm mỗi mép khi cắt vùng ngôn ngữ để không cụt chữ nằm sát ranh giới
-_NON_LATIN_LANGS = {"zh", "ja", "ko", "yue", "th", "lo", "my", "km", "ar", "ru", "uk", "he", "hi"}
+_NON_LATIN_LANGS = NON_LATIN_LANGS
 
 DEFAULT_OUTPUT_ENCODING = "utf-8"
 DIAGNOSTIC_LOG_NAME = "stt_diagnostic.log"
@@ -46,15 +48,40 @@ def _noop(*_args, **_kwargs) -> None:
 class SubtitleService:
     """Điều phối pipeline: kiểm tra media -> transcribe -> chia khối -> xuất sidecar (và bản ghép nếu bật)."""
 
-    def __init__(self, engine: BaseSpeechEngine, chunk_builder: ChunkBuilder):
+    def __init__(
+        self,
+        engine: BaseSpeechEngine,
+        chunk_builder: ChunkBuilder,
+        vad_manager: VadManager | None = None,
+        aligner_manager: AlignerManager | None = None,
+    ):
         self._engine = engine
         self._chunk_builder = chunk_builder
+        self._vad_manager = vad_manager or VadManager()
+        self._aligner_manager = aligner_manager or AlignerManager()
         self._writers: dict[str, Callable[[Any, Iterable[dict]], None]] = {
             "srt": SubtitleFormatter.to_srt,
             "vtt": SubtitleFormatter.to_vtt,
             "txt": SubtitleFormatter.to_txt,
             "json": SubtitleFormatter.to_json,
         }
+
+    def _engine_capabilities(self) -> EngineCapabilities:
+        caps = getattr(self._engine, "capabilities", None)
+        if isinstance(caps, EngineCapabilities):
+            return caps
+        return EngineCapabilities(
+            provides_word_timestamps=True,
+            supports_language_probe=True,
+            supports_language_regions=True,
+            needs_vad_chunking=False,
+            supports_non_latin_words=True,
+        )
+
+    def _aligner_supports(self, aligner: BaseForcedAligner | None, language: str | None) -> bool:
+        if aligner is not None:
+            return aligner.supports_language(language)
+        return self._aligner_manager.supports_language(language=language)
 
     # ------------------------------------------------------------------
     # Batch
@@ -82,65 +109,72 @@ class SubtitleService:
 
         self._diag(f"\n{'=' * 60}\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] KHỞI CHẠY BATCH TRANSCRIBE: {total_files} tệp\n")
 
-        for index, item in enumerate(paths, 1):
-            if cancel_event and cancel_event.is_set():
-                logger.warning("Tiến trình xử lý tệp bị hủy ngang bởi người dùng.")
-                on_progress("⚠️ Đã dừng tiến trình theo yêu cầu của người dùng.")
-                break
+        try:
+            for index, item in enumerate(paths, 1):
+                if cancel_event and cancel_event.is_set():
+                    logger.warning("Tiến trình xử lý tệp bị hủy ngang bởi người dùng.")
+                    on_progress("⚠️ Đã dừng tiến trình theo yêu cầu của người dùng.")
+                    break
 
-            path = self._resolve_path(item)
-            label = os.path.basename(path)
+                path = self._resolve_path(item)
+                label = os.path.basename(path)
 
-            is_valid, probe_err = probe_media_file(path)
-            if not is_valid:
-                logger.error(f"🛑 [DROP - VALIDATION] '{label}': {probe_err}")
-                on_progress(f"❌ {probe_err}: {label}")
-                on_file_status(path, "error", probe_err)
-                continue
+                is_valid, probe_err = probe_media_file(path)
+                if not is_valid:
+                    logger.error(f"🛑 [DROP - VALIDATION] '{label}': {probe_err}")
+                    on_progress(f"❌ {probe_err}: {label}")
+                    on_file_status(path, "error", probe_err)
+                    continue
 
-            logger.info(f"▶️ Bắt đầu xử lý âm thanh: '{label}' (#{index}/{total_files})")
-            on_progress(f"Đang xử lý ({index}/{total_files}): {label}")
-            on_file_status(path, "processing", None)
+                logger.info(f"▶️ Bắt đầu xử lý âm thanh: '{label}' (#{index}/{total_files})")
+                on_progress(f"Đang xử lý ({index}/{total_files}): {label}")
+                on_file_status(path, "processing", None)
 
-            # Clip được đánh dấu ngôn ngữ riêng trong Media Pool (Whisper chỉ nghe một ngôn ngữ mỗi lần chạy):
-            # dùng ngôn ngữ đó cho riêng clip này, các clip khác vẫn theo cấu hình chung
-            clip_lang = item.get("language") if isinstance(item, dict) else None
-            regions = item.get("language_regions") if isinstance(item, dict) else None
-            keep_ms = item.get("keep_ms") if isinstance(item, dict) else None
-            item_options = self.options_for_language(options, clip_lang)
-            if clip_lang:
-                logger.info(f"  [LANGUAGE] '{label}': dùng ngôn ngữ đánh dấu riêng '{clip_lang}'")
-            chunks, duration, success = self._process_single_media(path, item_options, on_progress, cancel_event,
-                                                                   on_file_status, regions, keep_ms)
-            if not success:
-                continue
-            if not chunks:
-                logger.warning(f"⚠️ '{label}' không phát hiện lời thoại; vẫn xuất sidecar rỗng để giữ đồng bộ với media.")
+                # Clip được đánh dấu ngôn ngữ riêng trong Media Pool (Whisper chỉ nghe một ngôn ngữ mỗi lần chạy):
+                # dùng ngôn ngữ đó cho riêng clip này, các clip khác vẫn theo cấu hình chung
+                clip_lang = item.get("language") if isinstance(item, dict) else None
+                regions = item.get("language_regions") if isinstance(item, dict) else None
+                keep_ms = item.get("keep_ms") if isinstance(item, dict) else None
+                item_options = self.options_for_language(options, clip_lang)
+                if clip_lang:
+                    logger.info(f"  [LANGUAGE] '{label}': dùng ngôn ngữ đánh dấu riêng '{clip_lang}'")
+                chunks, duration, success = self._process_single_media(path, item_options, on_progress, cancel_event,
+                                                                       on_file_status, regions, keep_ms)
+                if not success:
+                    continue
+                if not chunks:
+                    logger.warning(f"⚠️ '{label}' không phát hiện lời thoại; vẫn xuất sidecar rỗng để giữ đồng bộ với media.")
 
-            saved = self._export_sidecars(path, chunks, formats, output_configs, options.add_metadata, duration)
-            outputs.extend(p for p in saved if p not in outputs)
-            if not saved:
-                logger.error(f"🛑 [DROP - EXPORT] '{label}' không lưu được file sidecar nào!")
-            self._diag(f"  [#{index:02d}] {label} ({duration:.2f}s) -> LocalChunks={len(chunks)}\n"
-                       f"       -> Đã lưu sidecar: {', '.join(os.path.basename(p) for p in saved)}\n")
+                saved = self._export_sidecars(path, chunks, formats, output_configs, options.add_metadata, duration)
+                outputs.extend(p for p in saved if p not in outputs)
+                if not saved:
+                    logger.error(f"🛑 [DROP - EXPORT] '{label}' không lưu được file sidecar nào!")
+                self._diag(f"  [#{index:02d}] {label} ({duration:.2f}s) -> LocalChunks={len(chunks)}\n"
+                           f"       -> Đã lưu sidecar: {', '.join(os.path.basename(p) for p in saved)}\n")
 
-            if options.connect_outputs:
-                merged_sources.append(path)
-                merged_chunks.extend(self._shift_chunks(chunks, time_offset))
-                # Dùng thời lượng container (không phải thời lượng Whisper báo) để clip sau khớp video ghép
-                clip_dur = get_accurate_audio_duration_ms(path) / 1000.0
-                time_offset += clip_dur if clip_dur > 0 else duration
+                if options.connect_outputs:
+                    merged_sources.append(path)
+                    merged_chunks.extend(self._shift_chunks(chunks, time_offset))
+                    # Dùng thời lượng container (không phải thời lượng Whisper báo) để clip sau khớp video ghép
+                    clip_dur = get_accurate_audio_duration_ms(path) / 1000.0
+                    time_offset += clip_dur if clip_dur > 0 else duration
 
-            on_file_status(path, "done", None)
-            gc.collect()
+                on_file_status(path, "done", None)
+                gc.collect()
 
-        if options.connect_outputs and merged_chunks:
-            first_path = self._resolve_path(paths[0])
-            for fmt in formats:
-                out_path = os.path.join(os.path.dirname(first_path), f"merged_script_{merge_timestamp}.{fmt}")
-                if self._safe_write(out_path, merged_chunks, fmt) and out_path not in outputs:
-                    outputs.append(out_path)
-                    script_source_registry.remember(out_path, merged_sources)
+            if options.connect_outputs and merged_chunks:
+                first_path = self._resolve_path(paths[0])
+                for fmt in formats:
+                    out_path = os.path.join(os.path.dirname(first_path), f"merged_script_{merge_timestamp}.{fmt}")
+                    if self._safe_write(out_path, merged_chunks, fmt) and out_path not in outputs:
+                        outputs.append(out_path)
+                        script_source_registry.remember(out_path, merged_sources)
+        finally:
+            for mgr in (self._vad_manager, self._aligner_manager):
+                try:
+                    mgr.release()
+                except Exception as ex:
+                    logger.warning(f"  [CLEANUP] Lỗi giải phóng tài nguyên ({ex}).")
 
         return outputs
 
@@ -188,6 +222,8 @@ class SubtitleService:
                         span_sec: tuple[float, float] | None = None,
                         path: str | None = None) -> tuple[str | None, bool]:
         """Dò nhanh trên cả file (hoặc span_sec): (ngôn ngữ dùng cho cả file | None, có nói lẫn cần chia vùng)."""
+        if not self._engine_capabilities().supports_language_probe:
+            return None, False
         use_cache = path is not None and span_sec is None
         detected = language_probe_cache.load(path, options.model_size) if use_cache else None
         if detected is not None:
@@ -268,15 +304,16 @@ class SubtitleService:
     def _transcribe_auto_regions(self, asr_samples, options: ProcessingOptions, name: str, on_progress, cancel_event):
         """Phân vùng ngôn ngữ bằng VAD + detect_language rồi giải mã; vùng gom được về 1 ngôn ngữ thì chạy cả file."""
         auto_regions: list = []
-        try:
-            auto_regions = self._engine.detect_language_regions(
-                asr_samples, options, on_progress=on_progress, cancel_event=cancel_event
-            )
-        except TranscriptionCancelled:
-            raise
-        except Exception as ex:
-            logger.warning(f"  [AutoVAD-Lang] '{name}' lỗi phân vùng ({ex}), chuyển về chế độ Whisper 30s.")
-            auto_regions = []
+        if self._engine_capabilities().supports_language_regions:
+            try:
+                auto_regions = self._engine.detect_language_regions(
+                    asr_samples, options, on_progress=on_progress, cancel_event=cancel_event
+                )
+            except TranscriptionCancelled:
+                raise
+            except Exception as ex:
+                logger.warning(f"  [AutoVAD-Lang] '{name}' lỗi phân vùng ({ex}), chuyển về chế độ mặc định.")
+                auto_regions = []
 
         unique_langs = [lang for lang in dict.fromkeys(r[2] for r in auto_regions if r[2])]
         single = self.pick_single_language(unique_langs)
@@ -318,37 +355,100 @@ class SubtitleService:
                                                     text=sg.text.strip(), words=[]))
         return out
 
-    @staticmethod
-    def _speech_seconds(asr_samples, k1: float, k2: float, options: ProcessingOptions) -> float:
-        """Số giây có tiếng người trong [k1, k2] theo FireRedVAD; VAD không dùng được thì 0 (không fallback)."""
+    def _speech_seconds(self, asr_samples, k1: float, k2: float, options: ProcessingOptions) -> float:
+        """Số giây có tiếng người trong [k1, k2] theo module VAD; VAD không dùng được thì 0 (không fallback)."""
         try:
-            from src.engines.firered_vad import FireRedVadEngine
-            spans = FireRedVadEngine.instance().detect_speech_timestamps(
-                asr_samples, threshold=float(options.vad_threshold or 0.5),
-                min_silence_duration_ms=int(options.min_silence_duration_ms or 120), speech_pad_ms=0)
+            prefer_gpu = str(getattr(options, "device", "auto") or "auto").lower() != "cpu"
+            vad_id = getattr(options, "vad_model", None)
+            vad = self._vad_manager.get_vad(vad_id=vad_id, prefer_gpu=prefer_gpu)
+            spans = vad.detect_speech_timestamps(
+                asr_samples,
+                threshold=float(options.vad_threshold or 0.5),
+                min_silence_duration_ms=int(options.min_silence_duration_ms or 120),
+                speech_pad_ms=0,
+            )
         except Exception as ex:
             logger.warning(f"  [KEEP FALLBACK] Không kiểm tra được tiếng người bằng VAD ({ex}), giữ kết quả rỗng.")
             return 0.0
         return sum(max(0.0, min(e, k2) - max(s, k1)) for s, e in spans)
 
-    @staticmethod
-    def _get_forced_aligner(options: ProcessingOptions, on_progress: ProgressFn | None = None, cancel_event: Any = None):
-        from src.core.types import RuntimePaths
-        from src.engines.ctc_aligner import CTCForcedAligner
-        models_root = RuntimePaths.detect().model_dir
-        if not CTCForcedAligner.is_available(models_root):
-            try:
-                CTCForcedAligner.ensure_downloaded(
-                    models_root,
-                    on_progress=(lambda msg: on_progress(msg)) if on_progress else None,
-                    cancel_event=cancel_event,
-                )
-            except InterruptedError:
-                raise TranscriptionCancelled("Đã hủy khi đang tải model MMS-300M.")
-            except Exception as ex:
-                logger.warning(f"  [FORCED ALIGN] Không tải được model MMS-300M ({ex}), dùng Whisper DTW dự phòng.")
-                return None
-        return CTCForcedAligner(CTCForcedAligner.default_model_dir(models_root), cpu_threads=options.cpu_threads)
+    def _get_forced_aligner(
+        self,
+        options: ProcessingOptions,
+        on_progress: ProgressFn | None = None,
+        cancel_event: Any = None,
+    ) -> BaseForcedAligner | None:
+        return self._aligner_manager.get_aligner(
+            cpu_threads=options.cpu_threads,
+            on_progress=(lambda msg: on_progress(msg)) if on_progress else None,
+            cancel_event=cancel_event,
+        )
+
+    def _transcribe_vad_chunks(
+        self,
+        asr_samples: np.ndarray,
+        options: ProcessingOptions,
+        on_progress: ProgressFn,
+        cancel_event: Any,
+        max_window_sec: float = 25.0,
+    ) -> Tuple[list[tuple[list[TranscriptionSegment], str | None]], float]:
+        """Cắt audio thành các đoạn thoại bằng module VAD cho các engine STT ONNX không tự cắt cửa sổ dài."""
+        sr = 16000
+        total_dur = len(asr_samples) / float(sr)
+        if cancel_event and cancel_event.is_set():
+            raise TranscriptionCancelled("Đã hủy quá trình giải mã.")
+        prefer_gpu = str(getattr(options, "device", "auto") or "auto").lower() != "cpu"
+        vad_id = getattr(options, "vad_model", None)
+        vad = self._vad_manager.get_vad(vad_id=vad_id, prefer_gpu=prefer_gpu)
+        spans = vad.detect_speech_timestamps(
+            asr_samples,
+            threshold=float(options.vad_threshold or 0.40),
+            min_silence_duration_ms=int(options.min_silence_duration_ms or 400),
+            speech_pad_ms=int(options.speech_pad_ms or 250),
+            on_progress=on_progress,
+        )
+        if cancel_event and cancel_event.is_set():
+            raise TranscriptionCancelled("Đã hủy quá trình giải mã.")
+        windows: list[tuple[float, float]] = []
+        for s, e in spans:
+            if e <= s:
+                continue
+            cur = float(s)
+            while cur < e:
+                nxt = min(float(e), cur + max_window_sec)
+                if nxt - cur >= 0.1:
+                    windows.append((cur, nxt))
+                cur = nxt
+        if not windows:
+            return [], total_dur
+
+        collected: list[TranscriptionSegment] = []
+        detected_lang: str | None = options.language_code
+        for s_sec, e_sec in windows:
+            if cancel_event and cancel_event.is_set():
+                raise TranscriptionCancelled("Đã hủy quá trình giải mã.")
+            s_idx = max(0, int(round(s_sec * sr)))
+            e_idx = min(len(asr_samples), int(round(e_sec * sr)))
+            if e_idx <= s_idx:
+                continue
+            segs, info = self._engine.transcribe(
+                asr_samples[s_idx:e_idx], options, on_progress=on_progress, cancel_event=cancel_event
+            )
+            if not detected_lang and getattr(info, "language", None):
+                detected_lang = info.language
+            for sg in segs:
+                if sg.text and sg.text.strip():
+                    collected.append(
+                        TranscriptionSegment(
+                            start=round(sg.start + s_sec, 3),
+                            end=round(sg.end + s_sec, 3),
+                            text=sg.text,
+                            words=shift_words(sg.words, s_sec),
+                            avg_logprob=sg.avg_logprob,
+                            no_speech_prob=sg.no_speech_prob,
+                        )
+                    )
+        return ([(collected, detected_lang)] if collected else []), total_dur
 
     def _transcribe_keep(self, asr_samples, keep_ms, options: ProcessingOptions, on_progress, cancel_event,
                          align_samples=None, aligner=None):
@@ -441,23 +541,28 @@ class SubtitleService:
         # "Tự động nhận diện": trước đây để faster-whisper tự dò trên 30s đầu file rồi giải mã cả file bằng ngôn ngữ đó
         auto_lang = options.language_code is None and not options.multilingual and not options.auto_vad_language
 
-        # Nếu bật Forced Alignment (MMS-FA ONNX): bỏ qua bước DTW word_timestamps của Whisper cho cả file lẫn vùng In/Out
+        # Nếu bật Forced Alignment: bỏ qua bước word_timestamps của STT cho cả file lẫn vùng In/Out
         use_forced_align = bool(getattr(options, "forced_alignment", False)) and samples is not None
-        explicit_non_latin = (options.language_code or "").lower() in _NON_LATIN_LANGS
+        explicit_unsupported_lang = (
+            bool(options.language_code) and not self._aligner_supports(None, options.language_code)
+        )
         aligner = None
-        if use_forced_align and not explicit_non_latin:
+        if use_forced_align and not explicit_unsupported_lang:
             try:
                 aligner = self._get_forced_aligner(options, on_progress=on_progress, cancel_event=cancel_event)
             except TranscriptionCancelled:
                 raise
             except Exception as ex:
-                logger.warning(f"  [FORCED ALIGN] Không nạp được model MMS-FA ({ex}), giữ mốc Whisper.")
+                logger.warning(f"  [FORCED ALIGN] Không nạp được module Aligner ({ex}), giữ mốc STT.")
 
         asr_opts = dataclasses.replace(options, word_timestamps=False) if (aligner is not None and not regions) else options
         already_aligned = False
         precomputed_group_flags: list[bool] | None = None
+        caps = self._engine_capabilities()
 
-        if keep_ms and asr_samples is not None:
+        if caps.needs_vad_chunking and asr_samples is not None and not keep_ms and not regions:
+            groups, duration = self._transcribe_vad_chunks(asr_samples, asr_opts, on_progress, cancel_event)
+        elif keep_ms and asr_samples is not None:
             keep_opts = asr_opts
             keep_aligner = aligner
             k1_s, k2_s = keep_ms[0] / 1000.0, keep_ms[1] / 1000.0
@@ -472,7 +577,7 @@ class SubtitleService:
                 )
                 if k_lang:
                     keep_opts = self.options_for_language(asr_opts, k_lang)
-                    if k_lang.lower() in _NON_LATIN_LANGS:
+                    if not self._aligner_supports(keep_aligner, k_lang):
                         keep_opts = dataclasses.replace(keep_opts, word_timestamps=True)
                         keep_aligner = None
                 elif k_mixed:
@@ -493,7 +598,7 @@ class SubtitleService:
                         keep_aligner is not None
                         and samples is not None
                         and g_segs
-                        and (g_lang or "").lower() not in _NON_LATIN_LANGS
+                        and self._aligner_supports(keep_aligner, g_lang)
                     ):
                         ov = [sg for sg in g_segs if sg.text and sg.text.strip() and sg.end >= k1_s - 0.5 and sg.start <= k2_s + 0.5]
                         if ov:
@@ -523,7 +628,7 @@ class SubtitleService:
             p_lang, mixed = self._probe_language(asr_samples, asr_opts, name, on_progress, cancel_event, path=path)
             if p_lang:
                 whole_opts = asr_opts
-                if p_lang.lower() in _NON_LATIN_LANGS:
+                if not self._aligner_supports(aligner, p_lang):
                     whole_opts = dataclasses.replace(asr_opts, word_timestamps=True)
                     aligner = None
                 groups, duration = self._transcribe_whole(asr_samples, whole_opts, p_lang, on_progress, cancel_event)
@@ -543,7 +648,7 @@ class SubtitleService:
             p_lang, _ = self._probe_language(asr_samples, asr_opts, name, on_progress, cancel_event, path=path)
             if p_lang in EN_TOLERANT_HOSTS:
                 whole_opts = asr_opts
-                if (p_lang or "").lower() in _NON_LATIN_LANGS:
+                if not self._aligner_supports(aligner, p_lang):
                     whole_opts = dataclasses.replace(asr_opts, word_timestamps=True)
                     aligner = None
                 groups, duration = self._transcribe_whole(asr_samples, whole_opts, p_lang, on_progress, cancel_event)
@@ -577,8 +682,8 @@ class SubtitleService:
                 new_flags = []
                 any_aligned = False
                 for segs, lang in groups:
-                    if (lang or "").lower() in _NON_LATIN_LANGS:
-                        # Giữ nguyên mốc Whisper DTW cho vùng phi-Latin (CJK/Thái/Nga/...)
+                    if not self._aligner_supports(aligner, lang):
+                        # Giữ nguyên mốc STT gốc cho ngôn ngữ ngoài phạm vi Aligner (CJK/Thái/Nga/...)
                         new_groups.append((segs, lang))
                         new_flags.append(False)
                     else:
@@ -603,7 +708,7 @@ class SubtitleService:
         # Cắt câu riêng từng vùng theo đúng ngôn ngữ của vùng (khoảng trắng/dấu câu tiếng Trung, Nhật khác tiếng Việt)
         chunks = []
         for (segments, language), grp_aligned in zip(groups, aligned_group_flags):
-            grp_is_mms = bool(grp_aligned and (language or "").lower() not in _NON_LATIN_LANGS)
+            grp_is_mms = bool(grp_aligned and self._aligner_supports(aligner, language))
             built = list(self._build_chunks(segments, language, options, pause_sec, envelope, is_forced_aligned=grp_is_mms))
             w_src = "mms" if grp_is_mms else "whisper"
             for ch in built:

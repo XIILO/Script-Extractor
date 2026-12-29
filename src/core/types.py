@@ -39,6 +39,7 @@ FORMATS = ["srt", "vtt", "txt", "json"]
 
 VAD_MODELS = {
     "Bộ lọc giọng nói AI (Tiêu chuẩn)": "firered",
+    "Silero VAD v5 (Siêu nhẹ CPU)": "silero",
 }
 
 PUNCTUATION_PROMPT_MAP = {
@@ -164,6 +165,10 @@ class ProcessingOptions:
     add_metadata: bool = False
     audio_normalization: bool = False
     forced_alignment: bool = True
+    stt_api_provider: str = ""
+    stt_api_base_url: str = ""
+    stt_api_model: str = ""
+    stt_api_key: str = ""
 
     whisper: WhisperOptions = field(default_factory=WhisperOptions)
 

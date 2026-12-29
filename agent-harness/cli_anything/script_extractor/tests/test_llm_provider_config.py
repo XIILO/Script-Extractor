@@ -189,11 +189,15 @@ def test_ai_settings_page_exposes_llm_provider_controls(tmp_path):
     before = _read_json(path)
     dlg = SystemSettingsDialog(None, ai_panel=None, start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
     try:
-        assert dlg.ai_type_stack.count() == 2
-        assert [dlg.seg_ai_type.group.button(i).text() for i in range(2)] == [
-            "Whisper (nhận dạng)",
+        assert dlg.ai_type_stack.count() == 4
+        assert [dlg.seg_ai_type.group.button(i).text() for i in range(4)] == [
+            "Nhận dạng (STT)",
+            "Lọc thoại (VAD)",
+            "Căn chỉnh (MMS)",
             "LLM / Trợ lý",
         ]
+        assert not hasattr(dlg, "txt_model_dir")
+        assert not hasattr(dlg, "_model_dir_card")
         assert dlg.cmb_llm_provider.findData("openai") >= 0
         assert dlg.cmb_llm_provider.findData("ollama") >= 0
         assert dlg.cmb_llm_provider.currentData() == "lm_studio"
@@ -217,12 +221,16 @@ def test_ai_settings_page_exposes_llm_provider_controls(tmp_path):
         assert data["model_name"] == "gpt-4o-mini"
         assert data["api_key"] == "test-ui-key"
 
+        dlg._switch_ai_type(3)
+        assert dlg.ai_type_stack.currentIndex() == 3
         dlg._switch_ai_type(1)
         assert dlg.ai_type_stack.currentIndex() == 1
-        assert dlg._model_dir_card.isHidden()
+        assert hasattr(dlg, "cmb_ai_vad_model") and hasattr(dlg, "btn_ai_vad_download")
+        dlg._switch_ai_type(2)
+        assert dlg.ai_type_stack.currentIndex() == 2
+        assert hasattr(dlg, "cmb_ai_aligner_model") and hasattr(dlg, "btn_ai_aligner_download")
         dlg._switch_ai_type(0)
         assert dlg.ai_type_stack.currentIndex() == 0
-        assert not dlg._model_dir_card.isHidden()
     finally:
         dlg.close()
         dlg.deleteLater()
@@ -1690,3 +1698,158 @@ def test_translate_new_track_keeps_timeline_duration_exact():
         studio.close()
         studio.deleteLater()
         app.processEvents()
+
+
+def test_llm_api_offline_auto_fallback_sync_and_stream(monkeypatch):
+    import json
+    import queue
+    import httpx
+    import pytest
+    from src.services import local_llm
+    from src.services.llm_api_service import LLMAPIService
+
+    # 1. Mock local_llm có sẵn model trên đĩa -> khởi động endpoint 127.0.0.1 giả lập
+    monkeypatch.setattr(local_llm, "is_available", lambda mid=None: True)
+    monkeypatch.setattr(local_llm, "ensure_running", lambda mid=None: ("http://127.0.0.1:59999/v1", "local-key"))
+
+    calls = []
+
+    class _Resp:
+        def __init__(self, status_code=200, json_data=None, lines=None):
+            self.status_code = status_code
+            self._json = json_data or {}
+            self._lines = lines or []
+            self.text = ""
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._json
+
+        def iter_lines(self):
+            return iter(self._lines)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            self.is_closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, **kwargs):
+            calls.append(("sync", url, kwargs.get("json")))
+            if "api.openai.com" in url:
+                raise httpx.ConnectError("Offline")
+            return _Resp(200, {"choices": [{"message": {"content": "Local sync OK"}}]})
+
+        def stream(self, method, url, **kwargs):
+            calls.append(("stream", url, kwargs.get("json")))
+            if "api.openai.com" in url:
+                raise httpx.ConnectError("Offline")
+            payload = "data: " + json.dumps({"choices": [{"delta": {"content": "Local stream OK"}}]})
+            return _Resp(200, lines=[payload, "data: [DONE]"])
+
+    monkeypatch.setattr(httpx, "Client", _Client)
+    LLMAPIService._sync_client = None
+
+    # Sync fallback
+    out = LLMAPIService.fetch_ai_sync(
+        "https://api.openai.com/v1", "sk-test", "gpt-4o-mini", "sys", "hello"
+    )
+    assert out == "Local sync OK"
+    assert calls[0][1].startswith("https://api.openai.com")
+    assert calls[1][1].startswith("http://127.0.0.1:59999")
+
+    # Stream fallback
+    q = queue.Queue()
+    LLMAPIService.fetch_ai_stream("https://api.openai.com/v1", "sk-test", "gpt-4o-mini", "hello", True, q)
+    tokens = []
+    while True:
+        item = q.get()
+        if item is None:
+            break
+        tokens.append(item)
+    assert "".join(tokens) == "Local stream OK"
+
+    # 2. Khi chưa tải model local -> giữ nguyên lỗi kết nối rõ ràng
+    monkeypatch.setattr(local_llm, "is_available", lambda mid=None: False)
+    LLMAPIService._sync_client = None
+    with pytest.raises(RuntimeError, match="Không kết nối được"):
+        LLMAPIService.fetch_ai_sync("https://api.openai.com/v1", "sk-test", "gpt-4o-mini", "sys", "hello")
+
+
+def test_probe_llm_and_stt_api_discover_models(monkeypatch):
+    import httpx
+    from src.engines import remote_speech_engine as rse
+    from src.services.llm_api_service import LLMAPIService
+
+    class _ProbeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _ProbeClient:
+        def __init__(self, timeout=None):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, headers=None):
+            if "11434" in url:
+                return _ProbeResp(200, {"data": [{"id": "qwen2.5:7b"}, {"id": "llama3.1"}]})
+            if "groq.com" in url:
+                return _ProbeResp(200, {"data": [{"id": "llama-3.3-70b"}, {"id": "whisper-large-v3-turbo"}]})
+            if "deepgram.com" in url:
+                return _ProbeResp(403, {})
+            return _ProbeResp(401, {})
+
+    monkeypatch.setattr(httpx, "Client", _ProbeClient)
+
+    ok_ol, _msg_ol, mods_ol = LLMAPIService.probe_llm_api_connection(
+        provider_id="ollama",
+        base_url="http://localhost:11434/v1",
+        model_name="llama3.1",
+        api_key="",
+    )
+    assert ok_ol is True and mods_ol == ["qwen2.5:7b", "llama3.1"]
+
+    ok_gq, _msg_gq, mods_gq = rse.probe_stt_api_connection(
+        provider_id="groq",
+        base_url="https://api.groq.com/openai/v1",
+        model_name="whisper-large-v3-turbo",
+        api_key="gsk-ok",
+    )
+    assert ok_gq is True and mods_gq == ["whisper-large-v3-turbo"]
+
+    ok_dg, msg_dg, _mods_dg = rse.probe_stt_api_connection(
+        provider_id="deepgram",
+        base_url="https://api.deepgram.com/v1",
+        model_name="nova-3",
+        api_key="dg-scoped",
+    )
+    assert ok_dg is False and "403" in msg_dg
+
+    ok_gem, _msg_gem, _mods_gem = LLMAPIService.probe_llm_api_connection(
+        provider_id="gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        model_name="gemini-2.5-flash",
+        api_key="AIza-bad",
+    )
+    assert ok_gem is False

@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 import os
 import gc
+import threading
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import Callable, Iterable, Any
+from typing import Callable, Iterable, Any, Sequence
 
 try:
     import ctranslate2  # pyright: ignore[reportMissingImports]
@@ -15,6 +17,7 @@ from src.core.types import (
     TranscriptionSegment,
     TranscriptionInfo
 )
+from src.core.utils import clean_unicode_path
 from src.core.config_rules import (
     CPU_COMPUTE_OPTIONS,
     GPU_COMPUTE_OPTIONS,
@@ -32,6 +35,22 @@ class TranscriptionCancelled(Exception):
     """Người dùng hủy giữa chừng: kết quả dở dang không được coi là thành công (tránh ghi đè phụ đề cũ)."""
 
 
+@dataclass(frozen=True)
+class EngineCapabilities:
+    """Khai báo năng lực của một STT engine để tầng điều phối và UI tự động thích ứng."""
+    provides_word_timestamps: bool = False
+    supports_language_probe: bool = False
+    supports_language_regions: bool = False
+    needs_vad_chunking: bool = False
+    supports_non_latin_words: bool = True
+    supports_compute_type: bool = False
+    supports_beam_decoding: bool = False
+    supports_initial_prompt: bool = False
+    supports_gpu_acceleration: bool = True
+    always_uses_cpu_threads: bool = False
+    runtime_label: str = ""
+
+
 class BaseSpeechEngine(ABC):
     """
     Giao kèo trừu tượng cho mọi Speech-to-Text Engine mà SubtitleService điều phối (đăng ký ở model_manager.ENGINE_SPECS).
@@ -42,6 +61,8 @@ class BaseSpeechEngine(ABC):
     - `transcribe` phải ném TranscriptionCancelled khi cancel_event được đặt, không trả kết quả dở dang.
     - Thư viện nặng thì import trong hàm nạp model, không import ở đầu tệp (giữ app mở nhanh).
     """
+
+    capabilities: EngineCapabilities = EngineCapabilities()
 
     @abstractmethod
     def transcribe(
@@ -126,3 +147,86 @@ class BaseCTranslate2Engine(BaseSpeechEngine):
             self._model = None
             gc.collect()
         self._last_config = None
+
+
+class BaseOnnxEngine(BaseSpeechEngine):
+    """Phần dùng chung cho các STT engine chạy trên ONNX Runtime (nhẹ, tối ưu CPU)."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._session: Any = None
+        self._loaded_dir: str = ""
+
+    @staticmethod
+    def validate_model_files(model_dir: str, required_files: Sequence[str]) -> str:
+        """Kiểm tra thư mục model ONNX tồn tại và đủ các tệp bắt buộc (hỗ trợ Unicode/khoảng trắng)."""
+        norm_dir = os.path.normpath(clean_unicode_path(model_dir)) if model_dir else ""
+        if not norm_dir or not os.path.isdir(norm_dir):
+            raise FileNotFoundError(f"Đường dẫn model ONNX không hợp lệ: '{model_dir}'")
+        missing = [f for f in required_files if not os.path.isfile(os.path.join(norm_dir, f))]
+        if missing:
+            raise FileNotFoundError(f"Thiếu tệp model ONNX ({', '.join(missing)}) tại: '{norm_dir}'")
+        return norm_dir
+
+    def release(self) -> None:
+        """Giải phóng session ONNX và dọn bộ nhớ."""
+        with self._lock:
+            if self._session is not None:
+                self._session = None
+                gc.collect()
+            self._loaded_dir = ""
+
+
+class BaseVadEngine(ABC):
+    """Giao kèo trừu tượng cho mọi module Voice Activity Detection (VAD) cắm-rút."""
+
+    @abstractmethod
+    def detect_speech_timestamps(
+        self,
+        audio_f32: Any,
+        threshold: float = 0.40,
+        min_silence_duration_ms: int = 500,
+        speech_pad_ms: int = 300,
+        min_speech_duration_ms: int = 200,
+        smooth_window_size: int = 5,
+        model_dir: str | None = None,
+        on_progress: Callable[[str, float | None], None] | None = None,
+    ) -> list[tuple[float, float]]:
+        """Phát hiện danh sách đoạn thoại [(start_sec, end_sec), ...] trên PCM float32 16kHz."""
+
+    @abstractmethod
+    def release(self) -> None:
+        """Giải phóng tài nguyên model VAD."""
+
+
+class BaseForcedAligner(ABC):
+    """Giao kèo trừu tượng cho mọi module căn chỉnh mốc từ (Forced Alignment)."""
+
+    @classmethod
+    def supports_language_code(cls, language: str | None) -> bool:
+        """Kiểm tra nhanh theo mã ngôn ngữ trước khi cần nạp/tải model."""
+        return True
+
+    def supports_language(self, language: str | None, text: str = "") -> bool:
+        """Kiểm tra xem aligner có hỗ trợ ngôn ngữ/văn bản này không."""
+        if not self.supports_language_code(language):
+            return False
+        if text:
+            return self.is_alignable_text(text)
+        return True
+
+    def is_alignable_text(self, text: str) -> bool:
+        """True nếu đoạn văn bản phù hợp để căn chỉnh bằng aligner này."""
+        return bool(text and text.strip())
+
+    @abstractmethod
+    def align_segments(self, audio_16k: Any, segments: list[Any]) -> list[Any]:
+        """Căn chỉnh mốc từng từ cho danh sách TranscriptionSegment."""
+
+    @abstractmethod
+    def align_blocks(self, audio_16k: Any, blocks: list[Any]) -> list[Any]:
+        """Căn chỉnh mốc từng từ cho danh sách SubtitleBlock."""
+
+    def release(self) -> None:
+        """Giải phóng session/cache của aligner (tùy chọn)."""
+        return None

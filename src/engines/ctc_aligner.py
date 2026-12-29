@@ -23,6 +23,8 @@ import numpy as np
 from src.core.logger import logger
 from src.core.types import SubtitleBlock, TranscriptionSegment, Word
 from src.core.utils import physical_cpu_cores
+from src.engines.base_engine import BaseForcedAligner
+from src.engines import ort_providers
 from src.processors.acoustic_aligner import block_tokens
 from src.processors.romanizer import is_romanizable_char, romanize_to_ascii
 
@@ -30,6 +32,7 @@ SAMPLE_RATE = 16000
 MODEL_FILENAME = "model_uint8.onnx"
 VOCAB_FILENAME = "vocab.json"
 SPECIAL_TOKENS = {"<blank>", "<pad>", "</s>", "<unk>"}
+NON_LATIN_LANGS = frozenset({"zh", "ja", "ko", "yue", "th", "lo", "my", "km", "ar", "ru", "uk", "he", "hi"})
 
 # Wildcard (<*>) log-prob cho CTC Viterbi (chuẩn bài báo Meta MMS-FA / Torchaudio):
 # - Đầu/cuối cửa sổ (-1.5): hấp thụ tiếng cười / hít thở / nhạc dạo mà không kéo lệch biên từ đầu/cuối.
@@ -220,20 +223,52 @@ MMS_FA_FILES: Tuple[Tuple[str, str, str, int], ...] = (
 )
 
 
-class CTCForcedAligner:
+class CTCForcedAligner(BaseForcedAligner):
     """Căn chỉnh mốc từ bằng CTC Viterbi trên ONNX Runtime."""
 
     _session_lock = threading.Lock()
     _download_lock = threading.Lock()
     _session_cache: Dict[Tuple[str, int], Tuple[object, str, Dict[str, int], int]] = {}
+    _session_refs: Dict[Tuple[str, int], int] = {}
 
     def __init__(self, model_dir: str, cpu_threads: int = 0):
         self.model_dir = os.path.abspath(model_dir)
         # 0 = tự lấy số nhân vật lý thật, tối ưu cho model_uint8.onnx thuần CPU (SIMD AVX2/VNNI)
         self.cpu_threads = max(1, int(cpu_threads or physical_cpu_cores()))
+        self._released = False
         self._session, self._input_name, self._vocab, self._blank_id = self._get_or_load(
             self.model_dir, self.cpu_threads
         )
+
+    @classmethod
+    def supports_language_code(cls, language: str | None) -> bool:
+        """MMS-FA chỉ hỗ trợ tập chữ Latin/chuyển tự; nhóm phi-Latin (CJK/Thái/Nga/...) giữ mốc gốc."""
+        return (language or "").strip().lower() not in NON_LATIN_LANGS
+
+    def release(self) -> None:
+        """Giải phóng tham chiếu phiên ONNX; xóa khỏi cache khi không còn thực thể nào giữ."""
+        if getattr(self, "_released", False):
+            return
+        self._released = True
+        model_dir = getattr(self, "model_dir", None)
+        cpu_threads = getattr(self, "cpu_threads", None)
+        with self._session_lock:
+            if model_dir is not None and cpu_threads is not None:
+                key = (model_dir, int(cpu_threads))
+                rem = max(0, self._session_refs.get(key, 1) - 1)
+                if rem == 0:
+                    self._session_refs.pop(key, None)
+                    self._session_cache.pop(key, None)
+                else:
+                    self._session_refs[key] = rem
+            self._session = None
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        """Xóa toàn bộ session cached của MMS-FA."""
+        with cls._session_lock:
+            cls._session_cache.clear()
+            cls._session_refs.clear()
 
     @staticmethod
     def default_model_dir(models_root: str) -> str:
@@ -338,9 +373,8 @@ class CTCForcedAligner:
         with cls._session_lock:
             cached = cls._session_cache.get(cache_key)
             if cached is not None:
+                cls._session_refs[cache_key] = cls._session_refs.get(cache_key, 0) + 1
                 return cached
-
-            import onnxruntime as ort
 
             model_path = os.path.join(model_dir, MODEL_FILENAME)
             vocab_path = os.path.join(model_dir, VOCAB_FILENAME)
@@ -355,21 +389,12 @@ class CTCForcedAligner:
             # model_uint8.onnx là mô hình lượng tử hoá động INT8/UINT8 (DynamicQuantizeLinear + MatMulInteger/ConvInteger):
             # chạy trên GPU (CUDA/DirectML) sẽ bị cắt đồ thị thành hàng trăm mảnh CPU<->GPU và copy qua PCIe liên tục.
             # Chạy thuần CPUExecutionProvider với ORT_SEQUENTIAL + Memory Arena + SIMD nhân vật lý cho tốc độ nạp và suy luận nhanh nhất.
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = int(cpu_threads)
-            opts.inter_op_num_threads = 1
-            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-            opts.enable_cpu_mem_arena = True
-            opts.enable_mem_pattern = True
-            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            try:
-                opts.add_session_config_entry("session.intra_op.allow_spinning", "1")
-            except Exception:
-                pass
+            opts = ort_providers.build_onnx_session_options(cpu_threads=cpu_threads, allow_spinning=True)
 
             t0 = time.perf_counter()
-            from src.engines.ort_providers import create_ort_session
-            sess, active_prov = create_ort_session(model_path, sess_options=opts, prefer_gpu=False, tag="CTCAligner")
+            sess, active_prov = ort_providers.create_ort_session(
+                model_path, sess_options=opts, prefer_gpu=False, tag="CTCAligner"
+            )
             input_name = sess.get_inputs()[0].name
             logger.info(
                 f"[CTCAligner] Đã nạp '{MODEL_FILENAME}' thuần CPU ({active_prov}, threads={cpu_threads}) "
@@ -378,6 +403,7 @@ class CTCForcedAligner:
 
             entry = (sess, input_name, vocab, blank_id)
             cls._session_cache[cache_key] = entry
+            cls._session_refs[cache_key] = cls._session_refs.get(cache_key, 0) + 1
             return entry
 
     def _normalize_word(self, word: str, *, is_vi: bool = True) -> str:

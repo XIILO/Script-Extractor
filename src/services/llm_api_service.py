@@ -26,49 +26,64 @@ LLM_PROVIDERS = (
     {
         "id": BUILTIN_PROVIDER_ID, "label": "Tích hợp sẵn (Gemma 4 E2B)",
         "base_url": BUILTIN_BASE_URL, "default_model": "gemma-4-e2b",
-        "requires_key": False, "is_local": True,
+        "models": ("gemma-4-e2b",),
+        "requires_key": False, "is_local": True, "show_url": False,
         "hint": "Chạy ngay trên máy, không cần LM Studio. Lần gọi đầu mất vài giây để nạp model; tự tắt sau 5 phút không dùng.",
     },
     {
         "id": "lm_studio", "label": "LM Studio (tự host)",
         "base_url": "http://localhost:1234/v1", "default_model": "local-model",
-        "requires_key": False, "is_local": True,
-        "hint": "Chạy server cục bộ trong LM Studio. API key có thể để trống.",
+        "models": ("local-model",),
+        "requires_key": False, "is_local": True, "show_url": True,
+        "hint": "Chạy server cục bộ trong LM Studio. Bấm Kiểm tra kết nối để nạp nhanh model đang mở.",
     },
     {
         "id": "ollama", "label": "Ollama (tự host)",
         "base_url": "http://localhost:11434/v1", "default_model": "llama3.1",
-        "requires_key": False, "is_local": True,
-        "hint": "Chạy 'ollama serve' (hoặc Ollama Desktop). API key có thể để trống.",
+        "models": ("llama3.1", "qwen2.5:7b", "gemma2:9b"),
+        "requires_key": False, "is_local": True, "show_url": True,
+        "hint": "Chạy 'ollama serve' (hoặc Ollama Desktop). Bấm Kiểm tra kết nối để nạp danh sách model đã kéo.",
     },
     {
         "id": "openai", "label": "OpenAI (API key)",
         "base_url": "https://api.openai.com/v1", "default_model": "gpt-4o-mini",
-        "requires_key": True, "is_local": False,
+        "models": ("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"),
+        "requires_key": True, "is_local": False, "show_url": False,
         "hint": "Dùng API key lấy từ platform.openai.com.",
+    },
+    {
+        "id": "gemini", "label": "Google Gemini (API key)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "default_model": "gemini-2.5-flash",
+        "models": ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"),
+        "requires_key": True, "is_local": False, "show_url": False,
+        "hint": "Dùng API key miễn phí/trả phí từ Google AI Studio (aistudio.google.com).",
     },
     {
         "id": "openrouter", "label": "OpenRouter (API key)",
         "base_url": "https://openrouter.ai/api/v1", "default_model": "openai/gpt-4o-mini",
-        "requires_key": True, "is_local": False,
+        "models": ("openai/gpt-4o-mini", "google/gemini-2.5-flash", "anthropic/claude-3.5-sonnet"),
+        "requires_key": True, "is_local": False, "show_url": False,
         "hint": "Dùng API key OpenRouter; tên model có dạng vendor/model.",
     },
     {
         "id": "deepseek", "label": "DeepSeek (API key)",
         "base_url": "https://api.deepseek.com/v1", "default_model": "deepseek-chat",
-        "requires_key": True, "is_local": False,
+        "models": ("deepseek-chat", "deepseek-reasoner"),
+        "requires_key": True, "is_local": False, "show_url": False,
         "hint": "Dùng API key DeepSeek.",
     },
     {
         "id": "groq", "label": "Groq (API key)",
         "base_url": "https://api.groq.com/openai/v1", "default_model": "llama-3.3-70b-versatile",
-        "requires_key": True, "is_local": False,
+        "models": ("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen-qwq-32b"),
+        "requires_key": True, "is_local": False, "show_url": False,
         "hint": "Dùng API key Groq.",
     },
     {
         "id": "custom", "label": "Tùy chỉnh",
         "base_url": "", "default_model": "",
-        "requires_key": False, "is_local": False,
+        "models": (),
+        "requires_key": False, "is_local": False, "show_url": True,
         "hint": "Nhập Base URL của máy chủ OpenAI-compatible bất kỳ; API key nếu máy chủ yêu cầu.",
     },
 )
@@ -114,6 +129,8 @@ class LLMAPIService:
             return "ollama"
         if "api.openai.com" in low:
             return "openai"
+        if "generativelanguage.googleapis.com" in low:
+            return "gemini"
         if "openrouter.ai" in low:
             return "openrouter"
         if "api.deepseek.com" in low:
@@ -256,6 +273,7 @@ class LLMAPIService:
         Gửi Request HTTP và đẩy từng chữ (token) nhận được vào Queue để UI đọc.
         Hỗ trợ cờ cancel_event để đóng kết nối Socket ngay lập tức khi người dùng hủy.
         """
+        is_builtin_local = str(base_url or "").strip().lower().startswith(BUILTIN_BASE_URL)
         if not LLMAPIService.is_available():
             token_queue.put("\n❌ Thư viện 'httpx' chưa được cài đặt trong môi trường Python.")
             token_queue.put(None)
@@ -268,16 +286,8 @@ class LLMAPIService:
             token_queue.put(None)
             return
 
-        # Chuẩn hóa Endpoint
-        endpoint = base_url.rstrip("/")
-        if not endpoint.endswith("/chat/completions"):
-            endpoint += "/chat/completions"
-
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            # Server local (LM Studio/Ollama) không cần key; "Bearer " rỗng bị vài proxy từ chối
-            headers["Authorization"] = f"Bearer {api_key}"
-        
+        endpoint = LLMAPIService._chat_endpoint(base_url)
+        headers = LLMAPIService._build_headers(api_key)
         if is_replace_mode:
             system_instruction = (
                 "Bạn là công cụ chỉnh sửa văn bản trực tiếp. "
@@ -291,49 +301,226 @@ class LLMAPIService:
             "model": model_name,
             "messages": [
                 {"role": "system", "content": system_instruction},
-                {"role": "user", "content": user_prompt}
+                {"role": "user", "content": user_prompt},
             ],
             "temperature": 0.3 if is_replace_mode else 0.7,
-            "stream": True
+            "stream": True,
         }
+        if is_builtin_local:
+            payload["cache_prompt"] = True
 
-        timeout_settings = httpx.Timeout(connect=10.0, read=60.0, write=20.0, pool=10.0)
+        read_timeout = BUILTIN_TIMEOUT_SEC if is_builtin_local else 60.0
+        timeout_settings = httpx.Timeout(connect=10.0, read=read_timeout, write=20.0, pool=10.0)
+        emitted_any = False
 
         try:
-            with httpx.Client(timeout=timeout_settings) as client:
-                with client.stream("POST", endpoint, headers=headers, json=payload) as response:
-                    response.raise_for_status()
-                    
-                    for line in response.iter_lines():
-                        if cancel_event and cancel_event.is_set():
-                            logger.info("🛑 Đã ngắt kết nối AI stream theo yêu cầu.")
-                            break
-                        if not line: continue
-                        if line.startswith("data: "):
-                            data_str = line[6:].strip()
-                            if data_str == "[DONE]": break
-                            try:
-                                data_json = json.loads(data_str)
-                                delta = data_json.get("choices", [{}])[0].get("delta", {})
-                                content_chunk = delta.get("content", "")
-                                if content_chunk:
-                                    token_queue.put(content_chunk)
-                            except json.JSONDecodeError:
-                                pass
-                            except Exception as e:
-                                logger.warning(f"Lỗi bóc tách JSON chunk: {e}")
-
-        except httpx.TimeoutException:
-            token_queue.put("\n❌ Máy chủ AI không phản hồi (Quá thời gian kết nối).")
+            emitted_any = LLMAPIService._stream_chat_completions(
+                endpoint, headers, payload, timeout_settings, token_queue, cancel_event
+            )
+        except (httpx.TimeoutException, httpx.RequestError) as exc:
+            fallback_done = False
+            if (
+                not is_builtin_local
+                and not emitted_any
+                and not (cancel_event and cancel_event.is_set())
+            ):
+                fb = LLMAPIService._resolve_local_fallback_endpoint()
+                if fb is not None:
+                    fb_url, fb_key, fb_model = fb
+                    LLMAPIService._notify_offline_fallback(
+                        f"Mất kết nối AI API — tự động chuyển sang LLM cục bộ ({fb_model})."
+                    )
+                    fb_payload = dict(payload)
+                    fb_payload["model"] = fb_model
+                    fb_payload["cache_prompt"] = True
+                    fb_timeout = httpx.Timeout(connect=10.0, read=BUILTIN_TIMEOUT_SEC, write=20.0, pool=10.0)
+                    try:
+                        LLMAPIService._stream_chat_completions(
+                            LLMAPIService._chat_endpoint(fb_url),
+                            LLMAPIService._build_headers(fb_key),
+                            fb_payload,
+                            fb_timeout,
+                            token_queue,
+                            cancel_event,
+                        )
+                        fallback_done = True
+                    except Exception as fb_ex:
+                        token_queue.put(f"\n❌ Kết nối API thất bại và fallback local lỗi: {fb_ex}")
+                        fallback_done = True
+            if not fallback_done:
+                if isinstance(exc, httpx.TimeoutException):
+                    token_queue.put("\n❌ Máy chủ AI không phản hồi (Quá thời gian kết nối).")
+                else:
+                    token_queue.put(f"\n❌ Kết nối API thất bại: {str(exc)}")
         except httpx.HTTPStatusError as exc:
             token_queue.put(f"\n❌ Lỗi phản hồi HTTP {exc.response.status_code}: {exc.response.text}")
-        except httpx.RequestError as exc:
-            token_queue.put(f"\n❌ Kết nối API thất bại: {str(exc)}")
         except Exception as ex:
             token_queue.put(f"\n❌ Sự cố ngoài dự kiến ở luồng AI: {str(ex)}")
             logger.error(f"Stream Error: {str(ex)}")
         finally:
             token_queue.put(None)
+
+    @staticmethod
+    def _chat_endpoint(base_url: str) -> str:
+        endpoint = str(base_url or "").strip().rstrip("/")
+        if endpoint and not endpoint.endswith("/chat/completions"):
+            endpoint += "/chat/completions"
+        return endpoint
+
+    @staticmethod
+    def _build_headers(api_key: str) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if api_key and api_key.strip():
+            # Server local (LM Studio/Ollama) không cần key; "Bearer " rỗng bị vài proxy từ chối
+            headers["Authorization"] = f"Bearer {api_key.strip()}"
+        return headers
+
+    @staticmethod
+    def _notify_offline_fallback(message: str) -> None:
+        logger.warning(f"[LLM-Fallback] {message}")
+        try:
+            from src.core.event_bus import event_bus
+            event_bus.notify.emit("warning", message, 4500)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _pick_local_fallback_llm_id() -> Optional[str]:
+        """Chọn model LLM cục bộ đã tải sẵn trên đĩa (không tự tải mạng khi đang offline)."""
+        try:
+            from src.core.system_settings import SystemSettingsManager
+            from src.services import local_llm
+        except Exception:
+            return None
+
+        preferred = None
+        try:
+            preferred = str(getattr(SystemSettingsManager().settings, "translate_builtin_model", "") or "").strip()
+        except Exception:
+            preferred = None
+        if preferred and local_llm.is_available(preferred):
+            return local_llm.resolve_model_id(preferred)
+        for spec in local_llm.list_builtin_models():
+            mid = spec.get("id")
+            if mid and local_llm.is_available(mid):
+                return mid
+        return None
+
+    @staticmethod
+    def _resolve_local_fallback_endpoint() -> Optional[tuple[str, str, str]]:
+        """Khởi động LLM cục bộ dự phòng nếu đã có đủ file trên máy."""
+        model_id = LLMAPIService._pick_local_fallback_llm_id()
+        if not model_id:
+            return None
+        try:
+            from src.services import local_llm
+            fb_url, fb_key = local_llm.ensure_running(model_id)
+            return fb_url, fb_key, model_id
+        except Exception as ex:
+            logger.warning(f"[LLM-Fallback] Không khởi động được LLM cục bộ ({model_id}): {ex}")
+            return None
+
+    @staticmethod
+    def _stream_chat_completions(
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict,
+        timeout_settings: "httpx.Timeout",
+        token_queue: queue.Queue,
+        cancel_event: Optional[threading.Event],
+    ) -> bool:
+        emitted_any = False
+        with httpx.Client(timeout=timeout_settings) as client:
+            with client.stream("POST", endpoint, headers=headers, json=payload) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if cancel_event and cancel_event.is_set():
+                        logger.info("🛑 Đã ngắt kết nối AI stream theo yêu cầu.")
+                        break
+                    if not line or not line.startswith("data: "):
+                        continue
+                    data_str = line[6:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        data_json = json.loads(data_str)
+                        delta = data_json.get("choices", [{}])[0].get("delta", {})
+                        content_chunk = delta.get("content", "")
+                        if content_chunk:
+                            emitted_any = True
+                            token_queue.put(content_chunk)
+                    except json.JSONDecodeError:
+                        pass
+                    except Exception as e:
+                        logger.warning(f"Lỗi bóc tách JSON chunk: {e}")
+        return emitted_any
+
+    @staticmethod
+    def _post_chat_completions(
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict,
+        timeout_cfg: "httpx.Timeout",
+    ) -> str:
+        client = getattr(LLMAPIService, "_sync_client", None)
+        if client is None or getattr(client, "is_closed", True):
+            client = httpx.Client()
+            LLMAPIService._sync_client = client
+        resp = client.post(endpoint, headers=headers, json=payload, timeout=timeout_cfg)
+        resp.raise_for_status()
+        data = resp.json()
+        return str(data["choices"][0]["message"]["content"])
+
+    @staticmethod
+    def probe_llm_api_connection(
+        *,
+        provider_id: str,
+        base_url: str,
+        model_name: str,
+        api_key: str,
+        timeout: float = 10.0,
+    ) -> tuple[bool, str, list[str]]:
+        """Kiểm tra kết nối & xác thực tới LLM API; trả (ok, thông báo, danh sách model từ /models)."""
+        if not LLMAPIService.is_available():
+            return False, "Thiếu thư viện httpx trong môi trường.", []
+        url = str(base_url or "").strip().rstrip("/")
+        if not url.lower().startswith(("http://", "https://")):
+            return False, "Base URL không hợp lệ.", []
+        if not str(model_name or "").strip():
+            return False, "Chưa nhập hoặc chọn tên model.", []
+        preset = LLMAPIService.get_llm_provider(provider_id)
+        if preset.get("requires_key") and not str(api_key or "").strip():
+            return False, f"Thiếu API key cho {preset['label']}.", []
+
+        headers = LLMAPIService._build_headers(api_key)
+        probe_url = f"{url}/models"
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                resp = client.get(probe_url, headers=headers)
+            if resp.status_code in (200, 204):
+                discovered: list[str] = []
+                if resp.status_code == 200:
+                    try:
+                        raw_models = (resp.json() or {}).get("data") or []
+                        discovered = [
+                            str(item.get("id") or "").strip()
+                            for item in raw_models
+                            if isinstance(item, dict) and str(item.get("id") or "").strip()
+                        ]
+                    except Exception:
+                        discovered = []
+                if not discovered:
+                    discovered = list(preset.get("models") or ())
+                return True, f"Kết nối thành công tới {preset['label']}.", discovered
+            if resp.status_code in (401, 403):
+                return False, f"Xác thực thất bại (HTTP {resp.status_code}): kiểm tra lại API key.", []
+            if resp.status_code == 404 and not preset.get("requires_key"):
+                return True, f"Máy chủ phản hồi ({preset['label']}).", list(preset.get("models") or ())
+            return False, f"Máy chủ trả về HTTP {resp.status_code}.", []
+        except Exception as ex:
+            if preset.get("is_local"):
+                return False, f"Không kết nối được {preset['label']} ({url}) — hãy chắc chắn server đang chạy.", []
+            return False, f"Không kết nối được: {ex}", []
 
     @staticmethod
     def fetch_ai_sync(
@@ -352,16 +539,11 @@ class LLMAPIService:
         if is_builtin_local:
             timeout_sec = max(timeout_sec, BUILTIN_TIMEOUT_SEC)
         base_url, api_key = LLMAPIService._resolve_endpoint(base_url, api_key)
-        endpoint = base_url.strip().rstrip("/")
+        endpoint = LLMAPIService._chat_endpoint(base_url)
         if not endpoint:
             raise RuntimeError("Chưa cấu hình Base URL cho AI Chat API.")
-        if not endpoint.endswith("/chat/completions"):
-            endpoint += "/chat/completions"
 
-        headers = {"Content-Type": "application/json"}
-        if api_key and api_key.strip():
-            headers["Authorization"] = f"Bearer {api_key.strip()}"
-
+        headers = LLMAPIService._build_headers(api_key)
         payload = {
             "model": (model_name or "local-model").strip(),
             "messages": [
@@ -375,17 +557,32 @@ class LLMAPIService:
             payload["cache_prompt"] = True
         timeout_cfg = httpx.Timeout(connect=10.0, read=timeout_sec, write=20.0, pool=10.0)
         try:
-            client = getattr(LLMAPIService, "_sync_client", None)
-            if client is None or getattr(client, "is_closed", True):
-                client = httpx.Client()
-                LLMAPIService._sync_client = client
-            resp = client.post(endpoint, headers=headers, json=payload, timeout=timeout_cfg)
-            resp.raise_for_status()
-            data = resp.json()
-            return str(data["choices"][0]["message"]["content"])
-        except httpx.TimeoutException as ex:
-            raise RuntimeError("Máy chủ AI không phản hồi kịp (quá thời gian kết nối).") from ex
+            return LLMAPIService._post_chat_completions(endpoint, headers, payload, timeout_cfg)
         except httpx.HTTPStatusError as ex:
             raise RuntimeError(f"Lỗi HTTP {ex.response.status_code} từ AI API.") from ex
-        except httpx.RequestError as ex:
+        except (httpx.TimeoutException, httpx.RequestError) as ex:
+            if not is_builtin_local:
+                fb = LLMAPIService._resolve_local_fallback_endpoint()
+                if fb is not None:
+                    fb_url, fb_key, fb_model = fb
+                    LLMAPIService._notify_offline_fallback(
+                        f"Mất kết nối AI API — tự động chuyển sang LLM cục bộ ({fb_model})."
+                    )
+                    fb_payload = dict(payload)
+                    fb_payload["model"] = fb_model
+                    fb_payload["cache_prompt"] = True
+                    fb_timeout = httpx.Timeout(connect=10.0, read=max(timeout_sec, BUILTIN_TIMEOUT_SEC), write=20.0, pool=10.0)
+                    try:
+                        return LLMAPIService._post_chat_completions(
+                            LLMAPIService._chat_endpoint(fb_url),
+                            LLMAPIService._build_headers(fb_key),
+                            fb_payload,
+                            fb_timeout,
+                        )
+                    except Exception as fb_ex:
+                        raise RuntimeError(
+                            f"Mất kết nối AI API và fallback sang LLM cục bộ thất bại: {fb_ex}"
+                        ) from fb_ex
+            if isinstance(ex, httpx.TimeoutException):
+                raise RuntimeError("Máy chủ AI không phản hồi kịp (quá thời gian kết nối).") from ex
             raise RuntimeError(f"Không kết nối được tới AI API: {ex}") from ex

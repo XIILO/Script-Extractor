@@ -132,3 +132,981 @@ def test_hybrid_use_llm_settings_ui_and_summary_roundtrip(tmp_path):
     finally:
         mgr.config_path = orig_path
         mgr.settings = orig_settings
+
+
+def test_onnx_cpu_session_options_and_engine_spec_matcher(tmp_path):
+    import os
+    import onnxruntime as ort
+    from src.engines.model_manager import EngineSpec
+    from src.engines.ort_providers import build_onnx_session_options
+
+    opts = build_onnx_session_options(cpu_threads=6, max_threads=2, allow_spinning=False)
+    assert opts.intra_op_num_threads == 2
+    assert opts.inter_op_num_threads == 1
+    assert opts.execution_mode == ort.ExecutionMode.ORT_SEQUENTIAL
+    assert opts.graph_optimization_level == ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+    vn_dir = tmp_path / "Thư mục model ONNX"
+    vn_dir.mkdir()
+    (vn_dir / "model_int8.onnx").write_bytes(b"onnx")
+    (vn_dir / "tokens.txt").write_text("a\n", encoding="utf-8")
+
+    spec = EngineSpec(
+        "OnnxTest",
+        "onnx_test",
+        "unused.bin",
+        lambda: None,
+        matcher=lambda d: os.path.isfile(os.path.join(d, "model_int8.onnx")) and os.path.isfile(os.path.join(d, "tokens.txt")),
+    )
+    assert spec.matches_dir(str(vn_dir)) is True
+
+
+def test_vad_and_aligner_managers_modular_injection_and_release():
+    import numpy as np
+    from src.core.types import ProcessingOptions
+    from src.engines.base_engine import BaseForcedAligner, BaseVadEngine
+    from src.engines.ctc_aligner import CTCForcedAligner
+    from src.engines.model_manager import AlignerManager, VadManager
+    from src.engines.whisper_engine import WhisperEngine
+
+    assert AlignerManager.supports_language(language="vi") is True
+    assert AlignerManager.supports_language(language="ja") is False
+    assert CTCForcedAligner.supports_language_code("en") is True
+    assert CTCForcedAligner.supports_language_code("zh") is False
+
+    released = {"vad": 0, "aligner": 0}
+
+    class _FakeVad(BaseVadEngine):
+        def detect_speech_timestamps(self, audio_f32, **_kwargs):
+            return [(0.5, 1.5)]
+
+        def release(self):
+            released["vad"] += 1
+
+    fake_vad = _FakeVad()
+    whisper = WhisperEngine(vad_engine=fake_vad)
+    intervals = whisper._detect_vad_intervals(np.zeros(32000, dtype=np.float32), ProcessingOptions(), lambda *_a: None)
+    assert intervals == [(0.5, 1.5)]
+
+    vm = VadManager()
+    vm._vad = fake_vad
+    vm._vad_key = ("firered", True)
+    assert vm.get_vad() is fake_vad
+    vm.release()
+    assert released["vad"] == 1
+
+    class _FakeAligner(BaseForcedAligner):
+        def align_segments(self, audio_16k, segments):
+            return segments
+
+        def align_blocks(self, audio_16k, blocks):
+            return blocks
+
+        def release(self):
+            released["aligner"] += 1
+
+    am = AlignerManager()
+    am._aligner = _FakeAligner()
+    am._aligner_key = ("mms_fa", "root", 0)
+    am.release()
+    assert released["aligner"] == 1
+
+    # Kiểm tra refcount cache của CTCForcedAligner khi giải phóng an toàn
+    CTCForcedAligner.clear_cache()
+    key = ("C:\\temp\\Thư mục ảo", 2)
+    CTCForcedAligner._session_cache[key] = ("sess", "input", {}, 0)
+    CTCForcedAligner._session_refs[key] = 2
+    a1 = CTCForcedAligner.__new__(CTCForcedAligner)
+    a1.model_dir, a1.cpu_threads, a1._released = key[0], key[1], False
+    a2 = CTCForcedAligner.__new__(CTCForcedAligner)
+    a2.model_dir, a2.cpu_threads, a2._released = key[0], key[1], False
+    a1.release()
+    assert key in CTCForcedAligner._session_cache
+    a2.release()
+    assert key not in CTCForcedAligner._session_cache
+
+
+def test_subtitle_service_delegates_vad_and_aligner_managers(tmp_path, monkeypatch):
+    import numpy as np
+    from src.core.types import ProcessingOptions, TranscriptionInfo, TranscriptionSegment, Word
+    from src.engines.base_engine import BaseForcedAligner, BaseSpeechEngine, BaseVadEngine
+    from src.processors.chunk_builder import ChunkBuilder
+    from src.services.subtitle_service import SubtitleService
+
+    class _FakeVad(BaseVadEngine):
+        def detect_speech_timestamps(self, audio_f32, **_kwargs):
+            return [(0.5, 2.0)]
+
+        def release(self):
+            pass
+
+    class _FakeVadMgr:
+        def __init__(self):
+            self.calls = 0
+
+        def get_vad(self, **_kwargs):
+            self.calls += 1
+            return _FakeVad()
+
+    class _FakeAligner(BaseForcedAligner):
+        def align_segments(self, audio_16k, segments):
+            return [
+                TranscriptionSegment(
+                    start=sg.start,
+                    end=sg.end,
+                    text=sg.text,
+                    words=[Word(start=sg.start, end=sg.end, word=sg.text.strip())],
+                )
+                for sg in segments
+            ]
+
+        def align_blocks(self, audio_16k, blocks):
+            return blocks
+
+    class _FakeAlignerMgr:
+        @classmethod
+        def supports_language(cls, aligner_id=None, language=None):
+            return (language or "").lower() not in {"ja", "zh"}
+
+        def get_aligner(self, **_kwargs):
+            return _FakeAligner()
+
+    class _FakeStt(BaseSpeechEngine):
+        def transcribe(self, audio_path, options, on_progress=None, cancel_event=None):
+            return [TranscriptionSegment(start=0.5, end=1.2, text="xin chao")], TranscriptionInfo(language="vi", duration=2.5)
+
+        def release(self):
+            pass
+
+    audio_file = tmp_path / "mẫu tiếng việt.wav"
+    audio_file.write_bytes(b"RIFF")
+
+    monkeypatch.setattr("src.processors.acoustic_aligner.AcousticAligner.load_audio_samples", staticmethod(lambda _p: np.zeros(40000, dtype=np.float32)))
+    monkeypatch.setattr("src.audio.media_io.get_envelope", lambda _p: None)
+    monkeypatch.setattr("src.services.subtitle_service.get_accurate_audio_duration_ms", lambda _p: 2500)
+
+    vad_mgr = _FakeVadMgr()
+    svc = SubtitleService(_FakeStt(), ChunkBuilder(), vad_manager=vad_mgr, aligner_manager=_FakeAlignerMgr())
+    assert svc._speech_seconds(np.zeros(40000, dtype=np.float32), 0.0, 2.5, ProcessingOptions()) == 1.5
+    assert vad_mgr.calls == 1
+
+    chunks, dur = svc.transcribe_to_chunks(str(audio_file), ProcessingOptions(language_code="vi", forced_alignment=True))
+    assert dur == 2.5
+    assert len(chunks) == 1
+    assert chunks[0]["text"].lower() == "xin chao"
+    assert chunks[0]["words_source"] == "mms"
+
+
+def test_kaldi_fbank_inplace_cmvn_and_base_onnx_engine(tmp_path):
+    import numpy as np
+    from src.engines.base_engine import BaseOnnxEngine
+    from src.engines.firered_vad import FireRedVadEngine, extract_kaldi_fbank
+
+    pcm = np.sin(np.linspace(0.0, 20.0, 16000, dtype=np.float32)) * 0.85
+    fb = extract_kaldi_fbank(pcm)
+    assert fb.dtype == np.float32
+    assert fb.shape == (98, 80)
+
+    vad = FireRedVadEngine(prefer_gpu=False)
+    vad._means = np.zeros(80, dtype=np.float32)
+    vad._inv_std = np.full(80, 0.5, dtype=np.float32)
+    cmvn_fb = vad.extract_fbank(pcm)
+    assert cmvn_fb.dtype == np.float32
+    assert np.allclose(cmvn_fb, fb * 0.5, atol=1e-5)
+
+    vn_dir = tmp_path / "Mô hình ONNX"
+    vn_dir.mkdir()
+    (vn_dir / "model.onnx").write_bytes(b"x")
+    validated = BaseOnnxEngine.validate_model_files(str(vn_dir), ("model.onnx",))
+    assert validated.endswith("Mô hình ONNX")
+
+
+def test_subtitle_service_capability_vad_chunking_and_batch_release(tmp_path, monkeypatch):
+    import numpy as np
+    from src.core.types import ProcessingOptions, TranscriptionInfo, TranscriptionSegment, Word
+    from src.engines.base_engine import BaseForcedAligner, BaseSpeechEngine, BaseVadEngine, EngineCapabilities
+    from src.processors.chunk_builder import ChunkBuilder
+    from src.services.subtitle_service import SubtitleService
+
+    released = {"vad": 0, "aligner": 0}
+
+    class _FakeVad(BaseVadEngine):
+        def detect_speech_timestamps(self, audio_f32, **_kwargs):
+            return [(1.0, 2.5)]
+
+        def release(self):
+            pass
+
+    class _FakeVadMgr:
+        def get_vad(self, **_kwargs):
+            return _FakeVad()
+
+        def release(self):
+            released["vad"] += 1
+
+    class _FakeAligner(BaseForcedAligner):
+        def align_segments(self, audio_16k, segments):
+            return [
+                TranscriptionSegment(
+                    start=sg.start,
+                    end=sg.end,
+                    text=sg.text,
+                    words=[Word(start=sg.start, end=sg.end, word=sg.text.strip())],
+                )
+                for sg in segments
+            ]
+
+        def align_blocks(self, audio_16k, blocks):
+            return blocks
+
+    class _FakeAlignerMgr:
+        @classmethod
+        def supports_language(cls, aligner_id=None, language=None):
+            return (language or "").lower() not in {"ja", "zh"}
+
+        def get_aligner(self, **_kwargs):
+            return _FakeAligner()
+
+        def release(self):
+            released["aligner"] += 1
+
+    class _FakeOnnxStt(BaseSpeechEngine):
+        capabilities = EngineCapabilities(
+            provides_word_timestamps=False,
+            supports_language_probe=False,
+            supports_language_regions=False,
+            needs_vad_chunking=True,
+            supports_non_latin_words=False,
+        )
+
+        def __init__(self):
+            self.calls = 0
+
+        def transcribe(self, audio_path, options, on_progress=None, cancel_event=None):
+            self.calls += 1
+            return [TranscriptionSegment(start=0.1, end=0.9, text="xin chao")], TranscriptionInfo(language="vi", duration=1.5)
+
+        def release(self):
+            pass
+
+    audio_file = tmp_path / "bài test onnx.wav"
+    audio_file.write_bytes(b"RIFF")
+
+    monkeypatch.setattr("src.services.subtitle_service.probe_media_file", lambda _p: (True, None))
+    monkeypatch.setattr("src.processors.acoustic_aligner.AcousticAligner.load_audio_samples", staticmethod(lambda _p: np.zeros(48000, dtype=np.float32)))
+    monkeypatch.setattr("src.audio.media_io.get_envelope", lambda _p: None)
+    monkeypatch.setattr("src.services.subtitle_service.get_accurate_audio_duration_ms", lambda _p: 3000)
+
+    stt = _FakeOnnxStt()
+    svc = SubtitleService(stt, ChunkBuilder(), vad_manager=_FakeVadMgr(), aligner_manager=_FakeAlignerMgr())
+    assert svc._probe_language(np.zeros(16000, dtype=np.float32), ProcessingOptions(), "test", lambda *_a: None, None) == (None, False)
+
+    outs = svc.process_files([str(audio_file)], ProcessingOptions(language_code=None, forced_alignment=True), lambda *_a: None)
+    assert stt.calls == 1
+    assert len(outs) == 1
+    assert released["vad"] == 1
+    assert released["aligner"] == 1
+
+
+def test_silero_vad_and_sensevoice_onnx_inference_mocked(tmp_path, monkeypatch):
+    import numpy as np
+    from src.core.types import ProcessingOptions
+    from src.engines.firered_vad import SileroVadEngine
+    from src.engines.onnx_asr_engine import OnnxSenseVoiceEngine, _apply_lfr, _ctc_greedy_decode, is_sensevoice_dir
+
+    # 1. SileroVAD stateful inference
+    class _FakeVadInp:
+        def __init__(self, name):
+            self.name = name
+
+    class _FakeVadSess:
+        def get_inputs(self):
+            return [_FakeVadInp("input"), _FakeVadInp("state"), _FakeVadInp("sr")]
+
+        def run(self, _out, feed):
+            assert feed["input"].shape == (1, 576)
+            assert feed["state"].shape == (2, 1, 128)
+            return [np.array([[0.9]], dtype=np.float32), np.zeros((2, 1, 128), dtype=np.float32)]
+
+    svad = SileroVadEngine(prefer_gpu=False)
+    svad._session = _FakeVadSess()
+    svad._loaded_dir = str(tmp_path)
+    monkeypatch.setattr(svad, "_ensure_loaded", lambda **_kwargs: None)
+    spans = svad.detect_speech_timestamps(np.ones(16000, dtype=np.float32) * 0.5, threshold=0.4, min_speech_duration_ms=100)
+    assert spans and spans[0][0] == 0.0 and spans[0][1] > 0.8
+
+    # 2. SenseVoice LFR + CTC decode + engine transcribe
+    fbank = np.ones((14, 80), dtype=np.float32)
+    lfr = _apply_lfr(fbank, 7, 6)
+    assert lfr.shape == (3, 560)
+    vocab = {0: "<blank>", 1: "<|en|>", 2: "<|Speech|>", 3: "▁hello", 4: "▁world"}
+    text, lang = _ctc_greedy_decode(np.array([1, 2, 3, 3, 0, 4]), vocab)
+    assert text == "hello world"
+    assert lang == "en"
+
+    sv_dir = tmp_path / "SenseVoice ONNX"
+    sv_dir.mkdir()
+    (sv_dir / "model.int8.onnx").write_bytes(b"onnx")
+    (sv_dir / "tokens.txt").write_text("<blank> 0\n<|en|> 1\n▁xin 2\n▁chao 3\n", encoding="utf-8")
+    assert is_sensevoice_dir(str(sv_dir)) is True
+
+    class _FakeSvInp:
+        def __init__(self, name, typ):
+            self.name = name
+            self.type = typ
+
+    class _FakeSvMeta:
+        custom_metadata_map = {"lfr_window_size": "7", "lfr_window_shift": "6", "lang_auto": "0", "with_itn": "14"}
+
+    class _FakeSvSess:
+        def get_modelmeta(self):
+            return _FakeSvMeta()
+
+        def get_inputs(self):
+            return [
+                _FakeSvInp("x", "tensor(float)"),
+                _FakeSvInp("x_length", "tensor(int32)"),
+                _FakeSvInp("language", "tensor(int64)"),
+                _FakeSvInp("text_norm", "tensor(int64)"),
+            ]
+
+        def run(self, _out, feed):
+            assert feed["x"].ndim == 3 and feed["x"].shape[2] == 560
+            logits = np.full((1, 4, 4), -10.0, dtype=np.float32)
+            logits[0, 0, 1] = 5.0
+            logits[0, 1, 2] = 5.0
+            logits[0, 2, 0] = 5.0
+            logits[0, 3, 3] = 5.0
+            return [logits]
+
+    monkeypatch.setattr("src.engines.ort_providers.create_ort_session", lambda *a, **kw: (_FakeSvSess(), "CPUExecutionProvider"))
+    sv_eng = OnnxSenseVoiceEngine()
+    assert sv_eng.capabilities.needs_vad_chunking is True
+    segs, info = sv_eng.transcribe(np.ones(16000, dtype=np.float32) * 0.4, ProcessingOptions(model_size=str(sv_dir)))
+    assert len(segs) == 1 and segs[0].text == "xin chao"
+    assert info.language == "en"
+
+
+def test_model_catalog_download_cancel_and_whisper_panel_ui(tmp_path, monkeypatch):
+    import io
+    import threading
+    from PySide6.QtWidgets import QApplication
+    from src.engines import model_manager as mm
+    from src.ui.panels.whisper_panel import WhisperPanel
+
+    assert len(mm.list_builtin_stt_models()) >= 6
+    assert any(s["id"] == "sensevoice-small-int8" for s in mm.list_builtin_stt_models())
+    assert {s["id"] for s in mm.list_builtin_vad_models()} >= {"firered", "silero"}
+
+    models_root = tmp_path / "Gói AI tiếng Việt"
+    assert mm.vad_model_missing_bytes("silero", models_dir=str(models_root)) > 0
+
+    class _FakeResp(io.BytesIO):
+        headers = {"Content-Length": "4"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.close()
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_url", lambda repo_id, filename: f"https://example.test/{repo_id}/{filename}")
+    monkeypatch.setattr(mm.urllib.request, "urlopen", lambda req, timeout=30.0: _FakeResp(b"ONNX"))
+
+    # Hủy giữa chừng: phải ném ModelDownloadCancelled và không để lại file đích
+    ev = threading.Event()
+    ev.set()
+    try:
+        mm.download_vad_model(model_id="silero", models_dir=str(models_root), cancel_event=ev)
+        assert False, "Expected ModelDownloadCancelled"
+    except mm.ModelDownloadCancelled:
+        pass
+    assert mm.vad_model_missing_bytes("silero", models_dir=str(models_root)) > 0
+
+    # Tải hoàn tất rồi xóa sạch
+    dst = mm.download_vad_model(model_id="silero", models_dir=str(models_root))
+    assert mm.vad_model_missing_bytes("silero", models_dir=str(models_root)) == 0
+    assert mm.delete_vad_model("silero", models_dir=str(models_root)) is True
+    assert mm.vad_model_missing_bytes("silero", models_dir=str(models_root)) > 0
+
+    # Kiểm tra UI WhisperPanel có catalog tải model STT & VAD
+    _app = QApplication.instance() or QApplication([])
+    wp = WhisperPanel(available_models={})
+    try:
+        assert wp.combo_stt_family.count() == len(mm.STT_FAMILIES)
+        whisper_count = sum(1 for s in mm.BUILTIN_STT_MODELS if s["family"] == "whisper")
+        assert wp.combo_models.count() == whisper_count
+        assert str(wp.combo_models.currentData()).startswith("catalog:")
+        assert wp.btn_model_download.isEnabled() is True
+        assert wp.btn_model_delete.isEnabled() is False
+        assert wp._collect_raw_ui_values()["model_label"] == ""
+        assert wp.combo_vad_model.count() >= 2
+        idx_silero = wp.combo_vad_model.findData("silero")
+        assert idx_silero >= 0
+        wp.combo_vad_model.setCurrentIndex(idx_silero)
+        assert "Silero" in wp.btn_vad_download.toolTip()
+    finally:
+        wp.close()
+
+
+def test_moonshine_onnx_engine_and_cascading_stt_families(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    from PySide6.QtWidgets import QApplication
+    from src.core.types import ProcessingOptions
+    from src.engines import model_manager as mm
+    from src.engines.onnx_asr_engine import OnnxMoonshineEngine, is_moonshine_dir
+    from src.ui.panels.whisper_panel import WhisperPanel
+
+    # 1. Catalog có đủ họ Whisper, EraX, Moonshine, SenseVoice + Aligner MMS/Native
+    fams = {s.get("family") for s in mm.list_builtin_stt_models()}
+    assert {"whisper", "erax", "moonshine", "sensevoice"} <= fams
+    assert any(s["id"] == "moonshine-tiny-vi" for s in mm.list_builtin_stt_models())
+    assert {s["id"] for s in mm.list_builtin_aligner_models()} >= {"mms_fa", "stt_native"}
+    assert mm.aligner_model_missing_bytes("stt_native", models_dir=str(tmp_path)) == 0
+
+    # 2. OnnxMoonshineEngine inference giả lập encoder + decoder greedy loop
+    ms_dir = tmp_path / "Moonshine VI"
+    ms_dir.mkdir()
+    (ms_dir / "encoder_model_int8.onnx").write_bytes(b"enc")
+    (ms_dir / "decoder_model_int8.onnx").write_bytes(b"dec")
+    (ms_dir / "config.json").write_text(
+        json.dumps({"model_type": "moonshine", "bos_token_id": 1, "eos_token_id": 2, "decoder_start_token_id": 1, "max_position_embeddings": 194}),
+        encoding="utf-8",
+    )
+    (ms_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    assert is_moonshine_dir(str(ms_dir)) is True
+
+    class _FakeInp:
+        def __init__(self, name):
+            self.name = name
+
+    class _FakeEnc:
+        def get_inputs(self):
+            return [_FakeInp("input_values")]
+
+        def run(self, _out, feed):
+            assert feed["input_values"].ndim == 2
+            return [np.zeros((1, 8, 64), dtype=np.float32)]
+
+    class _FakeDec:
+        def __init__(self):
+            self.step = 0
+
+        def get_inputs(self):
+            return [_FakeInp("input_ids"), _FakeInp("encoder_hidden_states")]
+
+        def run(self, _out, feed):
+            seq = feed["input_ids"].shape[1]
+            logits = np.full((1, seq, 5), -10.0, dtype=np.float32)
+            nxt = 3 if self.step == 0 else (4 if self.step == 1 else 2)
+            logits[0, -1, nxt] = 5.0
+            self.step += 1
+            return [logits]
+
+    class _FakeTok:
+        @staticmethod
+        def from_file(_path):
+            class _T:
+                def decode(self, ids, skip_special_tokens=True):
+                    return " ".join({3: "xin", 4: "chào"}.get(i, "") for i in ids)
+            return _T()
+
+    monkeypatch.setattr("tokenizers.Tokenizer", _FakeTok)
+    sessions = iter([(_FakeEnc(), "CPUExecutionProvider"), (_FakeDec(), "CPUExecutionProvider")])
+    monkeypatch.setattr("src.engines.ort_providers.create_ort_session", lambda *a, **kw: next(sessions))
+
+    eng = OnnxMoonshineEngine()
+    assert eng.capabilities.needs_vad_chunking is True
+    segs, _info = eng.transcribe(np.ones(16000, dtype=np.float32) * 0.3, ProcessingOptions(model_size=str(ms_dir)))
+    assert len(segs) == 1 and segs[0].text == "xin chào"
+    eng.release()
+
+    # 3. Cascading STT family -> variant trên WhisperPanel
+    _app = QApplication.instance() or QApplication([])
+    wp = WhisperPanel(available_models={})
+    try:
+        idx_ms = wp.combo_stt_family.findData("moonshine")
+        assert idx_ms >= 0
+        wp.combo_stt_family.setCurrentIndex(idx_ms)
+        variants = [str(wp.combo_models.itemData(i)) for i in range(wp.combo_models.count())]
+        assert any("moonshine-tiny-vi" in v for v in variants)
+        assert not any("whisper-" in v for v in variants)
+    finally:
+        wp.close()
+        wp.deleteLater()
+        _app.processEvents()
+
+
+def test_stt_model_info_and_capability_inferred_settings_ui():
+    from PySide6.QtWidgets import QApplication
+    from src.engines import model_manager as mm
+    from src.ui.panels.whisper_panel import WhisperPanel
+
+    info_ms = mm.describe_stt_selection("catalog:moonshine-tiny-vi", {})
+    assert "ONNX Runtime" in info_ms["runtime"]
+    assert "Tiếng Việt" in info_ms["languages"]
+    assert "MB" in info_ms["size"]
+
+    _app = QApplication.instance() or QApplication([])
+    wp = WhisperPanel(available_models={})
+    try:
+        # 1. Chọn Whisper -> hiện đầy đủ Beam/Prompt/Compute Type
+        wp.combo_stt_family.setCurrentIndex(wp.combo_stt_family.findData("whisper"))
+        assert wp.sec_dec.isHidden() is False
+        assert wp.sec_prompt.isHidden() is False
+        assert wp._row_compute.isHidden() is False
+        assert wp._row_device.isHidden() is False
+        assert "CTranslate2" in wp.lbl_stt_model_info.text()
+
+        # 2. Chuyển sang Moonshine ONNX -> tự động ẩn Beam/Prompt/Compute Type/GPU, luôn bật Luồng CPU
+        wp.combo_stt_family.setCurrentIndex(wp.combo_stt_family.findData("moonshine"))
+        assert wp.sec_dec.isHidden() is True
+        assert wp.sec_prompt.isHidden() is True
+        assert wp._row_compute.isHidden() is True
+        assert wp._row_device.isHidden() is True
+        assert wp._row_cpu_threads.isHidden() is False
+        assert wp.spin_threads.isEnabled() is True
+        assert "ONNX Runtime" in wp.lbl_stt_model_info.text()
+        assert "Tiếng Việt" in wp.lbl_stt_model_info.text()
+    finally:
+        wp.close()
+        wp.deleteLater()
+        _app.processEvents()
+
+
+def test_stt_api_config_persistence_and_remote_engine_mocked(tmp_path, monkeypatch):
+    import threading
+    import numpy as np
+    import pytest
+    from src.core.types import ProcessingOptions
+    from src.engines import model_manager as mm
+    from src.engines import remote_speech_engine as rse
+    from src.engines.base_engine import TranscriptionCancelled
+
+    uni_dir = tmp_path / "Dự án Tiếng Việt"
+    uni_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Groq yêu cầu API key; custom self-host cho phép key trống
+    with pytest.raises(ValueError):
+        rse.save_stt_api_config(
+            str(uni_dir),
+            provider_id="groq",
+            base_url="https://api.groq.com/openai/v1",
+            model_name="whisper-large-v3-turbo",
+            api_key="",
+        )
+
+    saved = rse.save_stt_api_config(
+        str(uni_dir),
+        provider_id="groq",
+        base_url="https://api.groq.com/openai/v1",
+        model_name="whisper-large-v3-turbo",
+        api_key="gsk-test-secret",
+    )
+    assert saved["provider"] == "groq"
+    loaded = rse.load_stt_api_config(str(uni_dir))
+    assert loaded["api_key"] == "gsk-test-secret"
+    assert loaded["model_name"] == "whisper-large-v3-turbo"
+
+    # 2. ModelManager phân giải model ảo api:groq sang RemoteSpeechEngine
+    mgr = mm.ModelManager(str(uni_dir))
+    engine = mgr.get_engine("api:groq")
+    assert isinstance(engine, rse.RemoteSpeechEngine)
+
+    # 3. Hủy ngay khi cancel_event đã set -> raise TranscriptionCancelled, không gọi HTTP
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(TranscriptionCancelled):
+        engine.transcribe(np.zeros(1600, dtype=np.float32), ProcessingOptions(), cancel_event=ev)
+
+    # 4. Mock httpx.Client cho OpenAI/Groq verbose_json và Deepgram /listen
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self):
+            return self._payload
+
+    calls = []
+
+    class _FakeClient:
+        def __init__(self, timeout=None):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            if "/listen" in url:
+                return _FakeResp(
+                    200,
+                    {
+                        "metadata": {"duration": 1.25},
+                        "results": {
+                            "channels": [{"detected_language": "vi"}],
+                            "utterances": [
+                                {
+                                    "start": 0.0,
+                                    "end": 1.2,
+                                    "transcript": "Xin chào Deepgram",
+                                    "words": [
+                                        {"start": 0.0, "end": 0.4, "word": "xin", "punctuated_word": "Xin"},
+                                        {"start": 0.4, "end": 1.2, "word": "chào", "punctuated_word": "chào"},
+                                    ],
+                                }
+                            ],
+                        },
+                    },
+                )
+            return _FakeResp(
+                200,
+                {
+                    "language": "vi",
+                    "duration": 1.5,
+                    "segments": [
+                        {
+                            "start": 0.0,
+                            "end": 1.5,
+                            "text": "Xin chào Groq",
+                            "words": [
+                                {"start": 0.0, "end": 0.5, "word": "Xin"},
+                                {"start": 0.5, "end": 1.5, "word": "chào"},
+                            ],
+                        }
+                    ],
+                },
+            )
+
+    monkeypatch.setattr(rse.httpx, "Client", _FakeClient)
+    pcm = np.zeros(16000, dtype=np.float32)
+
+    segs, info = engine.transcribe(
+        pcm,
+        ProcessingOptions(
+            model_size="api:groq",
+            stt_api_provider="groq",
+            stt_api_base_url="https://api.groq.com/openai/v1",
+            stt_api_model="whisper-large-v3-turbo",
+            stt_api_key="gsk-test-secret",
+            language_code="vi",
+        ),
+    )
+    assert len(segs) == 1
+    assert segs[0].text == "Xin chào Groq"
+    assert segs[0].words and len(segs[0].words) == 2
+    assert info.language == "vi"
+    assert calls[0][0].endswith("/audio/transcriptions")
+    assert calls[0][1]["data"]["timestamp_granularities[]"] == ["segment", "word"]
+
+    segs_dg, info_dg = engine.transcribe(
+        pcm,
+        ProcessingOptions(
+            model_size="api:deepgram",
+            stt_api_provider="deepgram",
+            stt_api_base_url="https://api.deepgram.com/v1",
+            stt_api_model="nova-3",
+            stt_api_key="dg-secret",
+            language_code="multi",
+            custom_initial_prompt="Antigravity, Remotion",
+        ),
+    )
+    assert len(segs_dg) == 1
+    assert segs_dg[0].text == "Xin chào Deepgram"
+    assert info_dg.language == "vi"
+    assert calls[1][0].endswith("/listen")
+    assert calls[1][1]["params"]["language"] == "multi"
+    assert calls[1][1]["params"]["keyterm"] == ["Antigravity", "Remotion"]
+
+    # 5. Deepgram auto_vad dùng detect_language=true và OpenAI tự chia đoạn khi >600s
+    engine.transcribe(
+        pcm,
+        ProcessingOptions(
+            model_size="api:deepgram",
+            stt_api_provider="deepgram",
+            stt_api_base_url="https://api.deepgram.com/v1",
+            stt_api_model="nova-3",
+            stt_api_key="dg-secret",
+            language_code="auto_vad",
+        ),
+    )
+    assert calls[2][1]["params"]["detect_language"] == "true"
+
+    monkeypatch.setattr(rse, "MAX_OPENAI_CHUNK_SAMPLES", 8000)
+    long_pcm = np.zeros(12000, dtype=np.float32)  # 2 chunk (0.5s + 0.25s)
+    chunk_segs, _info_long = engine.transcribe(
+        long_pcm,
+        ProcessingOptions(
+            model_size="api:groq",
+            stt_api_provider="groq",
+            stt_api_base_url="https://api.groq.com/openai/v1",
+            stt_api_model="whisper-large-v3-turbo",
+            stt_api_key="gsk-test-secret",
+        ),
+    )
+    assert len(chunk_segs) == 2
+    assert chunk_segs[1].start >= 0.5
+
+
+def test_stt_and_llm_mode_switch_ui(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.engines import remote_speech_engine as rse
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+    from src.ui.panels.whisper_panel import WhisperPanel
+
+    base_dir = tmp_path / "app_cfg"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(WhisperPanel, "_stt_config_base_dir", staticmethod(lambda: str(base_dir)))
+
+    _app = QApplication.instance() or QApplication([])
+    wp = WhisperPanel(available_models={})
+    try:
+        # 0. Đồng nhất toàn bộ thẻ sang #settingsCard (không dùng CollapsibleSection/#datagridSection ở Settings)
+        from PySide6.QtWidgets import QFrame
+        assert wp.findChildren(QFrame, "datagridSection") == []
+        assert len(wp.findChildren(QFrame, "settingsCard")) == 5
+        wp.sec_vad.set_checked(False)
+        assert wp.spin_vad_threshold.isEnabled() is False
+        wp.sec_vad.set_checked(True)
+        assert wp.spin_vad_threshold.isEnabled() is True
+
+        # 1. Mặc định ở Local: ẩn dòng API, hiện dòng Local
+        assert wp.seg_stt_source.group.checkedId() == 0
+        assert wp._stt_local_rows[0][0].isHidden() is False
+        assert wp._stt_api_rows[0][0].isHidden() is True
+
+        # 2. Bật Kết nối API (mặc định Groq): ẩn Endpoint URL thừa, giữ API key & model dropdown
+        wp.seg_stt_source.group.button(1).click()
+        wp.txt_stt_api_key.setText("gsk-ui-secret")
+        assert wp._stt_local_rows[0][0].isHidden() is True
+        assert wp.lbl_stt_model_info.isHidden() is True
+        assert wp._stt_api_provider_row[0].isHidden() is False
+        assert wp._stt_api_url_row[0].isHidden() is True
+        assert wp._stt_api_model_row[0].isHidden() is False
+        assert wp._stt_api_key_row[0].isHidden() is False
+        assert wp.txt_stt_api_model.count() >= 2
+        assert wp.sec_hw.isHidden() is True
+        assert wp.sec_dec.isHidden() is True
+        assert wp.sec_prompt.isHidden() is False
+
+        # Đổi sang Custom -> tự hiện lại Endpoint URL; merge model từ /models
+        wp.combo_stt_api_provider.setCurrentIndex(wp.combo_stt_api_provider.findData("custom"))
+        assert wp._stt_api_url_row[0].isHidden() is False
+        wp.txt_stt_api_model.merge_discovered_models(["faster-whisper-large-v3"])
+        assert wp.txt_stt_api_model.findText("faster-whisper-large-v3") >= 0
+        wp.combo_stt_api_provider.setCurrentIndex(wp.combo_stt_api_provider.findData("groq"))
+        wp.txt_stt_api_key.setText("gsk-ui-secret")
+
+        cfg = wp.get_config()
+        assert cfg["stt_source"] == "api"
+        assert cfg["model_size"] == "api:groq"
+        assert "stt_api_key" not in cfg
+        assert wp.save_stt_api_config() is True
+        assert rse.load_stt_api_config(str(base_dir))["api_key"] == "gsk-ui-secret"
+
+        # 3. Quay về Local vẫn giữ nguyên key đã nhập
+        wp.seg_stt_source.group.button(0).click()
+        assert wp._stt_local_rows[0][0].isHidden() is False
+        assert wp._stt_api_rows[0][0].isHidden() is True
+        assert wp.txt_stt_api_key.text() == "gsk-ui-secret"
+    finally:
+        wp.close()
+        wp.deleteLater()
+        _app.processEvents()
+
+    # 4. LLM Mode Switch trên SystemSettingsDialog Tab 3 (cách ly state khỏi config thật trên đĩa)
+    from src.core.system_settings import SystemSettings
+    dlg = SystemSettingsDialog(None, ai_panel=None, start_page=AI_PAGE_INDEX, llm_base_dir=str(base_dir))
+    orig_mgr_settings = dlg.manager.settings
+    try:
+        dlg.manager.settings = SystemSettings(translate_engine="builtin", translate_builtin_model="gemma-4-e2b")
+        dlg._load_page_values(AI_PAGE_INDEX)
+        dlg._switch_ai_type(3)
+        assert dlg.seg_llm_source.group.checkedId() == 0
+        assert dlg._llm_local_row.isHidden() is False
+        assert dlg._llm_local_perf_card.isHidden() is False
+        assert all(r.isHidden() for r in dlg._llm_api_rows)
+        p_idx = dlg.cmb_tr_engine.findData("provider")
+        assert p_idx >= 0 and dlg.cmb_tr_engine.view().isRowHidden(p_idx) is True
+
+        dlg.seg_llm_source.group.button(1).click()
+        assert dlg.cmb_llm_provider.findData("builtin") == -1
+        assert dlg.cmb_tr_engine.currentData() == "provider"
+        assert dlg._llm_local_row.isHidden() is True
+        assert dlg._llm_local_perf_card.isHidden() is True
+        # Mặc định LM Studio: hiện Địa chỉ Server, ẩn API Key không cần thiết
+        assert dlg._llm_provider_row.isHidden() is False
+        assert dlg._llm_url_row.isHidden() is False
+        assert dlg._llm_key_row.isHidden() is True
+        assert dlg._llm_test_row.isHidden() is False
+
+        # Chọn Google Gemini (Cloud): ẩn Base URL chuẩn, hiện API key + dropdown model Gemini
+        dlg.cmb_llm_provider.setCurrentIndex(dlg.cmb_llm_provider.findData("gemini"))
+        assert dlg._llm_url_row.isHidden() is True
+        assert dlg._llm_key_row.isHidden() is False
+        assert dlg.txt_llm_model.text() == "gemini-2.5-flash"
+        assert dlg.txt_llm_model.count() >= 3
+
+        dlg.seg_llm_source.group.button(0).click()
+        assert str(dlg.cmb_tr_engine.currentData() or "").startswith("builtin")
+        assert dlg._llm_local_row.isHidden() is False
+        assert dlg._llm_local_perf_card.isHidden() is False
+        assert all(r.isHidden() for r in dlg._llm_api_rows)
+    finally:
+        dlg.manager.settings = orig_mgr_settings
+        dlg.close()
+        dlg.deleteLater()
+        _app.processEvents()
+
+
+def test_stt_api_offline_auto_fallback_to_local(tmp_path, monkeypatch):
+    import numpy as np
+    import pytest
+    from src.core.types import ProcessingOptions, TranscriptionInfo, TranscriptionSegment
+    from src.engines import model_manager as mm
+    from src.engines import remote_speech_engine as rse
+
+    # 1. Tạo thư mục model local giả (Whisper tiny) trên đường dẫn có dấu tiếng Việt
+    models_root = tmp_path / "Mô hình Cục bộ"
+    fake_whisper_dir = models_root / "ctranslate2" / "Whisper_v3" / "tiny"
+    fake_whisper_dir.mkdir(parents=True, exist_ok=True)
+    (fake_whisper_dir / "model.bin").write_bytes(b"stub")
+
+    monkeypatch.setattr(rse.RemoteSpeechEngine, "_resolve_models_dir", staticmethod(lambda: str(models_root)))
+
+    # 2. Giả lập mất mạng ở httpx.Client.post -> ConnectError
+    class _OfflineClient:
+        def __init__(self, timeout=None):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, **kwargs):
+            raise rse.httpx.ConnectError("Network unreachable")
+
+    monkeypatch.setattr(rse.httpx, "Client", _OfflineClient)
+
+    fallback_called = {}
+
+    class _FakeLocalEngine:
+        def transcribe(self, audio_path, opts, on_progress=None, cancel_event=None):
+            fallback_called["model_size"] = opts.model_size
+            return [TranscriptionSegment(start=0.0, end=1.0, text="Chạy local dự phòng")], TranscriptionInfo(
+                language="vi", duration=1.0
+            )
+
+        def release(self):
+            pass
+
+    orig_get_engine = mm.ModelManager.get_engine
+
+    def _patched_get_engine(self, raw_key):
+        if str(raw_key).lower().startswith("api:"):
+            return orig_get_engine(self, raw_key)
+        fallback_called["requested_raw_key"] = raw_key
+        return _FakeLocalEngine()
+
+    monkeypatch.setattr(mm.ModelManager, "get_engine", _patched_get_engine)
+
+    engine = rse.RemoteSpeechEngine()
+    notes = []
+    segs, info = engine.transcribe(
+        np.zeros(1600, dtype=np.float32),
+        ProcessingOptions(
+            model_size="api:groq",
+            stt_api_provider="groq",
+            stt_api_base_url="https://api.groq.com/openai/v1",
+            stt_api_model="whisper-large-v3-turbo",
+            stt_api_key="gsk-test",
+        ),
+        on_progress=lambda m, _p=None: notes.append(m),
+    )
+    assert len(segs) == 1 and segs[0].text == "Chạy local dự phòng"
+    assert str(fake_whisper_dir) == fallback_called["model_size"]
+    assert any("tự động chuyển sang mô hình local" in n for n in notes)
+
+    # 3. Khi máy trống không có model local nào -> báo lỗi rõ ràng
+    empty_models = tmp_path / "EmptyModels"
+    empty_models.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(rse.RemoteSpeechEngine, "_resolve_models_dir", staticmethod(lambda: str(empty_models)))
+    with pytest.raises(RuntimeError, match="dự phòng"):
+        engine.transcribe(
+            np.zeros(1600, dtype=np.float32),
+            ProcessingOptions(
+                model_size="api:groq",
+                stt_api_provider="groq",
+                stt_api_base_url="https://api.groq.com/openai/v1",
+                stt_api_model="whisper-large-v3-turbo",
+                stt_api_key="gsk-test",
+            ),
+        )
+
+
+def test_stt_source_persists_and_cached_dialog_reopen_works(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from src.engines import remote_speech_engine as rse
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+    from src.ui.panels.whisper_panel import WhisperPanel
+
+    base_dir = tmp_path / "persisted_cfg"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(WhisperPanel, "_stt_config_base_dir", staticmethod(lambda: str(base_dir)))
+
+    _app = QApplication.instance() or QApplication([])
+    wp1 = WhisperPanel(available_models={})
+    try:
+        wp1.seg_stt_source.group.button(1).click()
+        wp1.txt_stt_api_key.setText("gsk-persist-restart")
+        assert wp1.save_stt_api_config() is True
+    finally:
+        wp1.close()
+        wp1.deleteLater()
+        _app.processEvents()
+
+    # 1. Mở WhisperPanel mới hoàn toàn (giống khởi động lại app) -> giữ nguồn Dùng API bất chấp preset mặc định
+    wp2 = WhisperPanel(available_models={})
+    dlg = SystemSettingsDialog(None, ai_panel=wp2, start_page=AI_PAGE_INDEX, llm_base_dir=str(base_dir))
+    try:
+        assert wp2.seg_stt_source.group.checkedId() == 1
+        assert wp2.txt_stt_api_key.text() == "gsk-persist-restart"
+
+        # 2. Sửa nháp key rồi Hủy (reject) -> phải hoàn nguyên đúng key trên đĩa và không khóa vĩnh viễn nút Kiểm tra kết nối
+        wp2.txt_stt_api_key.setText("gsk-unsaved-dirty")
+        dlg.reject()
+        assert wp2.txt_stt_api_key.text() == "gsk-persist-restart"
+
+        dlg.prepare_open(AI_PAGE_INDEX)
+        stale_stt_seq = wp2._stt_api_probe_seq - 1
+        wp2._on_stt_api_test_done((True, "stale", []), seq=stale_stt_seq)
+        assert "stale" not in wp2.lbl_stt_api_status.text()
+
+        wp2._on_stt_api_test_done((True, "STT Live OK", ["whisper-large-v3-turbo"]), seq=wp2._stt_api_probe_seq)
+        assert "STT Live OK" in wp2.lbl_stt_api_status.text()
+        assert wp2.btn_stt_api_test.isEnabled() is True
+
+        dlg._on_llm_api_test_done((True, "LLM Live OK", ["gemini-2.5-flash"]), seq=dlg._llm_probe_seq)
+        assert "LLM Live OK" in dlg.lbl_llm_status.text()
+        assert dlg.btn_llm_api_test.isEnabled() is True
+
+        # 3. Đổi về Local không có key cũng vẫn lưu stt_source="local" an toàn
+        wp2.seg_stt_source.group.button(0).click()
+        assert wp2.save_stt_api_config() is True
+        assert rse.load_stt_api_config(str(base_dir))["stt_source"] == "local"
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        wp2.close()
+        wp2.deleteLater()
+        _app.processEvents()
+
+
