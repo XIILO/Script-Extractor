@@ -161,14 +161,18 @@ class WhisperConfigViewModel(QObject):
             effective_hallucination = _D.whisper.hallucination_silence_threshold
 
         raw_lang_lbl = raw_ui.get("language")
-        if raw_lang_lbl in WHISPER_LANGUAGE_OPTIONS:
+        if raw_lang_lbl in (None, "", LANGUAGE_AUTO_VAD):
+            raw_lang = LANGUAGE_AUTO_VAD
+        elif raw_lang_lbl in WHISPER_LANGUAGE_OPTIONS:
             raw_lang = WHISPER_LANGUAGE_OPTIONS[raw_lang_lbl]
         elif raw_lang_lbl == "Tự động đa ngôn ngữ (Whisper 30s)":
             raw_lang = LANGUAGE_MULTI
         elif raw_lang_lbl == "Tự động đa ngôn ngữ (VAD phân vùng)":
             raw_lang = LANGUAGE_AUTO_VAD
+        elif raw_lang_lbl == LANGUAGE_MULTI:
+            raw_lang = LANGUAGE_MULTI
         else:
-            raw_lang = None
+            raw_lang = LANGUAGE_AUTO_VAD
         return {
             "model_label": model_label,
             "model_size": model_path,
@@ -252,12 +256,12 @@ class WhisperConfigViewModel(QObject):
         runs_on_gpu = self.is_cuda_available and default_device != "cpu"
         valid_computes = GPU_COMPUTE_OPTIONS if runs_on_gpu else CPU_COMPUTE_OPTIONS
         default_compute = settings.default_compute_type if settings.default_compute_type in valid_computes else valid_computes[0]
-        if config.get("auto_vad_language") or config.get("language_code") == LANGUAGE_AUTO_VAD:
-            lang_label = self._find_label(WHISPER_LANGUAGE_OPTIONS, LANGUAGE_AUTO_VAD)
-        elif config.get("multilingual") or config.get("language_code") == LANGUAGE_MULTI:
+        if config.get("multilingual") or config.get("language_code") == LANGUAGE_MULTI:
             lang_label = self._find_label(WHISPER_LANGUAGE_OPTIONS, LANGUAGE_MULTI)
+        elif config.get("language_code") and config.get("language_code") != LANGUAGE_AUTO_VAD:
+            lang_label = self._find_label(WHISPER_LANGUAGE_OPTIONS, config.get("language_code")) or self._find_label(WHISPER_LANGUAGE_OPTIONS, LANGUAGE_AUTO_VAD)
         else:
-            lang_label = self._find_label(WHISPER_LANGUAGE_OPTIONS, config.get("language_code")) or self._find_label(WHISPER_LANGUAGE_OPTIONS, _D.language_code)
+            lang_label = self._find_label(WHISPER_LANGUAGE_OPTIONS, LANGUAGE_AUTO_VAD)
         # Ô luồng CPU không biểu diễn được 0 (= tự động): 0 hoặc thiếu thì hiện số nhân thật
         threads = _safe_int(config.get("cpu_threads"), _D.cpu_threads)
         if threads <= 0:

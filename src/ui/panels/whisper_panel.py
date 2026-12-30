@@ -16,7 +16,7 @@ from src.ui.components.model_download_button import ModelDownloadButton
 from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
 
 from .base_panel import BaseConfigPanel
-from src.core.types import WHISPER_LANGUAGE_OPTIONS, BREAK_MODES, VAD_MODELS
+from src.core.types import LANGUAGE_AUTO_VAD, BREAK_MODES, VAD_MODELS
 from src.core.config_rules import PARAM_BOUNDARIES
 from src.ui import design_tokens as T
 from src.ui.components.apple_switch import AppleSwitch
@@ -346,15 +346,6 @@ class WhisperPanel(BaseConfigPanel):
         self._populate_stt_families()
         self._populate_stt_models()
 
-        self.combo_lang = QComboBox()
-        self.combo_lang.addItems(list(WHISPER_LANGUAGE_OPTIONS.keys()))
-        self.combo_lang.setToolTip(
-            "• Tự động nhận diện: dò ngôn ngữ 1 lần ở ~30 giây đầu.\n"
-            "• Tự động đa ngôn ngữ (Phân vùng thoại): tách đoạn thoại rồi gom vùng.\n"
-            "• Tự động đa ngôn ngữ (Quét từng đoạn 30s): dò lại theo từng cửa sổ 30 giây."
-        )
-        self._size_control(self.combo_lang)
-
         self.lbl_stt_model_info = QLabel("", self)
         self.lbl_stt_model_info.setObjectName("settingsHint")
         self.lbl_stt_model_info.setWordWrap(True)
@@ -425,7 +416,6 @@ class WhisperPanel(BaseConfigPanel):
             ("API Key", "Lưu riêng tại config/stt_api_config.json (không ghi vào mẫu cấu hình).", stt_api_key_box),
             ("Kiểm tra kết nối", "Kiểm tra nhanh endpoint và API key mà không tốn phút âm thanh.", self.btn_stt_api_test),
             ("Mẫu cấu hình", "Lưu và chuyển nhanh các bộ thông số.", preset_row),
-            ("Ngôn ngữ gốc", "Chọn cố định hoặc tự nhận diện đa ngôn ngữ.", self.combo_lang),
         ])
         self._stt_local_rows = [core_built[1], core_built[2]]
         self._stt_api_provider_row = core_built[3]
@@ -1155,7 +1145,7 @@ class WhisperPanel(BaseConfigPanel):
             "stt_api_base_url": self.txt_stt_api_url.text().strip() if hasattr(self, "txt_stt_api_url") else "",
             "stt_api_model": self.txt_stt_api_model.text().strip() if hasattr(self, "txt_stt_api_model") else "",
             "model_label": selected_model_key,
-            "language": self.combo_lang.currentText(),
+            "language": LANGUAGE_AUTO_VAD,
             "checked_formats": ["srt"],
             "break_mode": "Ngắt tự nhiên",
             "punct_split": "Bật",
@@ -1236,8 +1226,6 @@ class WhisperPanel(BaseConfigPanel):
                 self.combo_compute.setCurrentText(p["compute_type"])
             if p.get("cpu_threads") is not None:
                 self.spin_threads.setValue(int(p["cpu_threads"]))
-            if p.get("language_label"):
-                self.combo_lang.setCurrentText(p["language_label"])
 
             self.spin_beam.setValue(int(p["beam_size"]))
             self.spin_temp.setValue(float(p["temperature"]))

@@ -1271,5 +1271,38 @@ def test_tinyasr_mixed_language_routing_and_valley_snap(tmp_path):
     assert snapped[1][0] == snapped[0][1]
 
 
+def test_whisper_panel_removes_language_combo_and_defaults_auto_multilingual():
+    """WhisperPanel bỏ ô chọn Ngôn ngữ gốc và luôn bật mặc định tự động nhận diện + xử lý đa ngôn ngữ."""
+    from PySide6.QtWidgets import QApplication
+    from src.ui.panels.whisper_panel import WhisperPanel
+
+    _app = QApplication.instance() or QApplication([])
+    wp = WhisperPanel(available_models={})
+    try:
+        assert not hasattr(wp, "combo_lang")
+        cfg = wp.get_config()
+        assert cfg["language_code"] is None
+        assert cfg["auto_vad_language"] is True
+        assert cfg["multilingual"] is False
+
+        # Nạp preset cũ có language_code='vi' hoặc multilingual=True -> UI bỏ qua và vẫn xuất cấu hình tự động đa ngôn ngữ
+        wp._apply_config_to_ui({"language_code": "vi", "multilingual": True})
+        cfg2 = wp.get_config()
+        assert cfg2["language_code"] is None
+        assert cfg2["auto_vad_language"] is True
+        assert cfg2["multilingual"] is False
+
+        # Vẫn giữ tương thích khi caller ngoài truyền ngôn ngữ tường minh vào VM
+        from src.core.types import LANGUAGES
+        vi_label = next(k for k, v in LANGUAGES.items() if v == "vi")
+        explicit = wp.vm.build_processing_config({"language": vi_label})
+        assert explicit["language_code"] == "vi"
+        assert explicit["auto_vad_language"] is False
+    finally:
+        wp.close()
+        wp.deleteLater()
+        _app.processEvents()
+
+
 
 
