@@ -485,3 +485,59 @@ def test_ensure_caption_duration_respects_media_clips():
         studio.close()
         studio.deleteLater()
         app.processEvents()
+
+
+def test_split_block_at_time_never_duplicates_words():
+    """Cắt khối tại playhead không bao giờ lặp từ (khối 1 từ, CJK không dấu cách, hoặc words cũ không khớp text)."""
+    from src.core.types import Word
+    from src.services.subtitle_document_service import SubtitleDocumentService
+
+    # 1. Khối chỉ có 1 từ: từ chối tách chứ không nhân đôi lặp chữ
+    one_word = [SubtitleBlock("00:00:01,000", "00:00:03,000", "Plugin.")]
+    res1, idx1 = SubtitleDocumentService.split_block_at_time(one_word, 2000)
+    assert idx1 == -1
+    assert len(res1) == 1 and res1[0].text == "Plugin."
+    assert SubtitleDocumentService.preview_split_at_time(one_word, 2000) is None
+
+    # 2. Câu CJK không khoảng trắng: tách đôi đúng theo ký tự, không lặp cả câu
+    cjk = [SubtitleBlock("00:00:01,000", "00:00:03,000", "今天的状态非常好。")]
+    res2, idx2 = SubtitleDocumentService.split_block_at_time(cjk, 2000)
+    assert idx2 == 1 and len(res2) == 2
+    assert res2[0].text + res2[1].text == "今天的状态非常好。"
+
+    # 3. target.words bị lệch số từ / chứa từ lặp cũ nhưng target.text đã sửa chuẩn
+    stale_words = [SubtitleBlock(
+        "00:00:00,000", "00:00:03,000",
+        "Sáng nay mình ngồi làm việc",
+        words=[
+            Word(0.0, 0.4, "Sáng"), Word(0.4, 0.8, "nay"),
+            Word(0.8, 1.2, "tôi"), Word(1.2, 1.6, "tôi"),
+            Word(1.6, 2.0, "ngồi"), Word(2.0, 2.5, "làm"), Word(2.5, 3.0, "việc"),
+        ],
+    )]
+    res3, idx3 = SubtitleDocumentService.split_block_at_time(stale_words, 1500)
+    assert idx3 == 1 and len(res3) == 2
+    joined3 = f"{res3[0].text} {res3[1].text}".lower()
+    assert joined3 == "sáng nay mình ngồi làm việc"
+    assert "tôi" not in joined3
+
+    # 4. Số lượng từ khớp nhưng nội dung chữ đã đổi khác words cũ -> phải giữ chữ của target.text
+    edited = [SubtitleBlock(
+        "00:00:00,000", "00:00:02,000",
+        "Xin chào các bạn",
+        words=[Word(0.0, 0.5, "Alo"), Word(0.5, 1.0, "chào"), Word(1.0, 1.5, "mọi"), Word(1.5, 2.0, "người")],
+    )]
+    res4, idx4 = SubtitleDocumentService.split_block_at_time(edited, 1000)
+    assert idx4 == 1
+    assert res4[0].text == "Xin chào" and res4[1].text == "Các bạn"
+    assert [w.word for w in res4[0].words] == ["Xin", "chào"]
+    assert [w.word for w in res4[1].words] == ["Các", "bạn"]
+
+    # 5. Nhánh biên: rỗng, text trắng, khối khoá/tắt, cắt quá sát mép (< 80ms)
+    assert SubtitleDocumentService.split_block_at_time([], 1000) == ([], -1)
+    blank = [SubtitleBlock("00:00:00,000", "00:00:02,000", "   ")]
+    assert SubtitleDocumentService.split_block_at_time(blank, 1000)[1] == -1
+    locked_blk = [SubtitleBlock("00:00:00,000", "00:00:02,000", "Hai từ", locked=True)]
+    assert SubtitleDocumentService.split_block_at_time(locked_blk, 1000)[1] == -1
+    assert SubtitleDocumentService.split_block_at_time(edited, 40)[1] == -1
+

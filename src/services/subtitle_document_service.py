@@ -219,67 +219,65 @@ class SubtitleDocumentService:
             return None
 
         target = blocks[target_idx]
+        text = (target.text or "").strip()
+        if not text:
+            return None
+
         start_ms = target.start_ms
         end_ms = target.end_ms
         cut_sec = cut_time_ms / 1000.0
 
-        w1: Optional[List[Word]] = None
-        w2: Optional[List[Word]] = None
-        part1 = ""
-        part2 = ""
-        split_tok_count = 0
+        # Chỉ dùng mốc từ khi khớp 1-1 với token văn bản hiện tại (tránh lấy chữ cũ/lặp từ trong target.words)
+        valid_words = AcousticAligner.words_matching_tokens(target)
+        tokens, sep = block_tokens(text, valid_words)
+        is_cjk = (sep == "")
+        if len(tokens) < 2:
+            # Khối chỉ có 1 từ / 1 đơn vị không thể chia đôi: tuyệt đối không nhân đôi lặp chữ
+            return None
 
-        words = target.words
-        if words and (words[0].start < start_ms / 1000.0 - 1.0 or words[-1].end > end_ms / 1000.0 + 1.0):
-            # Khối của phiên cũ (trước khi sửa _shift_chunks) mang mốc từ theo giờ trong clip, lệch cả đoạn so với
-            # giờ timeline của khối: kéo về đầu khối để vẫn chia đúng chữ thay vì chỉ tách chữ cuối
-            words = shift_words(words, start_ms / 1000.0 - words[0].start)
-        if words:
-            words_before = [w for w in words if ((w.start + w.end) / 2.0) <= cut_sec]
-            words_after = [w for w in words if ((w.start + w.end) / 2.0) > cut_sec]
-            if not words_before and words_after:
-                words_before = [words_after[0]]
-                words_after = words_after[1:]
-            elif not words_after and words_before:
-                words_after = [words_before[-1]]
-                words_before = words_before[:-1]
+        if valid_words and len(valid_words) == len(tokens):
+            if valid_words[0].start < start_ms / 1000.0 - 1.0 or valid_words[-1].end > end_ms / 1000.0 + 1.0:
+                # Khối của phiên cũ mang mốc từ theo giờ trong clip -> kéo về đầu khối
+                valid_words = shift_words(valid_words, start_ms / 1000.0 - valid_words[0].start)
+            count_before = sum(1 for w in valid_words if ((w.start + w.end) / 2.0) <= cut_sec)
+            split_tok_count = max(1, min(len(tokens) - 1, count_before))
+            w1_raw: Optional[List[Word]] = valid_words[:split_tok_count]
+            w2_raw: Optional[List[Word]] = valid_words[split_tok_count:]
+        else:
+            total_dur = max(1, end_ms - start_ms)
+            ratio = max(0.0, min(1.0, (cut_time_ms - start_ms) / float(total_dur)))
+            split_tok_count = max(1, min(len(tokens) - 1, int(round(len(tokens) * ratio))))
+            w1_raw = None
+            w2_raw = None
 
-            if words_before and words_after:
-                w1 = words_before
-                w2 = words_after
-                split_tok_count = len(w1)
-                part1 = " ".join(w.word for w in w1).strip()
-                part2 = " ".join(w.word for w in w2).strip()
+        # Luôn cắt chữ trực tiếp từ target.text / tokens hiện tại (không bao giờ chép lại w.word bị stale)
+        matches = list(re.finditer(r"\S+", target.text))
+        if not is_cjk and len(matches) == len(tokens):
+            split_char_pos = matches[split_tok_count - 1].end()
+            part1 = target.text[:split_char_pos].strip()
+            part2 = target.text[split_char_pos:].strip()
+        else:
+            part1 = sep.join(tokens[:split_tok_count]).strip()
+            part2 = sep.join(tokens[split_tok_count:]).strip()
+            split_char_pos = max(1, min(len(target.text) - 1, len(part1))) if len(target.text) >= 2 else -1
 
         if not part1 or not part2:
-            tokens = target.text.strip().split()
-            if len(tokens) >= 2:
-                total_dur = max(1, end_ms - start_ms)
-                ratio = max(0.1, min(0.9, (cut_time_ms - start_ms) / float(total_dur)))
-                split_tok_idx = max(1, min(len(tokens) - 1, int(round(len(tokens) * ratio))))
-                split_tok_count = split_tok_idx
-                part1 = " ".join(tokens[:split_tok_idx]).strip()
-                part2 = " ".join(tokens[split_tok_idx:]).strip()
-            else:
-                part1 = target.text.strip()
-                part2 = target.text.strip()
+            return None
 
-        if capitalize_second:
+        if capitalize_second and not is_cjk:
             for i, c in enumerate(part2):
                 if c.isalpha():
                     part2 = part2[:i] + c.upper() + part2[i + 1:]
                     break
-        if w2:
-            t2 = block_tokens(part2)[0]
-            if len(t2) == len(w2):
-                w2 = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(w2, t2)]
 
-        matches = list(re.finditer(r"\S+", target.text))
-        if len(matches) >= 2 and split_tok_count > 0:
-            clamped_tok = max(1, min(len(matches) - 1, split_tok_count))
-            split_char_pos = matches[clamped_tok - 1].end()
-        else:
-            split_char_pos = -1
+        w1: Optional[List[Word]] = None
+        w2: Optional[List[Word]] = None
+        if w1_raw and w2_raw:
+            t1 = block_tokens(part1)[0]
+            t2 = block_tokens(part2)[0]
+            if len(t1) == len(w1_raw) and len(t2) == len(w2_raw):
+                w1 = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(w1_raw, t1)]
+                w2 = [Word(start=w.start, end=w.end, word=tok) for w, tok in zip(w2_raw, t2)]
 
         return target_idx, split_char_pos, part1, part2, w1, w2
 
