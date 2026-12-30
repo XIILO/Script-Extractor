@@ -139,18 +139,40 @@ def has_model_file(model_id: str | None = None) -> bool:
 
 
 def delete_model(model_id: str | None = None) -> bool:
-    """Xoá tệp model tích hợp đang chọn khỏi đĩa (dừng llama-server trước nếu chính model đó đang chạy)."""
+    """Xóa cứng hoàn toàn tệp model LLM đang chọn (dọn runtime + thư mục rỗng nếu không còn model nào khác)."""
+    from src.engines.model_manager import hard_delete_path
+
     spec = get_model_spec(model_id)
     if is_downloading():
         raise RuntimeError(f"{spec['label']} đang được tải, hãy huỷ tải trước khi xoá.")
     if _running_model_id == spec["id"] and _proc is not None and _proc.poll() is None:
         stop()
-    removed = False
+
+    base = llm_dir()
     p = model_path(spec["id"])
-    for candidate in (p, p + ".part"):
-        if os.path.isfile(candidate):
-            os.remove(candidate)
+    removed = hard_delete_path(p)
+    # Nếu không còn model GGUF nào khác trong thư mục llm/, dọn luôn runtime llama-server và thư mục llm/
+    remaining_gguf = False
+    if os.path.isdir(base):
+        try:
+            for entry in os.listdir(base):
+                low = entry.lower()
+                if low.endswith(".gguf") or low.endswith(".gguf.part"):
+                    remaining_gguf = True
+                    break
+        except OSError:
+            remaining_gguf = True
+    if not remaining_gguf:
+        runtime_dir = os.path.dirname(server_path())
+        if os.path.exists(runtime_dir) or os.path.exists(runtime_dir + ".part"):
+            hard_delete_path(runtime_dir)
             removed = True
+        if os.path.isdir(base):
+            try:
+                if not os.listdir(base):
+                    os.rmdir(base)
+            except OSError:
+                pass
     return removed
 
 

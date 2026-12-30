@@ -1853,3 +1853,127 @@ def test_probe_llm_and_stt_api_discover_models(monkeypatch):
         api_key="AIza-bad",
     )
     assert ok_gem is False
+
+
+def test_hard_delete_models_wipes_readonly_part_and_empty_dirs(tmp_path, monkeypatch):
+    """Kiểm tra xóa cứng STT/VAD/MMS/LLM: xóa tệp chỉ đọc, tệp .part/.tmp, runtime LLM cuối cùng và thư mục cha rỗng."""
+    import stat
+    from src.engines import model_manager as mm
+    from src.services import local_llm
+    from src.core.types import RuntimePaths
+
+    models_root = tmp_path / "mô hình Tiếng Việt"
+    whisper_dir = models_root / "ctranslate2" / "Whisper" / "small"
+    whisper_dir.mkdir(parents=True)
+    ro_file = whisper_dir / "model.bin"
+    ro_file.write_bytes(b"weights")
+    os.chmod(ro_file, stat.S_IREAD)
+    (whisper_dir.parent / "small.part").write_bytes(b"partial")
+
+    assert mm.delete_stt_model("whisper-small", models_dir=str(models_root)) is True
+    assert not whisper_dir.exists()
+    assert not (whisper_dir.parent / "small.part").exists()
+    assert not (models_root / "ctranslate2").exists()
+    assert models_root.exists()  # Không bao giờ xóa nhầm thư mục gốc models
+
+    # VAD & Aligner
+    vad_dir = models_root / mm.get_vad_model_spec("silero")["subdir"]
+    vad_dir.mkdir(parents=True)
+    (vad_dir / "silero_vad.onnx").write_bytes(b"v")
+    assert mm.delete_vad_model("silero", models_dir=str(models_root)) is True
+    assert not (models_root / "vad").exists()
+
+    # Local LLM: xóa model cuối cùng phải dọn luôn llama-server runtime và thư mục llm/
+    monkeypatch.setattr(RuntimePaths, "detect", staticmethod(lambda: RuntimePaths(base_dir=str(tmp_path), model_dir=str(models_root))))
+    llm_base = models_root / "llm"
+    rt_dir = llm_base / "runtime"
+    rt_dir.mkdir(parents=True)
+    (rt_dir / "llama-server.exe").write_bytes(b"exe")
+    gguf = llm_base / local_llm.MODEL_FILENAME
+    gguf.write_bytes(b"gguf")
+    (llm_base / (local_llm.MODEL_FILENAME + ".part")).write_bytes(b"part")
+
+    assert local_llm.delete_model("gemma-4-e2b") is True
+    assert not gguf.exists()
+    assert not rt_dir.exists()
+    assert not llm_base.exists()
+
+
+def test_tts_model_store_framework_linking_hard_delete_and_settings_tab(tmp_path, monkeypatch):
+    """Kiểm tra khung Piper TTS: tương thích settings cũ, liên kết ngoài, xóa cứng cục bộ & mở/lưu tab Cài đặt."""
+    import json
+    from PySide6.QtWidgets import QApplication
+    from src.core.system_settings import SystemSettingsManager
+    from src.core.types import RuntimePaths
+    from src.services import tts_model_store as tts
+    from src.ui.components.system_settings_dialog import SystemSettingsDialog, AI_PAGE_INDEX
+
+    models_root = tmp_path / "kho mô hình"
+    monkeypatch.setattr(RuntimePaths, "detect", staticmethod(lambda: RuntimePaths(base_dir=str(tmp_path), model_dir=str(models_root))))
+
+    # Tạo 1 giọng Tiếng Việt cục bộ + 1 giọng Tiếng Trung (pinyin + g2pW) + 1 runtime giả lập
+    rt = models_root / "tts" / "piper" / "runtime" / "piper_tts"
+    (rt / "espeak-ng-data").mkdir(parents=True)
+    (rt / "voice.py").write_text("# stub", encoding="utf-8")
+    g2pw = models_root / "tts" / "piper" / "g2pW"
+    g2pw.mkdir(parents=True)
+    (g2pw / "g2pw.onnx").write_bytes(b"g2pw")
+
+    for vid, ptype in [("vi_VN-vais1000-medium", "espeak"), ("zh_CN-huayan-medium", "pinyin")]:
+        vd = models_root / "tts" / "piper" / "voices" / vid
+        vd.mkdir(parents=True)
+        (vd / f"{vid}.onnx").write_bytes(b"onnx")
+        (vd / f"{vid}.onnx.json").write_text(json.dumps({"phoneme_type": ptype}), encoding="utf-8")
+
+    # Thư mục liên kết ngoài trên đường dẫn tiếng Việt có dấu + khoảng trắng
+    ext_dir = tmp_path / "Ổ đĩa ngoài" / "Giọng Piper Tùy Chỉnh"
+    ext_dir.mkdir(parents=True)
+    (ext_dir / "en_CUSTOM-test.onnx").write_bytes(b"ext")
+    (ext_dir / "en_CUSTOM-test.onnx.json").write_text("{}", encoding="utf-8")
+
+    ok_link, cnt_link = tts.validate_linked_voice_dir(str(ext_dir))
+    assert ok_link is True and cnt_link == 1
+    linked = tts.link_voice_dir(str(ext_dir), [])
+    voices = tts.list_voices(linked_dirs=linked)
+    by_id = {v["id"]: v for v in voices}
+    assert by_id["vi_VN-vais1000-medium"]["status"] == "local"
+    assert by_id["en_CUSTOM-test"]["status"] == "linked"
+
+    # Xóa cứng giọng Trung -> dọn g2pW nhưng giữ nguyên runtime (vì còn giọng Việt)
+    assert tts.delete_voice("zh_CN-huayan-medium") is True
+    assert not g2pw.exists()
+    assert tts.is_runtime_available() is True
+    # Xóa cứng giọng Việt cuối cùng -> dọn sạch cả thư mục piper/runtime; thư mục liên kết ngoài VẪN CÒN NGUYÊN
+    assert tts.delete_voice("vi_VN-vais1000-medium") is True
+    assert not (models_root / "tts" / "piper").exists()
+    assert (ext_dir / "en_CUSTOM-test.onnx").exists()
+
+    # Kiểm tra tương thích settings cũ thiếu tts_config + giao diện tab Giọng đọc (TTS)
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    cfg_file = tmp_path / "system_settings.json"
+    cfg_file.write_text(json.dumps({"theme_mode": "light"}), encoding="utf-8")
+    try:
+        mgr.config_path = str(cfg_file)
+        mgr.reload()
+        assert mgr.settings.tts_config["engine"] == "piper"
+
+        _app = QApplication.instance() or QApplication([])
+        dlg = SystemSettingsDialog(start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+        try:
+            assert dlg.seg_ai_type.group.button(4) is not None
+            dlg._switch_ai_type(4)
+            dlg._tts_linked_dirs = list(linked)
+            dlg._repopulate_tts_voices("en_CUSTOM-test")
+            dlg._action_save()
+            saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+            assert saved["tts_config"]["voice_id"] == "en_CUSTOM-test"
+            assert saved["tts_config"]["linked_dirs"] == linked
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+            _app.processEvents()
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings
+

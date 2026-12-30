@@ -153,7 +153,8 @@
         "src/services/subtitle_document_service.py",
         "src/services/word_timing_store.py",
         "src/services/updater_service.py",
-        "src/services/export_service.py"
+        "src/services/export_service.py",
+        "src/services/tts_model_store.py"
       ],
       "tests": [
         "agent-harness/cli_anything/script_extractor/tests/test_export_mms_and_project_status.py",
@@ -329,6 +330,10 @@
     "src/services/llm_api_service.py": [
       "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py",
       "agent-harness/cli_anything/script_extractor/tests/test_semantic_and_local_llm.py"
+    ],
+    "src/services/tts_model_store.py": [
+      "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py",
+      "agent-harness/cli_anything/script_extractor/tests/test_project_management.py"
     ],
     "src/ui/components/translate_controller.py": [
       "agent-harness/cli_anything/script_extractor/tests/test_llm_provider_config.py"

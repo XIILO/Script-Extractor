@@ -19,7 +19,7 @@ from src.ui.components.update_controller import UpdateController
 from src.ui.background import run_in_background
 from src.ui.panels.whisper_panel import EditableModelCombo
 from src.core.event_bus import event_bus
-from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS, DEFAULT_LOCAL_LLM_CONFIG
+from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS, DEFAULT_LOCAL_LLM_CONFIG, DEFAULT_TTS_CONFIG
 from src.core.version import APP_VERSION
 from src.processors.subtitle_translator import (
     BUILTIN_TRANSLATION_STYLES,
@@ -680,8 +680,8 @@ class SystemSettingsDialog(QDialog):
         lbl_title.setObjectName("settingsPageTitle")
         top_lay.addWidget(lbl_title)
         lbl_sub = QLabel(
-            "Quản lý, lựa chọn và tải từng nhóm mô hình AI riêng biệt: Nhận dạng giọng nói (STT), "
-            "Lọc thoại (VAD), Căn mốc từng từ (MMS) và Trợ lý / Dịch (LLM).",
+            "Quản lý, lựa chọn, liên kết và tải từng nhóm mô hình AI riêng biệt: Nhận dạng giọng nói (STT), "
+            "Lọc thoại (VAD), Căn mốc từng từ (MMS), Trợ lý / Dịch (LLM) và Giọng đọc (TTS).",
             top,
         )
         lbl_sub.setObjectName("settingsHint")
@@ -690,7 +690,7 @@ class SystemSettingsDialog(QDialog):
         top_lay.addSpacing(T.SPACING_SM)
 
         self.seg_ai_type = SegmentedControl(
-            ["Nhận dạng (STT)", "Lọc thoại (VAD)", "Căn chỉnh (MMS)", "LLM / Trợ lý"],
+            ["Nhận dạng (STT)", "Lọc thoại (VAD)", "Căn chỉnh (MMS)", "LLM / Trợ lý", "Giọng đọc (TTS)"],
             button_height=CONTROL_H,
         )
         self.seg_ai_type.group.button(0).setChecked(True)
@@ -729,6 +729,10 @@ class SystemSettingsDialog(QDialog):
         # Tab 3: LLM / Trợ lý
         llm_scroll = self._wrap_ai_tab_scroll(self._build_llm_config_section)
         self.ai_type_stack.addWidget(llm_scroll)
+
+        # Tab 4: Giọng đọc (TTS)
+        tts_scroll = self._wrap_ai_tab_scroll(self._build_tts_config_section)
+        self.ai_type_stack.addWidget(tts_scroll)
         outer.addWidget(self.ai_type_stack, 1)
 
         self.seg_ai_type.group.idClicked.connect(self._switch_ai_type)
@@ -1019,16 +1023,16 @@ class SystemSettingsDialog(QDialog):
         spec = mm.get_vad_model_spec(vid)
         if ThemedConfirmDialog.ask_confirm(
             self,
-            title="Xóa model VAD",
-            message=f"Xóa '{spec['label']}' khỏi ổ đĩa? Có thể tải lại bất kỳ lúc nào.",
+            title="Xóa cứng model VAD",
+            message=f"Xóa cứng hoàn toàn '{spec['label']}' khỏi ổ đĩa? Dữ liệu sẽ mất vĩnh viễn và có thể tải lại bất kỳ lúc nào.",
             icon_name="trash",
             tone="warning",
-            primary_text="Xóa",
+            primary_text="Xóa cứng",
             cancel_text="Giữ lại",
         ):
             if mm.delete_vad_model(vid):
                 self._refresh_ai_vad_controls()
-                event_bus.notify.emit("info", f"Đã xóa {spec['label']}.", 2500)
+                event_bus.notify.emit("info", f"Đã xóa cứng hoàn toàn {spec['label']}.", 2500)
 
     @staticmethod
     def _ai_aligner_spec(aid: str | None = None) -> dict:
@@ -1078,16 +1082,203 @@ class SystemSettingsDialog(QDialog):
         spec = mm.get_aligner_model_spec(aid)
         if ThemedConfirmDialog.ask_confirm(
             self,
-            title="Xóa model MMS",
-            message=f"Xóa '{spec['label']}' khỏi ổ đĩa? Có thể tải lại bất kỳ lúc nào.",
+            title="Xóa cứng model MMS",
+            message=f"Xóa cứng hoàn toàn '{spec['label']}' khỏi ổ đĩa? Dữ liệu sẽ mất vĩnh viễn và có thể tải lại bất kỳ lúc nào.",
             icon_name="trash",
             tone="warning",
-            primary_text="Xóa",
+            primary_text="Xóa cứng",
             cancel_text="Giữ lại",
         ):
             if mm.delete_aligner_model(aid):
                 self._refresh_ai_aligner_controls()
-                event_bus.notify.emit("info", f"Đã xóa {spec['label']}.", 2500)
+                event_bus.notify.emit("info", f"Đã xóa cứng hoàn toàn {spec['label']}.", 2500)
+
+    def _build_tts_config_section(self, lay: QVBoxLayout) -> None:
+        self._tts_linked_dirs: list[str] = []
+
+        self.cmb_tts_engine = QComboBox()
+        self.cmb_tts_engine.setFixedWidth(CONTROL_W)
+        self.cmb_tts_engine.addItem("Piper TTS (Offline CPU - ONNX)", "piper")
+
+        self.cmb_tts_voice = QComboBox()
+        self.cmb_tts_voice.view().setMinimumWidth(380)
+        self.btn_tts_download = ModelDownloadButton(
+            get_spec=self._tts_voice_spec,
+            missing_bytes=self._tts_voice_missing_bytes,
+            download_fn=self._tts_voice_download,
+            resolve_id=self._tts_voice_resolve_id,
+        )
+        self.btn_tts_delete = self._make_model_delete_button(
+            "Xóa cứng hoàn toàn gói giọng nói TTS đang chọn khỏi ổ đĩa",
+            self._on_delete_tts_voice,
+        )
+        self.btn_tts_download.state_changed.connect(self._refresh_tts_controls)
+        self.cmb_tts_voice.currentIndexChanged.connect(self._on_tts_voice_changed)
+
+        voice_box = QWidget()
+        voice_box.setFixedWidth(CONTROL_W)
+        voice_lay = QHBoxLayout(voice_box)
+        voice_lay.setContentsMargins(0, 0, 0, 0)
+        voice_lay.setSpacing(6)
+        voice_lay.addWidget(self.cmb_tts_voice, 1)
+        voice_lay.addWidget(self.btn_tts_download)
+        voice_lay.addWidget(self.btn_tts_delete)
+
+        self.btn_tts_link_dir = QPushButton("Liên kết thư mục...", self)
+        self.btn_tts_link_dir.setFixedHeight(CONTROL_H)
+        self.btn_tts_link_dir.clicked.connect(self._on_link_tts_dir)
+
+        self.btn_tts_unlink_dir = QPushButton("Gỡ liên kết", self)
+        self.btn_tts_unlink_dir.setFixedHeight(CONTROL_H)
+        self.btn_tts_unlink_dir.clicked.connect(self._on_unlink_tts_dirs)
+
+        link_box = QWidget()
+        link_box.setFixedWidth(CONTROL_W)
+        link_lay = QHBoxLayout(link_box)
+        link_lay.setContentsMargins(0, 0, 0, 0)
+        link_lay.setSpacing(6)
+        link_lay.addWidget(self.btn_tts_link_dir, 1)
+        link_lay.addWidget(self.btn_tts_unlink_dir)
+
+        self._lbl_tts_hint = QLabel("", self)
+        self._lbl_tts_hint.setObjectName("settingsHint")
+        self._lbl_tts_hint.setWordWrap(True)
+
+        self._add_group(lay, "Khung mô hình Giọng đọc (Piper TTS - Tách rời model)", [
+            self._row(
+                "Bộ máy tổng hợp (Engine)",
+                "Model và runtime nằm riêng tại thư mục models/tts/piper hoặc thư mục liên kết ngoài.",
+                self.cmb_tts_engine,
+            ),
+            self._row(
+                "Giọng nói (Voice)",
+                "Chọn giọng sẵn có, bấm nút tròn để tải hoặc thùng rác để xóa cứng.",
+                voice_box,
+            ),
+            self._row(
+                "Liên kết thư mục model ngoài",
+                "Gắn thêm thư mục chứa cặp .onnx + .onnx.json từ ổ đĩa khác mà không cần sao chép.",
+                link_box,
+            ),
+        ])
+        lay.addWidget(self._lbl_tts_hint)
+
+    def _tts_voice_spec(self, vid: str | None = None) -> dict:
+        from src.services import tts_model_store as tts
+        return tts.get_voice_spec(vid, linked_dirs=getattr(self, "_tts_linked_dirs", ()))
+
+    def _tts_voice_missing_bytes(self, vid: str | None = None) -> int:
+        from src.services import tts_model_store as tts
+        return tts.voice_missing_bytes(vid, linked_dirs=getattr(self, "_tts_linked_dirs", ()))
+
+    @staticmethod
+    def _tts_voice_download(cb, ev, model_id: str | None = None) -> str:
+        from src.services import tts_model_store as tts
+        return tts.download_voice(cb, ev, model_id=model_id)
+
+    @staticmethod
+    def _tts_voice_resolve_id(vid: str | None = None) -> str:
+        from src.services import tts_model_store as tts
+        return tts.get_voice_spec(vid)["id"]
+
+    def _repopulate_tts_voices(self, prefer_id: str | None = None) -> None:
+        if not hasattr(self, "cmb_tts_voice"):
+            return
+        from src.services import tts_model_store as tts
+        target_id = prefer_id if prefer_id is not None else str(self.cmb_tts_voice.currentData() or "")
+        voices = tts.list_voices(linked_dirs=self._tts_linked_dirs)
+        self.cmb_tts_voice.blockSignals(True)
+        try:
+            self.cmb_tts_voice.clear()
+            for v in voices:
+                tag = "Đã cài" if v["status"] == "local" else ("Liên kết" if v["status"] == "linked" else "Chưa tải")
+                self.cmb_tts_voice.addItem(f"[{tag}] {v['label']}", v["id"])
+            idx = self.cmb_tts_voice.findData(target_id) if target_id else 0
+            self.cmb_tts_voice.setCurrentIndex(max(0, idx))
+        finally:
+            self.cmb_tts_voice.blockSignals(False)
+        self._refresh_tts_controls()
+
+    def _on_tts_voice_changed(self) -> None:
+        self._refresh_tts_controls()
+
+    def _refresh_tts_controls(self) -> None:
+        if not hasattr(self, "cmb_tts_voice"):
+            return
+        from src.services import tts_model_store as tts
+        vid = str(self.cmb_tts_voice.currentData() or DEFAULT_TTS_CONFIG["voice_id"])
+        spec = tts.get_voice_spec(vid, linked_dirs=self._tts_linked_dirs)
+        status = spec.get("status", "missing")
+        can_dl = (status == "missing") and bool(spec.get("repo_prefix"))
+        self.btn_tts_download.set_model_id(vid, enabled=can_dl)
+        self.btn_tts_delete.setEnabled(status == "local" and not self.btn_tts_download.is_downloading)
+        self.btn_tts_unlink_dir.setEnabled(bool(self._tts_linked_dirs))
+        if getattr(self, "_lbl_tts_hint", None) is not None:
+            rt_txt = "Sẵn sàng" if tts.is_runtime_available() else "Chưa tải (tự tải kèm khi tải giọng)"
+            state_txt = "Đã cài cục bộ" if status == "local" else ("Đang liên kết từ ngoài" if status == "linked" else "Chưa tải")
+            linked_txt = ", ".join(self._tts_linked_dirs) if self._tts_linked_dirs else "Không có"
+            self._lbl_tts_hint.setText(
+                f"• Trạng thái giọng: {state_txt} ({spec.get('quality', '-')}) | Runtime Piper: {rt_txt}\n"
+                f"• Thư mục gốc: {tts.piper_root_dir()} | Liên kết ngoài: {linked_txt}"
+            )
+
+    def _on_link_tts_dir(self) -> None:
+        from src.services import tts_model_store as tts
+        chosen = QFileDialog.getExistingDirectory(self, "Chọn thư mục chứa model Piper (.onnx + .onnx.json)")
+        if not chosen:
+            return
+        ok, count = tts.validate_linked_voice_dir(chosen)
+        self._tts_linked_dirs = tts.link_voice_dir(chosen, self._tts_linked_dirs)
+        self._repopulate_tts_voices()
+        if ok:
+            event_bus.notify.emit("info", f"Đã liên kết thư mục model TTS ({count} giọng hợp lệ).", 3000)
+        else:
+            event_bus.notify.emit("warning", "Đã liên kết thư mục nhưng chưa thấy cặp .onnx + .onnx.json hợp lệ bên trong.", 3500)
+
+    def _on_unlink_tts_dirs(self) -> None:
+        if not self._tts_linked_dirs:
+            return
+        self._tts_linked_dirs = []
+        self._repopulate_tts_voices()
+        event_bus.notify.emit("info", "Đã gỡ liên kết các thư mục model TTS ngoài (tệp gốc trên ổ đĩa được giữ nguyên).", 3000)
+
+    def _on_delete_tts_voice(self) -> None:
+        from src.services import tts_model_store as tts
+        from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+        vid = str(self.cmb_tts_voice.currentData() or "")
+        spec = tts.get_voice_spec(vid, linked_dirs=self._tts_linked_dirs)
+        if spec.get("status") != "local":
+            return
+        if ThemedConfirmDialog.ask_confirm(
+            self,
+            title="Xóa cứng giọng đọc TTS",
+            message=f"Xóa cứng hoàn toàn '{spec['label']}' khỏi ổ đĩa? Nếu không còn giọng cục bộ nào khác, thư mục runtime/g2pW đi kèm cũng sẽ được dọn sạch.",
+            icon_name="trash",
+            tone="warning",
+            primary_text="Xóa cứng",
+            cancel_text="Giữ lại",
+        ):
+            self.btn_tts_delete.setEnabled(False)
+            run_in_background(
+                tts.delete_voice,
+                vid,
+                on_done=lambda removed: (
+                    self._repopulate_tts_voices(prefer_id=vid),
+                    event_bus.notify.emit("info", f"Đã xóa cứng hoàn toàn {spec['label']}.", 2500) if removed else None,
+                ),
+                on_error=lambda err: (
+                    self._refresh_tts_controls(),
+                    event_bus.notify.emit("warning", f"Không xóa được {spec['label']}: {err}", 3500),
+                ),
+            )
+
+    def _load_tts_values(self) -> None:
+        if not hasattr(self, "cmb_tts_voice"):
+            return
+        tcfg = self.manager._coerce("tts_config", getattr(self.manager.settings, "tts_config", DEFAULT_TTS_CONFIG))
+        self._tts_linked_dirs = list(tcfg.get("linked_dirs", []))
+        self.cmb_tts_engine.setCurrentIndex(max(0, self.cmb_tts_engine.findData(tcfg.get("engine", "piper"))))
+        self._repopulate_tts_voices(prefer_id=str(tcfg.get("voice_id", DEFAULT_TTS_CONFIG["voice_id"])))
 
     def _build_llm_config_section(self, lay: QVBoxLayout) -> None:
         self.seg_llm_source = SegmentedControl(
@@ -1434,11 +1625,11 @@ class SystemSettingsDialog(QDialog):
         from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
         if not ThemedConfirmDialog.ask_confirm(
             self,
-            title="Xoá model cục bộ",
-            message=f"Xoá tệp {spec['label']} ({spec['size_bytes'] / 1e9:.1f} GB) khỏi máy để giải phóng dung lượng?",
+            title="Xoá cứng model cục bộ",
+            message=f"Xoá cứng hoàn toàn tệp {spec['label']} ({spec['size_bytes'] / 1e9:.1f} GB) khỏi ổ đĩa (và dọn runtime nếu không còn model nào)? Dữ liệu sẽ mất vĩnh viễn.",
             icon_name="trash",
             tone="warning",
-            primary_text="Xoá model",
+            primary_text="Xoá cứng",
             cancel_text="Huỷ",
         ):
             return
@@ -1449,7 +1640,7 @@ class SystemSettingsDialog(QDialog):
             return
         self._on_translate_engine_changed()
         if removed:
-            event_bus.notify.emit("info", f"Đã xoá {spec['label']} khỏi máy.", 3000)
+            event_bus.notify.emit("info", f"Đã xoá cứng hoàn toàn {spec['label']} khỏi máy.", 3000)
 
     @staticmethod
     def _sync_card_dividers(card: QFrame) -> None:
@@ -2156,6 +2347,7 @@ class SystemSettingsDialog(QDialog):
             self._load_ai_vad_values()
             self._refresh_ai_aligner_controls()
             self._load_llm_config()
+            self._load_tts_values()
             b_mid = resolve_model_id(getattr(cfg, "translate_builtin_model", None))
             engine_val = (
                 "provider"
@@ -2505,6 +2697,12 @@ class SystemSettingsDialog(QDialog):
             local_llm.set_idle_keep_alive(cfg.keep_local_llm_warm)
             if cfg.keep_local_llm_warm and cfg.translate_engine != "provider":
                 local_llm.prewarm_async(cfg.translate_builtin_model)
+            if hasattr(self, "cmb_tts_voice"):
+                cfg.tts_config = self.manager._coerce("tts_config", {
+                    "engine": str(self.cmb_tts_engine.currentData() or "piper"),
+                    "voice_id": str(self.cmb_tts_voice.currentData() or DEFAULT_TTS_CONFIG["voice_id"]),
+                    "linked_dirs": list(getattr(self, "_tts_linked_dirs", [])),
+                })
         if self._page_built[RECHUNK_PAGE_INDEX]:
             mode_map = {0: "smart", 1: "text", 2: "llm"}
             rc_mode = mode_map.get(self.rc_mode_group.checkedId(), "smart")

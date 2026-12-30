@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 import shutil
+import stat
 import threading
 import urllib.request
 from dataclasses import dataclass
@@ -595,12 +596,65 @@ def download_stt_model(
     )
 
 
-def delete_stt_model(model_id: str | None = None, models_dir: str | None = None) -> bool:
-    target = stt_model_dir(model_id, models_dir=models_dir)
-    if not os.path.isdir(target):
+def _force_remove_readonly(func, path, _exc_info) -> None:
+    """Gỡ thuộc tính chỉ đọc trên Windows trước khi xóa cứng tệp/thư mục model."""
+    try:
+        os.chmod(path, stat.S_IWRITE)
+    except OSError:
+        pass
+    func(path)
+
+
+def hard_delete_path(target_path: str, stop_at_parents: tuple[str, ...] = ()) -> bool:
+    """
+    Xóa cứng hoàn toàn tệp/thư mục model (không đưa vào Thùng rác), dọn các tệp `.part`/`.tmp` đi kèm
+    và dọn các thư mục cha bị bỏ trống bên trong `stop_at_parents`.
+    """
+    norm_target = os.path.normpath(clean_unicode_path(target_path)) if target_path else ""
+    if not norm_target:
         return False
-    shutil.rmtree(target, ignore_errors=False)
-    return True
+    stops = {
+        os.path.normcase(os.path.abspath(os.path.normpath(clean_unicode_path(p))))
+        for p in stop_at_parents
+        if p
+    }
+    if os.path.normcase(os.path.abspath(norm_target)) in stops:
+        return False
+
+    removed = False
+    for cand in (norm_target, norm_target + ".part", norm_target + ".tmp"):
+        if os.path.islink(cand) or os.path.isfile(cand):
+            try:
+                os.chmod(cand, stat.S_IWRITE)
+            except OSError:
+                pass
+            os.remove(cand)
+            removed = True
+        elif os.path.isdir(cand):
+            shutil.rmtree(cand, onerror=_force_remove_readonly)
+            removed = True
+
+    if removed and stops:
+        cur = os.path.dirname(os.path.abspath(norm_target))
+        while cur and os.path.normcase(cur) not in stops:
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur or not os.path.isdir(cur):
+                break
+            try:
+                if not os.listdir(cur):
+                    os.rmdir(cur)
+                    cur = parent
+                    continue
+            except OSError:
+                pass
+            break
+    return removed
+
+
+def delete_stt_model(model_id: str | None = None, models_dir: str | None = None) -> bool:
+    root = _resolve_models_root(models_dir)
+    target = stt_model_dir(model_id, models_dir=models_dir)
+    return hard_delete_path(target, stop_at_parents=(root,))
 
 
 def list_builtin_vad_models() -> list[dict[str, Any]]:
@@ -636,15 +690,13 @@ def download_vad_model(
 
 def delete_vad_model(vad_id: str | None = None, models_dir: str | None = None) -> bool:
     spec = get_vad_model_spec(vad_id)
-    target = os.path.join(_resolve_models_root(models_dir), spec["subdir"])
-    if not os.path.isdir(target):
-        return False
+    root = _resolve_models_root(models_dir)
+    target = os.path.join(root, spec["subdir"])
     if spec["id"] == "firered":
         FireRedVadEngine.instance().release()
     elif spec["id"] == "silero":
         SileroVadEngine.instance().release()
-    shutil.rmtree(target, ignore_errors=False)
-    return True
+    return hard_delete_path(target, stop_at_parents=(root,))
 
 
 def list_builtin_aligner_models() -> list[dict[str, Any]]:
@@ -702,11 +754,8 @@ def delete_aligner_model(aligner_id: str | None = None, models_dir: str | None =
         return False
     root = _resolve_models_root(models_dir)
     target = os.path.join(root, spec["subdir"])
-    if not os.path.isdir(target):
-        return False
     CTCForcedAligner.clear_cache()
-    shutil.rmtree(target, ignore_errors=False)
-    return True
+    return hard_delete_path(target, stop_at_parents=(root,))
 
 
 def capabilities_for_engine_label(engine_label: str | None) -> EngineCapabilities:

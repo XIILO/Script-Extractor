@@ -166,6 +166,13 @@ DEFAULT_STT_VAD_CONFIG: Dict[str, Any] = {
 }
 
 
+DEFAULT_TTS_CONFIG: Dict[str, Any] = {
+    "engine": "piper",
+    "voice_id": "vi_VN-vais1000-medium",
+    "linked_dirs": [],
+}
+
+
 @dataclass
 class SystemSettings:
     """Domain Model lưu trữ toàn bộ các cờ tính năng, tham số hệ thống và phím tắt tùy biến."""
@@ -204,6 +211,8 @@ class SystemSettings:
     local_llm_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_LOCAL_LLM_CONFIG))
     # Cấu hình lọc giọng nói (VAD) cho quá trình nhận dạng STT (tab Cấu hình AI -> Lọc thoại VAD)
     stt_vad_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_STT_VAD_CONFIG))
+    # Khung liên kết mô hình giọng đọc (TTS - Piper): lưu engine, voice mặc định & thư mục liên kết ngoài
+    tts_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_TTS_CONFIG))
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'
     srt_drop_placement: str = "ask"
     # DEPRECATED: app chỉ còn MỘT theme sáng. Giữ khoá để bản main.py/code cũ còn đọc
@@ -418,6 +427,28 @@ class SystemSettingsManager:
             merged["threshold"] = max(0.10, min(0.95, float(merged.get("threshold", 0.50))))
             merged["min_silence_ms"] = max(100, min(3000, int(merged.get("min_silence_ms", 120))))
             merged["speech_pad_ms"] = max(0, min(1000, int(merged.get("speech_pad_ms", 300))))
+            return merged
+        if key == "tts_config":
+            merged = dict(DEFAULT_TTS_CONFIG)
+            if isinstance(value, dict):
+                eng = str(value.get("engine", merged["engine"]) or merged["engine"]).strip().lower()
+                merged["engine"] = eng if eng in ("piper",) else "piper"
+                vid = str(value.get("voice_id", merged["voice_id"]) or merged["voice_id"]).strip()
+                if vid:
+                    merged["voice_id"] = vid
+                raw_dirs = value.get("linked_dirs", [])
+                if isinstance(raw_dirs, list):
+                    seen_dirs: set[str] = set()
+                    clean_dirs: list[str] = []
+                    for d in raw_dirs:
+                        s = str(d or "").strip()
+                        if not s:
+                            continue
+                        norm_k = os.path.normcase(os.path.normpath(s))
+                        if norm_k not in seen_dirs:
+                            seen_dirs.add(norm_k)
+                            clean_dirs.append(os.path.normpath(s))
+                    merged["linked_dirs"] = clean_dirs
             return merged
         if key == "custom_translation_styles":
             if not isinstance(value, list):
