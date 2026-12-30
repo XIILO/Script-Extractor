@@ -232,8 +232,9 @@ class SystemSettings:
     update_manifest_url: str = "https://github.com/XIILO/Script-Extractor/releases/latest/download/latest.json"
     auto_check_updates: bool = True
     skipped_update_version: str = ""
-    # Phiên bản schema cấu hình để di chuyển mặc định 1 lần khi nâng cấp (2 = bật MMS-300M mặc định)
-    settings_schema_version: int = 2
+    # Phiên bản schema cấu hình để di chuyển mặc định 1 lần khi nâng cấp:
+    # 2 = bật MMS-300M mặc định; 3 = checkpoint TinyASR + FireRedVAD + MMS-300M + Piper TTS & xóa Whisper cũ.
+    settings_schema_version: int = 3
 
 
 class SystemSettingsManager:
@@ -260,9 +261,30 @@ class SystemSettingsManager:
         self.load()
         self._initialized = True
 
+    def _apply_checkpoint_3_cleanup(self) -> None:
+        """Thực thi dọn model Whisper cũ và chuyển preset Mặc Định sang TinyASR đúng 1 lần khi lên schema 3."""
+        try:
+            from src.engines import model_manager as mm
+
+            seen: set[str] = set()
+            candidates = [os.path.join(self.base_dir, "models")]
+            custom = (getattr(self.settings, "custom_models_dir", "") or "").strip()
+            if custom:
+                candidates.append(custom)
+            for mdir in candidates:
+                norm = os.path.normcase(os.path.normpath(mdir))
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                mm.purge_legacy_whisper_models(models_dir=mdir)
+            mm.migrate_default_preset_to_tinyasr(self.base_dir)
+        except Exception as ex:
+            logger.warning(f"Lỗi dọn checkpoint 3: {ex}")
+
     def load(self) -> SystemSettings:
         self.last_load_error = ""
         if not os.path.exists(self.config_path):
+            self._apply_checkpoint_3_cleanup()
             if not self.save():
                 self.last_load_error = f"Không tạo được file cấu hình: {self.config_path}"
             return self.settings
@@ -272,7 +294,10 @@ class SystemSettingsManager:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 raw_data = json.load(f)
             if isinstance(raw_data, dict):
-                raw_schema = int(raw_data.get("settings_schema_version", 1) or 1)
+                try:
+                    raw_schema = int(raw_data.get("settings_schema_version", 1) or 1)
+                except (TypeError, ValueError):
+                    raw_schema = 1
                 for k, v in raw_data.items():
                     if hasattr(self.settings, k):
                         setattr(self.settings, k, self._coerce(k, v))
@@ -282,6 +307,13 @@ class SystemSettingsManager:
                     if isinstance(self.settings.rechunk_config, dict):
                         self.settings.rechunk_config["use_mms_align"] = True
                     self.settings.settings_schema_version = 2
+                    migrated = True
+                # Checkpoint 3: xóa cứng model CTranslate2 Whisper cũ, chuyển preset Mặc Định sang TinyASR.
+                if raw_schema < 3:
+                    self._apply_checkpoint_3_cleanup()
+                    if not isinstance(self.settings.tts_config, dict) or not self.settings.tts_config:
+                        self.settings.tts_config = dict(DEFAULT_TTS_CONFIG)
+                    self.settings.settings_schema_version = 3
                     migrated = True
         except Exception as ex:
             self.last_load_error = f"Lỗi đọc file system_settings.json: {ex}"

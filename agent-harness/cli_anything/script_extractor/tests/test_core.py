@@ -2020,3 +2020,108 @@ def test_cjk_reconcile_merges_standalone_punctuation_no_orphan_cues():
 
     from src.processors.text_sanitizer import TextSanitizer
     assert TextSanitizer.normalize_cjk_punctuation("我每天早上七点起床,1,000元,12:30!") == "我每天早上七点起床，1,000元，12:30！"
+
+
+def test_checkpoint_3_migrates_legacy_whisper_and_preset_once(tmp_path):
+    """Nâng cấp lên schema 3 xóa cứng ctranslate2 cũ, chuyển preset Mặc Định sang TinyASR, hỗ trợ path có dấu."""
+    import json
+    from src.core.system_settings import SystemSettingsManager
+
+    root = tmp_path / "Thư mục cài đặt tiếng Việt"
+    legacy_bin = root / "models" / "ctranslate2" / "Whisper_v3" / "large-turbo-v3" / "model.bin"
+    legacy_bin.parent.mkdir(parents=True, exist_ok=True)
+    legacy_bin.write_bytes(b"weights")
+
+    preset_file = root / "config" / "presets" / "whisper_v3.json"
+    preset_file.parent.mkdir(parents=True, exist_ok=True)
+    preset_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "presets": {
+                    "Mặc Định": {
+                        "name": "Mặc Định",
+                        "config": {
+                            "model_label": "CTranslate2 - Whisper_v3 - large-turbo-v3",
+                            "model_size": "large-turbo-v3",
+                            "auto_vad_language": False,
+                            "vad_model": "silero",
+                        },
+                    }
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    cfg_file = root / "config" / "system_settings.json"
+    cfg_file.write_text(
+        json.dumps({"settings_schema_version": 2, "rechunk_config": {"use_mms_align": False}}),
+        encoding="utf-8",
+    )
+
+    mgr = SystemSettingsManager.__new__(SystemSettingsManager)
+    mgr._initialized = False
+    mgr.__init__(base_dir=str(root))
+
+    assert mgr.settings.settings_schema_version == 3
+    assert mgr.settings.rechunk_config["use_mms_align"] is False
+    assert not (root / "models" / "ctranslate2").exists()
+    updated_preset = json.loads(preset_file.read_text(encoding="utf-8"))["presets"]["Mặc Định"]["config"]
+    assert updated_preset["model_label"] == "TinyASR - TinyASR - vi"
+    assert updated_preset["model_size"] == ""
+    assert updated_preset["auto_vad_language"] is True
+    assert updated_preset["vad_model"] == "firered"
+
+    # Sau khi đã ở schema 3, lần load tiếp theo không xóa lại thư mục ctranslate2 nếu user tự thêm lại
+    (root / "models" / "ctranslate2" / "manual.txt").parent.mkdir(parents=True, exist_ok=True)
+    (root / "models" / "ctranslate2" / "manual.txt").write_text("keep", encoding="utf-8")
+    mgr2 = SystemSettingsManager.__new__(SystemSettingsManager)
+    mgr2._initialized = False
+    mgr2.__init__(base_dir=str(root))
+    assert (root / "models" / "ctranslate2" / "manual.txt").exists()
+
+
+def test_ensure_default_checkpoint_models_downloads_missing_and_handles_errors(tmp_path, monkeypatch):
+    """Chỉ tải model default còn thiếu, bỏ qua model đã có và ghi nhận mục lỗi mạng không làm dừng lô."""
+    import threading
+    from src.engines import model_manager as mm
+    from src.services import tts_model_store as tts_store
+
+    calls = []
+    monkeypatch.setattr(mm, "stt_model_missing_bytes", lambda mid, models_dir=None: 0 if mid == "tinyasr-vi" else 100)
+    monkeypatch.setattr(mm, "vad_model_missing_bytes", lambda vid, models_dir=None: 50)
+    monkeypatch.setattr(mm, "aligner_model_missing_bytes", lambda aid, models_dir=None: 0)
+    monkeypatch.setattr(tts_store, "voice_missing_bytes", lambda tid, models_dir=None: 200 if tid == "vi_VN-vais1000-medium" else 0)
+
+    def _fake_stt(on_progress=None, cancel_event=None, *, model_id=None, models_dir=None):
+        calls.append(("stt", model_id))
+        if model_id == "tinyasr-zh":
+            raise RuntimeError("offline")
+        if on_progress:
+            on_progress(1.0)
+        return str(tmp_path)
+
+    monkeypatch.setattr(mm, "download_stt_model", _fake_stt)
+    monkeypatch.setattr(mm, "download_vad_model", lambda cb=None, ev=None, *, vad_id=None, models_dir=None: calls.append(("vad", vad_id)) or str(tmp_path))
+    monkeypatch.setattr(tts_store, "download_voice", lambda cb=None, ev=None, *, model_id=None, models_dir=None: calls.append(("tts", model_id)) or str(tmp_path))
+
+    progress_ticks = []
+    summary = mm.ensure_default_checkpoint_models(
+        models_dir=str(tmp_path),
+        on_progress=lambda f, lbl: progress_ticks.append((f, lbl)),
+    )
+    assert "stt:tinyasr-vi" in summary["skipped"]
+    assert "aligner:mms_fa" in summary["skipped"]
+    assert "stt:tinyasr-en-es-it-pt" in summary["downloaded"]
+    assert "vad:firered" in summary["downloaded"]
+    assert "tts:vi_VN-vais1000-medium" in summary["downloaded"]
+    assert summary["failed"] == ["stt:tinyasr-zh"]
+    assert progress_ticks and progress_ticks[-1][0] == 1.0
+
+    # Hủy trước khi chạy phải thoát sạch không tải mục nào
+    calls.clear()
+    ev = threading.Event()
+    ev.set()
+    summary_cancel = mm.ensure_default_checkpoint_models(models_dir=str(tmp_path), cancel_event=ev)
+    assert summary_cancel["downloaded"] == [] and summary_cancel["failed"] == [] and calls == []

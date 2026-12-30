@@ -524,10 +524,10 @@ def test_settings_schema_migration_enables_mms_once(tmp_path):
     mgr = SystemSettingsManager.__new__(SystemSettingsManager)
     mgr._initialized = False
     mgr.__init__(base_dir=str(tmp_path))
-    assert mgr.settings.settings_schema_version == 2
+    assert mgr.settings.settings_schema_version == 3
     assert mgr.settings.rechunk_config["use_mms_align"] is True
 
-    # Sau khi đã lên schema 2, nếu người dùng chủ động tắt MMS thì phải giữ False vĩnh viễn
+    # Sau khi đã lên schema mới, nếu người dùng chủ động tắt MMS thì phải giữ False vĩnh viễn
     mgr.settings.rechunk_config["use_mms_align"] = False
     mgr.save()
     mgr2 = SystemSettingsManager.__new__(SystemSettingsManager)

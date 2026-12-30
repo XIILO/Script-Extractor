@@ -2,6 +2,7 @@
 from __future__ import annotations
 import os
 import sys
+import threading
 import time
 from collections import deque
 from src.services.asset_service import AssetService
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QStackedWidget,
     QApplication, QLineEdit, QTextEdit, QPlainTextEdit, QSizePolicy
 )
-from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QEasingCurve, QPoint, QRect
+from PySide6.QtCore import Qt, QTimer, QEvent, QKeyCombination, QEasingCurve, QPoint, QRect, Signal
 from src.ui.components.transition_veil import SnapshotTransition, THEME_MS, PAGE_MS, PANEL_MS, SETTINGS_MS
 from src.ui.theme_manager import theme
 from PySide6.QtGui import QAction, QKeySequence
@@ -56,6 +57,8 @@ class AppWindow(QMainWindow):
 
     # Hiệu ứng lò xo chỉ đổi KÍCH THƯỚC panel: không thêm màu/chữ/style mới nên Light & Dark giữ nguyên,
     # mọi màu nền/viền vẫn lấy từ theme.py như trước.
+    _default_models_setup_done = Signal(object)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"Dự án chưa đặt tên — {APP_TITLE}")
@@ -91,6 +94,8 @@ class AppWindow(QMainWindow):
         event_bus.dispatch_to_caption.connect(self._on_dispatch_to_caption)
         event_bus.dispatch_to_audio.connect(self._on_dispatch_to_audio)
         event_bus.dispatch_to_autoedit.connect(self._on_dispatch_to_autoedit)
+        self._default_setup_cancel = threading.Event()
+        self._default_models_setup_done.connect(self._on_default_models_setup_done)
 
         self.task_manager.signals.started.connect(self._sync_primary_action_state)
         self.task_manager.signals.progress.connect(self._update_progress)
@@ -114,6 +119,7 @@ class AppWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)
         QTimer.singleShot(3000, self._schedule_deferred_housekeeping)
         QTimer.singleShot(2500, self._prewarm_local_llm_on_startup)
+        QTimer.singleShot(4500, self._ensure_default_models_on_startup)
 
     def _prewarm_local_llm_on_startup(self, *, force: bool = False) -> None:
         """Kích hoạt sẵn model LLM trên máy ngay khi mở app (nếu đã tải và bật giữ ấm) để không phải chờ lượt gọi đầu."""
@@ -4437,6 +4443,53 @@ class AppWindow(QMainWindow):
         from src.ui.components.update_controller import UpdateController
         UpdateController().check_updates(self, silent=True)
 
+    def _ensure_default_models_on_startup(self) -> None:
+        """Tự động kiểm tra và tải các model mặc định bị thiếu trên luồng nền khi khởi động."""
+        if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("STT_NO_AUTO_MODEL_SETUP"):
+            return
+        from src.engines import model_manager as mm
+
+        pending = mm.pending_default_checkpoint_models(models_dir=self.paths.model_dir)
+        if not pending:
+            return
+        event_bus.notify.emit(
+            "info",
+            f"Đang tự động cài {len(pending)} model mặc định ở luồng nền...",
+            4000,
+        )
+        cancel_ev = self._default_setup_cancel
+        models_dir = self.paths.model_dir
+
+        def _worker() -> None:
+            summary = mm.ensure_default_checkpoint_models(models_dir=models_dir, cancel_event=cancel_ev)
+            if cancel_ev.is_set():
+                return
+            try:
+                self._default_models_setup_done.emit(summary)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, name="default-models-setup", daemon=True).start()
+
+    def _on_default_models_setup_done(self, summary: object) -> None:
+        """Làm mới danh sách model và báo kết quả trên luồng giao diện sau khi tải xong model mặc định."""
+        if self._default_setup_cancel.is_set() or not isinstance(summary, dict):
+            return
+        downloaded = list(summary.get("downloaded") or [])
+        failed = list(summary.get("failed") or [])
+        if downloaded:
+            panel = getattr(self, "whisper_panel", None)
+            if panel is not None and hasattr(panel, "_on_stt_download_state_changed"):
+                panel._on_stt_download_state_changed()
+            self.available_models = self.task_manager.get_available_models()
+            event_bus.notify.emit("success", f"Đã cài xong {len(downloaded)} model mặc định.", 4000)
+        if failed:
+            event_bus.notify.emit(
+                "warning",
+                f"Còn {len(failed)} model mặc định chưa tải được (kiểm tra mạng rồi mở lại Cài đặt).",
+                5000,
+            )
+
     def hideEvent(self, event):
         # Ẩn/thu nhỏ cửa sổ giữa lúc panel đang trượt: chốt luôn trạng thái đích, không giữ nhịp 8ms vô ích
         self._snap_side_morph()
@@ -4461,6 +4514,11 @@ class AppWindow(QMainWindow):
             event.ignore()
             return
         QApplication.instance().removeEventFilter(self)
+        self._default_setup_cancel.set()
+        try:
+            self._default_models_setup_done.disconnect(self._on_default_models_setup_done)
+        except (RuntimeError, TypeError):
+            pass
         if self._translator is not None:
             self._translator.cancel()
         local_llm = sys.modules.get("src.services.local_llm")  # chưa từng dùng thì không cần nạp

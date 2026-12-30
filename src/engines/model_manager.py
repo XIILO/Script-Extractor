@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import json
 import os
 import shutil
 import stat
@@ -756,6 +757,159 @@ def delete_aligner_model(aligner_id: str | None = None, models_dir: str | None =
     target = os.path.join(root, spec["subdir"])
     CTCForcedAligner.clear_cache()
     return hard_delete_path(target, stop_at_parents=(root,))
+
+
+# Checkpoint 3 (TinyASR Telegram + FireRedVAD + MMS-300M + Piper TTS) thay thế cụm Whisper cũ.
+DEFAULT_MODELS_CHECKPOINT = 3
+DEFAULT_CHECKPOINT_STT_IDS: tuple[str, ...] = ("tinyasr-vi", "tinyasr-en-es-it-pt", "tinyasr-zh")
+DEFAULT_CHECKPOINT_VAD_IDS: tuple[str, ...] = (DEFAULT_VAD_ID,)
+DEFAULT_CHECKPOINT_ALIGNER_IDS: tuple[str, ...] = (DEFAULT_ALIGNER_ID,)
+DEFAULT_CHECKPOINT_TTS_IDS: tuple[str, ...] = (
+    "vi_VN-vais1000-medium",
+    "en_US-lessac-high",
+    "zh_CN-huayan-medium",
+)
+_DEFAULT_SETUP_LOCK = threading.Lock()
+
+
+def purge_legacy_whisper_models(models_dir: str | None = None) -> bool:
+    """Xóa cứng thư mục model CTranslate2 Whisper cũ (`models/ctranslate2/`) khi nâng cấp checkpoint."""
+    root = _resolve_models_root(models_dir)
+    legacy_dir = os.path.join(root, "ctranslate2")
+    if not os.path.exists(legacy_dir) and not os.path.islink(legacy_dir):
+        return False
+    removed = hard_delete_path(legacy_dir, stop_at_parents=(root,))
+    if removed:
+        logger.info(f"[Checkpoint {DEFAULT_MODELS_CHECKPOINT}] Đã xóa cứng model Whisper cũ: {legacy_dir}")
+    return removed
+
+
+def migrate_default_preset_to_tinyasr(base_dir: str) -> bool:
+    """Chuyển preset 'Mặc Định' từ Whisper/CTranslate2 cũ sang TinyASR + FireRedVAD, ghi tệp atomic."""
+    clean_base = os.path.normpath(clean_unicode_path(base_dir)) if base_dir else ""
+    if not clean_base:
+        return False
+    preset_path = os.path.join(clean_base, "config", "presets", "whisper_v3.json")
+    if not os.path.isfile(preset_path):
+        return False
+    try:
+        with open(preset_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as ex:
+        logger.warning(f"Không đọc được preset để nâng cấp mặc định: {ex}")
+        return False
+    if not isinstance(data, dict):
+        return False
+    presets = data.get("presets")
+    if not isinstance(presets, dict):
+        return False
+    default_preset = presets.get("Mặc Định")
+    if not isinstance(default_preset, dict):
+        return False
+    cfg = default_preset.get("config")
+    if not isinstance(cfg, dict):
+        return False
+    cur_label = str(cfg.get("model_label") or "").strip().lower()
+    if cur_label and not (cur_label.startswith("ctranslate2") or "whisper" in cur_label):
+        return False
+    cfg["model_label"] = "TinyASR - TinyASR - vi"
+    cfg["model_size"] = ""
+    cfg["auto_vad_language"] = True
+    cfg["vad_model"] = DEFAULT_VAD_ID
+    tmp_path = preset_path + ".tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, preset_path)
+        logger.info(f"[Checkpoint {DEFAULT_MODELS_CHECKPOINT}] Đã chuyển preset Mặc Định sang TinyASR: {preset_path}")
+        return True
+    except OSError as ex:
+        logger.warning(f"Không lưu được preset Mặc Định sau nâng cấp: {ex}")
+        return False
+    finally:
+        if os.path.exists(tmp_path):
+            hard_delete_path(tmp_path)
+
+
+def pending_default_checkpoint_models(models_dir: str | None = None) -> list[tuple[str, str, int]]:
+    """Trả danh sách `(loại, id, số_byte_thiếu)` của các model mặc định chưa có đủ trên đĩa."""
+    from src.services import tts_model_store as tts_store
+
+    root = _resolve_models_root(models_dir)
+    specs: tuple[tuple[str, tuple[str, ...], Callable[[str], int]], ...] = (
+        ("stt", DEFAULT_CHECKPOINT_STT_IDS, lambda mid: stt_model_missing_bytes(mid, models_dir=root)),
+        ("vad", DEFAULT_CHECKPOINT_VAD_IDS, lambda vid: vad_model_missing_bytes(vid, models_dir=root)),
+        ("aligner", DEFAULT_CHECKPOINT_ALIGNER_IDS, lambda aid: aligner_model_missing_bytes(aid, models_dir=root)),
+        ("tts", DEFAULT_CHECKPOINT_TTS_IDS, lambda tid: tts_store.voice_missing_bytes(tid, models_dir=root)),
+    )
+    missing: list[tuple[str, str, int]] = []
+    for kind, ids, probe_fn in specs:
+        for mid in ids:
+            need = int(probe_fn(mid) or 0)
+            if need > 0:
+                missing.append((kind, mid, need))
+    return missing
+
+
+def ensure_default_checkpoint_models(
+    models_dir: str | None = None,
+    *,
+    on_progress: Callable[[float, str], None] | None = None,
+    cancel_event: Any = None,
+) -> dict[str, list[str]]:
+    """Tự động tải mọi model mặc định bị thiếu trên luồng nền; từng mục lỗi không chặn các mục còn lại."""
+    from src.services import tts_model_store as tts_store
+
+    root = _resolve_models_root(models_dir)
+    all_keys = (
+        [f"stt:{m}" for m in DEFAULT_CHECKPOINT_STT_IDS]
+        + [f"vad:{v}" for v in DEFAULT_CHECKPOINT_VAD_IDS]
+        + [f"aligner:{a}" for a in DEFAULT_CHECKPOINT_ALIGNER_IDS]
+        + [f"tts:{t}" for t in DEFAULT_CHECKPOINT_TTS_IDS]
+    )
+    downloaders: dict[str, Callable[[str, Callable[[float], None] | None], Any]] = {
+        "stt": lambda mid, cb: download_stt_model(cb, cancel_event, model_id=mid, models_dir=root),
+        "vad": lambda mid, cb: download_vad_model(cb, cancel_event, vad_id=mid, models_dir=root),
+        "aligner": lambda mid, cb: download_aligner_model(cb, cancel_event, aligner_id=mid, models_dir=root),
+        "tts": lambda mid, cb: tts_store.download_voice(cb, cancel_event, model_id=mid, models_dir=root),
+    }
+    summary: dict[str, list[str]] = {"downloaded": [], "skipped": [], "failed": []}
+    with _DEFAULT_SETUP_LOCK:
+        pending = pending_default_checkpoint_models(models_dir=root)
+        pending_set = {f"{kind}:{mid}" for kind, mid, _ in pending}
+        summary["skipped"] = [k for k in all_keys if k not in pending_set]
+        total = len(pending)
+        if total == 0:
+            if on_progress:
+                on_progress(1.0, "Đã đủ toàn bộ model mặc định")
+            return summary
+
+        for idx, (kind, mid, _need) in enumerate(pending, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            tag = f"{kind}:{mid}"
+            label = f"Đang tải model mặc định ({idx}/{total}): {mid}"
+
+            def _item_cb(frac: float, _idx: int = idx, _lbl: str = label) -> None:
+                if on_progress:
+                    overall = min(0.99, ((_idx - 1) + max(0.0, min(1.0, float(frac)))) / float(total))
+                    on_progress(overall, _lbl)
+
+            if on_progress:
+                on_progress(max(0.0, (idx - 1) / float(total)), label)
+            try:
+                downloaders[kind](mid, _item_cb)
+                summary["downloaded"].append(tag)
+            except (ModelDownloadCancelled, tts_store.TtsDownloadCancelled):
+                logger.info(f"[Checkpoint {DEFAULT_MODELS_CHECKPOINT}] Đã hủy tải model mặc định tại {tag}")
+                break
+            except Exception as ex:
+                logger.warning(f"[Checkpoint {DEFAULT_MODELS_CHECKPOINT}] Không tải được {tag}: {ex}")
+                summary["failed"].append(tag)
+
+        if on_progress and (cancel_event is None or not cancel_event.is_set()):
+            on_progress(1.0, "Hoàn tất kiểm tra model mặc định")
+    return summary
 
 
 def capabilities_for_engine_label(engine_label: str | None) -> EngineCapabilities:
