@@ -5,12 +5,12 @@
     "Mặc Định": {
       "name": "Mặc Định",
       "config": {
-        "model_label": "CTranslate2 - Whisper_v3 - large-turbo-v3",
-        "model_size": "D:\\Apps\\Development\\py_projects\\Speech-To-Text-Ctranslate2_GPU\\models\\ctranslate2\\Whisper_v3\\large-turbo-v3",
+        "model_label": "TinyASR - TinyASR - vi",
+        "model_size": "",
         "connect_outputs": false,
         "language_code": null,
         "multilingual": false,
-        "auto_vad_language": false,
+        "auto_vad_language": true,
         "output_format": "srt",
         "output_formats": [
           "srt"

@@ -143,9 +143,9 @@ class ModelDownloadCancelled(Exception):
 
 
 STT_FAMILIES: tuple[tuple[str, str], ...] = (
+    ("tinyasr", "TinyASR Telegram (INT4 CPU Siêu nhanh)"),
     ("whisper", "Whisper (Đa ngôn ngữ · CTranslate2)"),
     ("erax", "EraX (Chuyên Tiếng Việt · CTranslate2)"),
-    ("tinyasr", "TinyASR Telegram (INT4 CPU Siêu nhanh)"),
     ("moonshine", "Moonshine ONNX (Siêu nhẹ CPU)"),
     ("sensevoice", "SenseVoice ONNX (Siêu nhanh CPU Đa ngữ Á)"),
 )

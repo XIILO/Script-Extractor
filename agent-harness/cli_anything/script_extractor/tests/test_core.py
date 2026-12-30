@@ -331,6 +331,16 @@ def test_resolve_model_unknown_fails_loudly():
         backend.resolve_model("medium", _MODELS)
 
 
+def test_resolve_model_auto_prefers_tinyasr_vi():
+    mixed = {
+        "TinyASR - TinyASR - zh": {"path": os.path.join("m", "TinyASR", "zh")},
+        "TinyASR - TinyASR - vi": {"path": os.path.join("m", "TinyASR", "vi")},
+    }
+    lbl, path = backend.resolve_model("auto", mixed)
+    assert lbl == "TinyASR - TinyASR - vi"
+    assert path == mixed[lbl]["path"]
+
+
 def _make_words_json(path: str) -> str:
     import json
     data = [

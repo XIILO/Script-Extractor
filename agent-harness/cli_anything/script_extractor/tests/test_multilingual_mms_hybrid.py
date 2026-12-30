@@ -534,6 +534,11 @@ def test_model_catalog_download_cancel_and_whisper_panel_ui(tmp_path, monkeypatc
     wp = WhisperPanel(available_models={})
     try:
         assert wp.combo_stt_family.count() == len(mm.STT_FAMILIES)
+        tinyasr_count = sum(1 for s in mm.BUILTIN_STT_MODELS if s["family"] == "tinyasr")
+        assert wp.combo_stt_family.currentData() == "tinyasr"
+        assert wp.combo_models.count() == tinyasr_count
+        idx_w = wp.combo_stt_family.findData("whisper")
+        wp.combo_stt_family.setCurrentIndex(idx_w)
         whisper_count = sum(1 for s in mm.BUILTIN_STT_MODELS if s["family"] == "whisper")
         assert wp.combo_models.count() == whisper_count
         assert str(wp.combo_models.currentData()).startswith("catalog:")
@@ -1529,6 +1534,32 @@ def test_tinylid_edge_cases_unicode_path_cancel_and_release(tmp_path):
     we._tinylid_dir = "fake"
     we.release()
     assert released["done"] is True and we._tinylid_scanner is None
+
+
+def test_whisper_panel_defaults_to_tinyasr_and_recovers_missing_whisper_preset():
+    """Khi không có model Whisper trên máy hoặc preset cũ trỏ tới Whisper đã xóa, UI mặc định chọn TinyASR vi."""
+    from PySide6.QtWidgets import QApplication
+    from src.engines import model_manager as mm
+    from src.ui.panels.whisper_panel import WhisperPanel
+
+    assert mm.STT_FAMILIES[0][0] == "tinyasr"
+
+    _app = QApplication.instance() or QApplication([])
+    avail = {
+        "TinyASR - TinyASR - zh": {"path": "/models/tinyasr/TinyASR/zh"},
+        "TinyASR - TinyASR - vi": {"path": "/models/tinyasr/TinyASR/vi"},
+    }
+    wp = WhisperPanel(available_models=avail)
+    try:
+        # Preset cũ trỏ tới model Whisper đã bị xóa -> phải tự rơi về TinyASR - TinyASR - vi
+        wp._apply_config_to_ui({"model_label": "CTranslate2 - Whisper_v3 - large-turbo-v3", "model_size": "/deleted"})
+        assert wp.combo_stt_family.currentData() == "tinyasr"
+        assert wp.combo_models.currentData() == "TinyASR - TinyASR - vi"
+    finally:
+        wp.close()
+        wp.deleteLater()
+        _app.processEvents()
+
 
 
 

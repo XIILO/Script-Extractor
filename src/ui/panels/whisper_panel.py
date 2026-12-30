@@ -990,7 +990,8 @@ class WhisperPanel(BaseConfigPanel):
 
         target_fam = prev
         if not target_fam or self.combo_stt_family.findData(target_fam) < 0:
-            target_fam = mm.classify_stt_family(installed_raw[0]) if installed_raw else "whisper"
+            pref_key = self._preferred_default_model_key(installed_raw)
+            target_fam = mm.classify_stt_family(pref_key) if pref_key else "tinyasr"
         idx = self.combo_stt_family.findData(target_fam)
         if idx >= 0:
             self.combo_stt_family.setCurrentIndex(idx)
@@ -1030,6 +1031,19 @@ class WhisperPanel(BaseConfigPanel):
                 self.combo_models.setCurrentIndex(idx)
         self.combo_models.blockSignals(False)
         self._on_stt_model_changed()
+
+    @staticmethod
+    def _preferred_default_model_key(installed_raw: list[str]) -> str | None:
+        """Ưu tiên chọn TinyASR (mặc định bản vi) khi chưa cấu hình hoặc model cũ đã bị xóa."""
+        if not installed_raw:
+            return None
+        for key in installed_raw:
+            if key.lower() == "tinyasr - tinyasr - vi":
+                return key
+        for key in installed_raw:
+            if mm.classify_stt_family(key) == "tinyasr":
+                return key
+        return installed_raw[0]
 
     def _on_stt_model_changed(self) -> None:
         data = str(self.combo_models.currentData() or "")
@@ -1158,6 +1172,10 @@ class WhisperPanel(BaseConfigPanel):
             if p.get("stt_api_model") and hasattr(self, "txt_stt_api_model"):
                 self.txt_stt_api_model.setText(str(p["stt_api_model"]))
             target_model = p.get("model_label")
+            if self.available_models and target_model not in self.available_models and not str(target_model or "").startswith("catalog:"):
+                fallback_key = self._preferred_default_model_key(list(self.available_models.keys()))
+                if fallback_key:
+                    target_model = fallback_key
             if target_model:
                 fam = self._family_for_item_data(target_model)
                 if fam and self.combo_stt_family.findData(fam) >= 0:

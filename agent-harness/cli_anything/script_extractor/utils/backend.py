@@ -274,8 +274,8 @@ def doctor() -> dict[str, Any]:
 
     models = list_models()
     add("whisper_models", models["count"] > 0,
-        ", ".join(m["label"].rsplit(" - ", 1)[-1] for m in models["models"]) or f"không có model trong {models['model_dir']}",
-        f"Đặt model CTranslate2 vào {models['model_dir']}\\ctranslate2\\<nhóm>\\<tên>.")
+        ", ".join(m["label"].rsplit(" - ", 1)[-1] for m in models["models"][:8]) or f"không có model trong {models['model_dir']}",
+        f"Đặt model TinyASR/STT vào {models['model_dir']}.")
 
     try:
         from src.engines.firered_vad import FireRedVadEngine
@@ -518,6 +518,17 @@ def resolve_model(query: str, available: dict[str, dict[str, str]]) -> tuple[str
     danh sách thay vì lặng lẽ lấy model đầu tiên: agent cần biết mình đang chạy model nào.
     """
     q = (query or "").strip()
+    if not q or q.lower() == "auto":
+        for lbl, info in available.items():
+            if lbl.lower() == "tinyasr - tinyasr - vi":
+                return lbl, info["path"]
+        for lbl, info in available.items():
+            if "tinyasr" in lbl.lower():
+                return lbl, info["path"]
+        if available:
+            lbl, info = next(iter(available.items()))
+            return lbl, info["path"]
+
     if q and os.path.isdir(q):
         abs_q = os.path.normcase(os.path.abspath(q))
         for lbl, info in available.items():
@@ -601,7 +612,7 @@ def _transcribe_range(service: Any, path: str, opts: Any, start_ms: int | None, 
 def transcribe_media(
     audio_path: str,
     *,
-    model_size: str = "large-turbo-v3",
+    model_size: str = "auto",
     language: str = "auto",
     device: str = "auto",
     compute_type: str = "int8",
