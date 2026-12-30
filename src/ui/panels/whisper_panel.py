@@ -162,6 +162,7 @@ class WhisperPanel(BaseConfigPanel):
         self.base_dir = base_dir
         self.available_models = available_models if available_models is not None else {}
         self._is_syncing_constraints = False
+        self._vad_state: dict = self._load_default_vad_state()
 
         self.vm = WhisperConfigViewModel(
             base_dir=self.base_dir, available_models=self.available_models, parent=self
@@ -466,67 +467,7 @@ class WhisperPanel(BaseConfigPanel):
         self.sec_hw.set_content_layout(hw_lay)
         self.layout_content.addWidget(self.sec_hw)
 
-        # --- 3. LỌC GIỌNG NÓI (VAD) ---
-        self.sec_vad = _SettingsCardSection("Lọc giọng nói (VAD)", has_switch=True, is_enabled=False)
-
-        self.combo_vad_model = QComboBox()
-        self.setup_control(self.combo_vad_model)
-        self.combo_vad_model.setFixedHeight(AI_CONTROL_H)
-        self.combo_vad_model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_vad_model.setMinimumContentsLength(8)
-        self.combo_vad_model.view().setMinimumWidth(360)
-        for label in VAD_MODELS.keys():
-            self.combo_vad_model.addItem(label, VAD_MODELS[label])
-        self.combo_vad_model.setToolTip("Bộ lọc giọng nói AI: chọn FireRedVAD hoặc Silero VAD v5 rồi bấm tải nếu chưa có.")
-        self.btn_vad_download = ModelDownloadButton(
-            get_spec=self._vad_catalog_spec,
-            missing_bytes=self._vad_missing_bytes,
-            download_fn=self._vad_download,
-            resolve_id=self._vad_resolve_id,
-        )
-        self.combo_vad_model.currentIndexChanged.connect(self._on_vad_model_changed)
-        vad_row = QWidget()
-        vad_row.setFixedSize(AI_CONTROL_W, AI_CONTROL_H)
-        vad_row_lay = QHBoxLayout(vad_row)
-        vad_row_lay.setContentsMargins(0, 0, 0, 0)
-        vad_row_lay.setSpacing(6)
-        vad_row_lay.addWidget(self.combo_vad_model, 1)
-        vad_row_lay.addWidget(self.btn_vad_download)
-        self._on_vad_model_changed()
-
-        self.spin_vad_threshold = QDoubleSpinBox()
-        self.spin_vad_threshold.setRange(0.10, 0.95)
-        self.spin_vad_threshold.setSingleStep(0.05)
-        self.spin_vad_threshold.setDecimals(2)
-        self.spin_vad_threshold.setValue(0.50)
-        self.spin_vad_threshold.setToolTip("Càng cao càng khắt khe khi lọc khoảng không có tiếng người.")
-        self._size_control(self.spin_vad_threshold)
-
-        self.spin_vad_silence = QSpinBox()
-        self.spin_vad_silence.setRange(100, 3000)
-        self.spin_vad_silence.setSingleStep(50)
-        self.spin_vad_silence.setSuffix(" ms")
-        self.spin_vad_silence.setValue(120)
-        self._size_control(self.spin_vad_silence)
-
-        self.spin_vad_pad = QSpinBox()
-        self.spin_vad_pad.setRange(0, 1000)
-        self.spin_vad_pad.setSingleStep(50)
-        self.spin_vad_pad.setSuffix(" ms")
-        self.spin_vad_pad.setValue(300)
-        self._size_control(self.spin_vad_pad)
-
-        vad_lay, vad_built = self._build_section_rows([
-            ("Bật lọc giọng nói (VAD)", "Loại bỏ khoảng lặng trước khi nhận dạng để giảm ảo giác lặp chữ.", self.sec_vad.switch),
-            ("Mô hình VAD", "Chọn bộ lọc tách tiếng người; bấm nút tròn để tải nhanh nếu chưa có.", vad_row),
-            ("Độ nhạy lọc", "Ngưỡng xác suất nhận diện giọng nói.", self.spin_vad_threshold),
-            ("Khoảng lặng tối thiểu", "Im lặng dài hơn mức này mới tách đoạn.", self.spin_vad_silence),
-            ("Đệm đầu / cuối", "Giữ thêm mép câu để tránh mất chữ.", self.spin_vad_pad),
-        ])
-        self.sec_vad.set_content_layout(vad_lay, guarded_rows=[r for r, _div in vad_built[1:]])
-        self.layout_content.addWidget(self.sec_vad)
-
-        # --- 4. THUẬT TOÁN GIẢI MÃ ---
+        # --- 3. THUẬT TOÁN GIẢI MÃ --- (Lọc thoại VAD đã chuyển sang tab 'Lọc thoại (VAD)' trong Cài đặt AI)
         self.sec_dec = _SettingsCardSection("Thuật toán giải mã")
 
         b_beam = PARAM_BOUNDARIES["beam_size"]
@@ -835,7 +776,7 @@ class WhisperPanel(BaseConfigPanel):
                 device_label=self.combo_device.currentText(),
                 break_mode_label="Ngắt tự nhiên",
                 checked_formats=["srt"],
-                is_vad_active=self.sec_vad.is_checked(),
+                is_vad_active=bool(self._vad_state.get("enabled", False)),
                 is_temp_fallback_active=self.chk_temp_fallback.isChecked(),
                 is_without_ts_checked=False,
                 current_compute=self.combo_compute.currentText()
@@ -971,9 +912,32 @@ class WhisperPanel(BaseConfigPanel):
         super().closeEvent(event)
 
     def _cleanup_signals(self) -> None:
-        for btn in (getattr(self, "btn_model_download", None), getattr(self, "btn_vad_download", None)):
-            if btn is not None:
-                btn.cancel()
+        btn = getattr(self, "btn_model_download", None)
+        if btn is not None:
+            btn.cancel()
+
+    @staticmethod
+    def _load_default_vad_state() -> dict:
+        from src.core.system_settings import DEFAULT_STT_VAD_CONFIG, SystemSettingsManager
+        mgr = SystemSettingsManager()
+        raw = getattr(mgr.settings, "stt_vad_config", None) or DEFAULT_STT_VAD_CONFIG
+        return dict(mgr._coerce("stt_vad_config", raw))
+
+    def get_vad_state(self) -> dict:
+        return dict(self._vad_state)
+
+    def set_vad_state(self, state: dict, *, sync_constraints: bool = True) -> None:
+        from src.core.system_settings import SystemSettingsManager
+        self._vad_state = dict(SystemSettingsManager()._coerce("stt_vad_config", state or {}))
+        if sync_constraints:
+            self._sync_all_constraints()
+
+    @staticmethod
+    def _vad_label_for_model(model_id: str) -> str:
+        for lbl, val in VAD_MODELS.items():
+            if val == model_id:
+                return lbl
+        return next(iter(VAD_MODELS.keys()))
 
     def _stt_catalog_spec(self, mid: str | None = None) -> dict:
         return mm.get_stt_model_spec(mid)
@@ -987,19 +951,6 @@ class WhisperPanel(BaseConfigPanel):
     @staticmethod
     def _stt_resolve_id(mid: str | None = None) -> str:
         return mm.get_stt_model_spec(mid)["id"]
-
-    def _vad_catalog_spec(self, vid: str | None = None) -> dict:
-        return mm.get_vad_model_spec(vid)
-
-    def _vad_missing_bytes(self, vid: str | None = None) -> int:
-        return mm.vad_model_missing_bytes(vid, models_dir=self._resolve_models_dir())
-
-    def _vad_download(self, cb, ev, model_id: str | None = None) -> str:
-        return mm.download_vad_model(cb, ev, model_id=model_id, models_dir=self._resolve_models_dir())
-
-    @staticmethod
-    def _vad_resolve_id(vid: str | None = None) -> str:
-        return mm.get_vad_model_spec(vid)["id"]
 
     @staticmethod
     def _resolve_models_dir() -> str:
@@ -1129,16 +1080,13 @@ class WhisperPanel(BaseConfigPanel):
         if mm.delete_stt_model(spec["id"], models_dir=self._resolve_models_dir()):
             self._on_stt_download_state_changed()
 
-    def _on_vad_model_changed(self) -> None:
-        vad_id = str(self.combo_vad_model.currentData() or mm.DEFAULT_VAD_ID)
-        self.btn_vad_download.set_model_id(vad_id, enabled=True)
-
     def _collect_raw_ui_values(self) -> dict:
         selected_model_key = self.combo_models.currentData()
         if isinstance(selected_model_key, str) and selected_model_key.startswith("catalog:"):
             selected_model_key = ""
         if selected_model_key is None:
             selected_model_key = self.combo_models.currentText()
+        vad = self.get_vad_state()
         return {
             "stt_source": self._stt_source_mode(),
             "stt_api_provider": self._selected_stt_api_provider(),
@@ -1168,11 +1116,11 @@ class WhisperPanel(BaseConfigPanel):
             "no_repeat_ngram_size": self.spin_ngram.value(),
             "condition_on_previous_text": self.chk_condition_prev.isChecked(),
             "audio_normalization": True,
-            "vad_enabled": self.sec_vad.is_checked(),
-            "vad_model_label": self.combo_vad_model.currentText(),
-            "vad_threshold": self.spin_vad_threshold.value(),
-            "vad_silence_ms": self.spin_vad_silence.value(),
-            "speech_pad_ms": self.spin_vad_pad.value(),
+            "vad_enabled": bool(vad.get("enabled", False)),
+            "vad_model_label": self._vad_label_for_model(str(vad.get("model", "firered"))),
+            "vad_threshold": float(vad.get("threshold", 0.50)),
+            "vad_silence_ms": int(vad.get("min_silence_ms", 120)),
+            "speech_pad_ms": int(vad.get("speech_pad_ms", 300)),
             "forced_alignment": bool(
                 getattr(self, "_mms_default_enabled", None)
                 if getattr(self, "_mms_default_enabled", None) is not None
@@ -1235,12 +1183,17 @@ class WhisperPanel(BaseConfigPanel):
             self.spin_ngram.setValue(int(p["ngram"]))
             self.chk_condition_prev.setChecked(bool(p["condition_prev"]))
             self.entry_prompt.setText(str(p["prompt"]))
-            self.sec_vad.set_checked(bool(p["vad_enabled"]))
-            if p.get("vad_model_label") and p["vad_model_label"] in [self.combo_vad_model.itemText(i) for i in range(self.combo_vad_model.count())]:
-                self.combo_vad_model.setCurrentText(p["vad_model_label"])
-            self.spin_vad_threshold.setValue(float(p["vad_threshold"]))
-            self.spin_vad_silence.setValue(int(p["vad_silence_ms"]))
-            self.spin_vad_pad.setValue(int(p["speech_pad_ms"]))
+            vad_model_id = VAD_MODELS.get(p.get("vad_model_label"), self._vad_state.get("model", "firered"))
+            self.set_vad_state(
+                {
+                    "enabled": bool(p.get("vad_enabled", False)),
+                    "model": vad_model_id,
+                    "threshold": float(p.get("vad_threshold", 0.50)),
+                    "min_silence_ms": int(p.get("vad_silence_ms", 120)),
+                    "speech_pad_ms": int(p.get("speech_pad_ms", 300)),
+                },
+                sync_constraints=False,
+            )
         finally:
             self._is_syncing_constraints = False
             self._sync_all_constraints()
@@ -1254,10 +1207,9 @@ class WhisperPanel(BaseConfigPanel):
         if hasattr(self, "btn_stt_api_test"):
             self.btn_stt_api_test.setEnabled(True)
             self.btn_stt_api_test.setText("Kiểm tra kết nối")
-        for btn_name in ("btn_model_download", "btn_vad_download"):
-            btn = getattr(self, btn_name, None)
-            if btn is not None and hasattr(btn, "cancel"):
-                btn.cancel()
+        btn = getattr(self, "btn_model_download", None)
+        if btn is not None and hasattr(btn, "cancel"):
+            btn.cancel()
 
     def closeEvent(self, event):
         self.cancel_background_tasks()

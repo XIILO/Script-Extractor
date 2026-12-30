@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
-    QSpinBox, QLineEdit, QFileDialog, QMessageBox, QFrame, QComboBox,
+    QSpinBox, QDoubleSpinBox, QLineEdit, QFileDialog, QMessageBox, QFrame, QComboBox,
     QKeySequenceEdit, QListWidget, QListWidgetItem, QStackedWidget, QScrollArea,
     QSizePolicy,
 )
@@ -773,6 +773,10 @@ class SystemSettingsDialog(QDialog):
     def _build_vad_config_section(self, lay: QVBoxLayout) -> None:
         from src.engines import model_manager as mm
 
+        self.chk_ai_vad_enabled = AppleSwitch()
+        self.chk_ai_vad_enabled.setChecked(False)
+        self.chk_ai_vad_enabled.toggled.connect(self._on_ai_vad_changed)
+
         self.cmb_ai_vad_model = QComboBox()
         self.cmb_ai_vad_model.view().setMinimumWidth(360)
         for spec in mm.list_builtin_vad_models():
@@ -804,12 +808,48 @@ class SystemSettingsDialog(QDialog):
         self._lbl_ai_vad_hint.setWordWrap(True)
         self._add_group(lay, "Mô hình lọc giọng nói (VAD)", [
             self._row(
+                "Bật lọc giọng nói (VAD)",
+                "Loại bỏ khoảng lặng trước khi nhận dạng STT để giảm ảo giác lặp chữ.",
+                self.chk_ai_vad_enabled,
+            ),
+            self._row(
                 "Chọn & tải mô hình VAD",
                 "FireRedVAD lọc nhạc nền tốt; Silero VAD v5 cực nhẹ và nhanh cho CPU.",
                 vad_box,
             ),
         ])
         lay.addWidget(self._lbl_ai_vad_hint)
+
+        self.spin_ai_vad_threshold = QDoubleSpinBox()
+        self.spin_ai_vad_threshold.setRange(0.10, 0.95)
+        self.spin_ai_vad_threshold.setSingleStep(0.05)
+        self.spin_ai_vad_threshold.setDecimals(2)
+        self.spin_ai_vad_threshold.setValue(0.50)
+        self.spin_ai_vad_threshold.setFixedSize(CONTROL_W, CONTROL_H)
+        self.spin_ai_vad_threshold.setToolTip("Càng cao càng khắt khe khi lọc khoảng không có tiếng người.")
+        self.spin_ai_vad_threshold.valueChanged.connect(self._on_ai_vad_changed)
+
+        self.spin_ai_vad_silence = QSpinBox()
+        self.spin_ai_vad_silence.setRange(100, 3000)
+        self.spin_ai_vad_silence.setSingleStep(50)
+        self.spin_ai_vad_silence.setSuffix(" ms")
+        self.spin_ai_vad_silence.setValue(120)
+        self.spin_ai_vad_silence.setFixedSize(CONTROL_W, CONTROL_H)
+        self.spin_ai_vad_silence.valueChanged.connect(self._on_ai_vad_changed)
+
+        self.spin_ai_vad_pad = QSpinBox()
+        self.spin_ai_vad_pad.setRange(0, 1000)
+        self.spin_ai_vad_pad.setSingleStep(50)
+        self.spin_ai_vad_pad.setSuffix(" ms")
+        self.spin_ai_vad_pad.setValue(300)
+        self.spin_ai_vad_pad.setFixedSize(CONTROL_W, CONTROL_H)
+        self.spin_ai_vad_pad.valueChanged.connect(self._on_ai_vad_changed)
+
+        self._add_group(lay, "Thông số lọc thoại", [
+            self._row("Độ nhạy lọc", "Ngưỡng xác suất nhận diện giọng nói (0.10 – 0.95).", self.spin_ai_vad_threshold),
+            self._row("Khoảng lặng tối thiểu", "Im lặng dài hơn mức này mới tách đoạn.", self.spin_ai_vad_silence),
+            self._row("Đệm đầu / cuối", "Giữ thêm mép câu để tránh mất chữ.", self.spin_ai_vad_pad),
+        ])
         self._refresh_ai_vad_controls()
 
     def _build_aligner_config_section(self, lay: QVBoxLayout) -> None:
@@ -893,13 +933,60 @@ class SystemSettingsDialog(QDialog):
         from src.engines import model_manager as mm
         return mm.get_vad_model_spec(vid)["id"]
 
+    def _collect_ai_vad_payload(self) -> dict:
+        from src.engines import model_manager as mm
+        return {
+            "enabled": bool(self.chk_ai_vad_enabled.isChecked()) if hasattr(self, "chk_ai_vad_enabled") else False,
+            "model": str(self.cmb_ai_vad_model.currentData() or mm.DEFAULT_VAD_ID) if hasattr(self, "cmb_ai_vad_model") else mm.DEFAULT_VAD_ID,
+            "threshold": float(self.spin_ai_vad_threshold.value()) if hasattr(self, "spin_ai_vad_threshold") else 0.50,
+            "min_silence_ms": int(self.spin_ai_vad_silence.value()) if hasattr(self, "spin_ai_vad_silence") else 120,
+            "speech_pad_ms": int(self.spin_ai_vad_pad.value()) if hasattr(self, "spin_ai_vad_pad") else 300,
+        }
+
+    def _load_ai_vad_values(self) -> None:
+        if not hasattr(self, "cmb_ai_vad_model"):
+            return
+        if self._ai_panel is not None and hasattr(self._ai_panel, "get_vad_state"):
+            raw = self._ai_panel.get_vad_state()
+        else:
+            raw = getattr(self.manager.settings, "stt_vad_config", None) or {}
+        vcfg = self.manager._coerce("stt_vad_config", raw)
+        for w in (
+            getattr(self, "chk_ai_vad_enabled", None),
+            self.cmb_ai_vad_model,
+            getattr(self, "spin_ai_vad_threshold", None),
+            getattr(self, "spin_ai_vad_silence", None),
+            getattr(self, "spin_ai_vad_pad", None),
+        ):
+            if w is not None:
+                w.blockSignals(True)
+        try:
+            if hasattr(self, "chk_ai_vad_enabled"):
+                self.chk_ai_vad_enabled.setChecked(bool(vcfg.get("enabled", False)))
+            idx = self.cmb_ai_vad_model.findData(str(vcfg.get("model", "firered")))
+            self.cmb_ai_vad_model.setCurrentIndex(max(0, idx))
+            if hasattr(self, "spin_ai_vad_threshold"):
+                self.spin_ai_vad_threshold.setValue(float(vcfg.get("threshold", 0.50)))
+            if hasattr(self, "spin_ai_vad_silence"):
+                self.spin_ai_vad_silence.setValue(int(vcfg.get("min_silence_ms", 120)))
+            if hasattr(self, "spin_ai_vad_pad"):
+                self.spin_ai_vad_pad.setValue(int(vcfg.get("speech_pad_ms", 300)))
+        finally:
+            for w in (
+                getattr(self, "chk_ai_vad_enabled", None),
+                self.cmb_ai_vad_model,
+                getattr(self, "spin_ai_vad_threshold", None),
+                getattr(self, "spin_ai_vad_silence", None),
+                getattr(self, "spin_ai_vad_pad", None),
+            ):
+                if w is not None:
+                    w.blockSignals(False)
+        self._refresh_ai_vad_controls()
+
     def _on_ai_vad_changed(self) -> None:
         self._refresh_ai_vad_controls()
-        if self._ai_panel is not None and hasattr(self._ai_panel, "combo_vad_model"):
-            vid = str(self.cmb_ai_vad_model.currentData() or "firered")
-            idx = self._ai_panel.combo_vad_model.findData(vid)
-            if idx >= 0 and self._ai_panel.combo_vad_model.currentIndex() != idx:
-                self._ai_panel.combo_vad_model.setCurrentIndex(idx)
+        if self._ai_panel is not None and hasattr(self._ai_panel, "set_vad_state"):
+            self._ai_panel.set_vad_state(self._collect_ai_vad_payload())
 
     def _refresh_ai_vad_controls(self) -> None:
         if not hasattr(self, "cmb_ai_vad_model"):
@@ -914,6 +1001,14 @@ class SystemSettingsDialog(QDialog):
             f"{spec.get('summary', '')}\n"
             f"• Trạng thái: {'Đã sẵn sàng trên máy.' if missing == 0 else 'Chưa tải — bấm nút tròn để tải về.'}"
         )
+        vad_on = bool(self.chk_ai_vad_enabled.isChecked()) if hasattr(self, "chk_ai_vad_enabled") else True
+        for w in (
+            getattr(self, "spin_ai_vad_threshold", None),
+            getattr(self, "spin_ai_vad_silence", None),
+            getattr(self, "spin_ai_vad_pad", None),
+        ):
+            if w is not None:
+                w.setEnabled(vad_on)
         if hasattr(self, "chk_rc_vad"):
             from src.engines.firered_vad import FireRedVadEngine, SileroVadEngine
             self.chk_rc_vad.setEnabled(FireRedVadEngine.is_downloaded() or SileroVadEngine.is_downloaded())
@@ -2058,7 +2153,7 @@ class SystemSettingsDialog(QDialog):
             if hasattr(self, "chk_ai_mms_enabled"):
                 rc = self.manager.get_rechunk_config(has_audio=True, vad_available=True, mms_available=True)
                 self.chk_ai_mms_enabled.setChecked(bool(rc.get("use_mms_align", True)))
-            self._refresh_ai_vad_controls()
+            self._load_ai_vad_values()
             self._refresh_ai_aligner_controls()
             self._load_llm_config()
             b_mid = resolve_model_id(getattr(cfg, "translate_builtin_model", None))
@@ -2238,6 +2333,8 @@ class SystemSettingsDialog(QDialog):
                 self._ai_panel._load_stt_api_values()
             if self._ai_snapshot is not None and self._ai_panel.get_config() != self._ai_snapshot:
                 self._ai_panel._apply_config_to_ui(self._ai_snapshot)
+            if self._page_built[AI_PAGE_INDEX]:
+                self._load_ai_vad_values()
         super().reject()
 
     def _action_download_mms_model(self):
@@ -2359,6 +2456,10 @@ class SystemSettingsDialog(QDialog):
             cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
             cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
         if self._page_built[AI_PAGE_INDEX]:
+            vad_payload = self.manager._coerce("stt_vad_config", self._collect_ai_vad_payload())
+            cfg.stt_vad_config = vad_payload
+            if getattr(self, "_ai_panel", None) is not None and hasattr(self._ai_panel, "set_vad_state"):
+                self._ai_panel.set_vad_state(vad_payload)
             if hasattr(self, "chk_ai_mms_enabled"):
                 use_mms = self.chk_ai_mms_enabled.isChecked()
                 prev_rc = dict(getattr(cfg, "rechunk_config", None) or {})

@@ -540,11 +540,8 @@ def test_model_catalog_download_cancel_and_whisper_panel_ui(tmp_path, monkeypatc
         assert wp.btn_model_download.isEnabled() is True
         assert wp.btn_model_delete.isEnabled() is False
         assert wp._collect_raw_ui_values()["model_label"] == ""
-        assert wp.combo_vad_model.count() >= 2
-        idx_silero = wp.combo_vad_model.findData("silero")
-        assert idx_silero >= 0
-        wp.combo_vad_model.setCurrentIndex(idx_silero)
-        assert "Silero" in wp.btn_vad_download.toolTip()
+        assert not hasattr(wp, "sec_vad")
+        assert not hasattr(wp, "combo_vad_model")
     finally:
         wp.close()
 
@@ -870,11 +867,8 @@ def test_stt_and_llm_mode_switch_ui(tmp_path, monkeypatch):
         # 0. Đồng nhất toàn bộ thẻ sang #settingsCard (không dùng CollapsibleSection/#datagridSection ở Settings)
         from PySide6.QtWidgets import QFrame
         assert wp.findChildren(QFrame, "datagridSection") == []
-        assert len(wp.findChildren(QFrame, "settingsCard")) == 5
-        wp.sec_vad.set_checked(False)
-        assert wp.spin_vad_threshold.isEnabled() is False
-        wp.sec_vad.set_checked(True)
-        assert wp.spin_vad_threshold.isEnabled() is True
+        assert len(wp.findChildren(QFrame, "settingsCard")) == 4
+        assert not hasattr(wp, "sec_vad")
 
         # 1. Mặc định ở Local: ẩn dòng API, hiện dòng Local
         assert wp.seg_stt_source.group.checkedId() == 0
@@ -1302,6 +1296,78 @@ def test_whisper_panel_removes_language_combo_and_defaults_auto_multilingual():
         wp.close()
         wp.deleteLater()
         _app.processEvents()
+
+
+def test_vad_settings_moved_to_ai_vad_tab_and_synced_with_whisper_panel(tmp_path, monkeypatch):
+    """Toàn bộ cài đặt VAD (bật/tắt, chọn/tải model, ngưỡng, silence, pad) nằm ở tab 'Lọc thoại (VAD)' và đồng bộ 2 chiều."""
+    import json
+    from PySide6.QtWidgets import QApplication
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.ui.components.system_settings_dialog import AI_PAGE_INDEX, SystemSettingsDialog
+    from src.ui.panels.whisper_panel import WhisperPanel
+
+    cfg_path = tmp_path / "cfg" / "system_settings.json"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    # Tương thích cài đặt cũ chưa có stt_vad_config
+    cfg_path.write_text('{"show_info_toasts": false}', encoding="utf-8")
+
+    mgr = SystemSettingsManager()
+    orig_path = mgr.config_path
+    orig_settings = mgr.settings
+    monkeypatch.setattr(mgr, "config_path", str(cfg_path))
+    monkeypatch.setattr(mgr, "settings", SystemSettings())
+    mgr.load()
+    assert mgr.settings.stt_vad_config["enabled"] is False
+    assert mgr.settings.stt_vad_config["model"] == "firered"
+
+    app = QApplication.instance() or QApplication([])
+    wp = WhisperPanel(available_models={})
+    dlg = SystemSettingsDialog(None, ai_panel=wp, start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
+    try:
+        assert not hasattr(wp, "sec_vad")
+        assert hasattr(dlg, "chk_ai_vad_enabled")
+        assert hasattr(dlg, "cmb_ai_vad_model") and dlg.cmb_ai_vad_model.count() >= 2
+        assert hasattr(dlg, "spin_ai_vad_threshold")
+        assert hasattr(dlg, "spin_ai_vad_silence")
+        assert hasattr(dlg, "spin_ai_vad_pad")
+
+        # Mặc định tắt -> 3 ô thông số lọc bị khoá
+        assert dlg.chk_ai_vad_enabled.isChecked() is False
+        assert dlg.spin_ai_vad_threshold.isEnabled() is False
+
+        # Bật VAD + chọn Silero + chỉnh tham số -> đồng bộ ngay vào WhisperPanel & lưu xuống đĩa
+        dlg.chk_ai_vad_enabled.setChecked(True)
+        assert dlg.spin_ai_vad_threshold.isEnabled() is True
+        idx_silero = dlg.cmb_ai_vad_model.findData("silero")
+        dlg.cmb_ai_vad_model.setCurrentIndex(idx_silero)
+        dlg.spin_ai_vad_threshold.setValue(0.65)
+        dlg.spin_ai_vad_silence.setValue(250)
+        dlg.spin_ai_vad_pad.setValue(150)
+
+        wcfg = wp.get_config()
+        assert wcfg["vad_filter"] is True
+        assert wcfg["vad_model"] == "silero"
+        assert abs(wcfg["vad_threshold"] - 0.65) < 1e-6
+        assert wcfg["vad_min_silence_duration_ms"] == 250
+        assert wcfg["speech_pad_ms"] == 150
+
+        dlg._action_save()
+        saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert saved["stt_vad_config"] == {
+            "enabled": True,
+            "model": "silero",
+            "threshold": 0.65,
+            "min_silence_ms": 250,
+            "speech_pad_ms": 150,
+        }
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        wp.close()
+        wp.deleteLater()
+        app.processEvents()
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings
 
 
 

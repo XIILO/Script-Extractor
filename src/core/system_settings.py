@@ -157,6 +157,15 @@ DEFAULT_LOCAL_LLM_CONFIG: Dict[str, Any] = {
 }
 
 
+DEFAULT_STT_VAD_CONFIG: Dict[str, Any] = {
+    "enabled": False,
+    "model": "firered",          # "firered" | "silero"
+    "threshold": 0.50,
+    "min_silence_ms": 120,
+    "speech_pad_ms": 300,
+}
+
+
 @dataclass
 class SystemSettings:
     """Domain Model lưu trữ toàn bộ các cờ tính năng, tham số hệ thống và phím tắt tùy biến."""
@@ -193,6 +202,8 @@ class SystemSettings:
     keep_local_llm_warm: bool = True    # Kích hoạt sẵn model LLM trong RAM khi mở app & giữ ấm giữa các lượt gọi
     # Tham số tối ưu & cấu hình runtime cho LLM tích hợp (llama-server)
     local_llm_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_LOCAL_LLM_CONFIG))
+    # Cấu hình lọc giọng nói (VAD) cho quá trình nhận dạng STT (tab Cấu hình AI -> Lọc thoại VAD)
+    stt_vad_config: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_STT_VAD_CONFIG))
     # Chế độ đặt vị trí khi kéo thả SRT từ Media Pool xuống Timeline: 'ask' | 'from_start' | 'from_playhead'
     srt_drop_placement: str = "ask"
     # DEPRECATED: app chỉ còn MỘT theme sáng. Giữ khoá để bản main.py/code cũ còn đọc
@@ -383,6 +394,30 @@ class SystemSettingsManager:
             merged["ubatch_size"] = max(64, min(merged["batch_size"], int(merged["ubatch_size"])))
             if merged.get("gpu_mode") not in ("auto", "gpu", "cpu"):
                 merged["gpu_mode"] = "auto"
+            return merged
+        if key == "stt_vad_config":
+            merged = dict(DEFAULT_STT_VAD_CONFIG)
+            if isinstance(value, dict):
+                for vk, def_v in DEFAULT_STT_VAD_CONFIG.items():
+                    if vk not in value:
+                        continue
+                    vv = value[vk]
+                    try:
+                        if isinstance(def_v, bool):
+                            merged[vk] = vv if isinstance(vv, bool) else def_v
+                        elif isinstance(def_v, int):
+                            merged[vk] = int(vv)
+                        elif isinstance(def_v, float):
+                            merged[vk] = float(vv)
+                        elif isinstance(def_v, str):
+                            merged[vk] = vv if isinstance(vv, str) else def_v
+                    except (TypeError, ValueError):
+                        pass
+            if merged.get("model") not in ("firered", "silero"):
+                merged["model"] = "firered"
+            merged["threshold"] = max(0.10, min(0.95, float(merged.get("threshold", 0.50))))
+            merged["min_silence_ms"] = max(100, min(3000, int(merged.get("min_silence_ms", 120))))
+            merged["speech_pad_ms"] = max(0, min(1000, int(merged.get("speech_pad_ms", 300))))
             return merged
         if key == "custom_translation_styles":
             if not isinstance(value, list):
