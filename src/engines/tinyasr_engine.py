@@ -41,8 +41,11 @@ _LID_WIN_SEC = 1.4
 _LID_STEP_SEC = 0.35
 _LID_MIN_CONF = 0.55
 _LID_STRONG_CONF = 0.85
-_LID_MIN_FOREIGN_MS = 1000  # Đảo ngoại ngữ ngắn hơn 1s chỉ giữ lại nếu xác suất đỉnh >= _LID_STRONG_CONF
-_VALLEY_SEARCH_MS = 750     # Biên đổi ngôn ngữ hít về điểm yên tĩnh nhất (khe nghỉ giữa 2 mệnh đề) trong ±750ms
+_LID_MIN_FOREIGN_MS = 1000   # Đảo ngoại ngữ ngắn hơn 1s chỉ giữ lại nếu xác suất đỉnh >= _LID_STRONG_CONF và đủ ổn định
+_LID_HARD_MIN_FOREIGN_MS = 850  # Đảo ngoại ngữ < 850ms sau làm mịn / hít biên luôn là nhiễu đơn lẻ -> gộp lại
+_EN_HOST_FOLD_MAX_MS = 3500  # Ngôn ngữ gốc chịu được EN ('vi') chỉ gộp từ/cụm mượn < 3.5s; câu tiếng Anh dài tách riêng
+_LID_SCAN_CACHE_MAX = 4
+_VALLEY_SEARCH_MS = 1100    # Biên đổi ngôn ngữ hít về điểm yên tĩnh nhất (khe nghỉ giữa 2 mệnh đề) trong ±1100ms
 # Gói ưu tiên cho một số ngôn ngữ xuất hiện ở nhiều gói đa ngữ (tránh chọn gói phụ như en-fa/en-km cho tiếng Anh)
 _PREFERRED_PACK_NAMES: dict[str, str] = {
     "en": "en-es-it-pt",
@@ -221,6 +224,33 @@ def _find_aux_file(model_dir: str, plain_name: str, gz_name: str, extra_dirs: It
     return None
 
 
+def find_default_tinylid_dir() -> str | None:
+    """Tìm thư mục chứa cặp TinyLID (`tinylid.bin(.gz)` + `tinyasr.dll`) có sẵn trên máy cho mọi engine dùng chung."""
+    try:
+        from src.core.types import RuntimePaths
+        base = os.path.join(RuntimePaths.detect().model_dir, "tinyasr")
+    except Exception:
+        base = os.path.join("models", "tinyasr")
+    norm_base = os.path.normpath(clean_unicode_path(base))
+    if not os.path.isdir(norm_base):
+        return None
+    for candidate_root in (norm_base, os.path.join(norm_base, "TinyASR")):
+        if not os.path.isdir(candidate_root):
+            continue
+        lid_file = _find_aux_file(candidate_root, TINYASR_LID_FILE, TINYASR_LID_GZ_FILE)
+        if lid_file and resolve_tinyasr_dll(os.path.dirname(lid_file)):
+            return os.path.dirname(lid_file)
+        try:
+            for entry in sorted(os.scandir(candidate_root), key=lambda e: e.name.lower()):
+                if entry.is_dir():
+                    lid_sub = _find_aux_file(entry.path, TINYASR_LID_FILE, TINYASR_LID_GZ_FILE)
+                    if lid_sub and resolve_tinyasr_dll(entry.path):
+                        return os.path.normpath(entry.path)
+        except OSError:
+            pass
+    return None
+
+
 def _is_pure_punctuation(text: str) -> bool:
     s = (text or "").strip()
     if not s:
@@ -324,6 +354,7 @@ def _windows_to_language_regions(
     n_bins = max(1, int(np.ceil(total_sec / bin_sec)))
     bin_scores: list[dict[str, float]] = [{} for _ in range(n_bins)]
     bin_peaks: list[dict[str, float]] = [{} for _ in range(n_bins)]
+    bin_counts: list[dict[str, int]] = [{} for _ in range(n_bins)]
     global_scores: dict[str, float] = {}
 
     for s_sec, e_sec, lang, prob in window_preds:
@@ -337,6 +368,7 @@ def _windows_to_language_regions(
         mid = 0.5 * (s_sec + e_sec)
         b_center = min(n_bins - 1, max(0, int(np.floor(mid / bin_sec))))
         bin_scores[b_center][base] = bin_scores[b_center].get(base, 0.0) + prob
+        bin_counts[b_center][base] = bin_counts[b_center].get(base, 0) + 1
         if prob > bin_peaks[b_center].get(base, 0.0):
             bin_peaks[b_center][base] = prob
 
@@ -345,23 +377,23 @@ def _windows_to_language_regions(
     dominant_lang = max(global_scores.items(), key=lambda kv: kv[1])[0]
     fold_en = dominant_lang in _EN_TOLERANT_HOSTS
 
-    # Chọn ngôn ngữ thắng ở mỗi bin (nếu host chịu được tiếng Anh như 'vi', gộp 'en' vào host để tránh cắt vụn code-switching)
+    # Chọn ngôn ngữ thắng ở mỗi bin (tạm giữ 'en' tách riêng để đo độ dài cụm trước khi quyết định gộp)
     labels: list[str] = []
     peaks: list[float] = []
+    counts: list[int] = []
     for b in range(n_bins):
         scores = bin_scores[b]
         if scores:
             best_lg = max(scores.items(), key=lambda kv: kv[1])[0]
-            best_pk = bin_peaks[b].get(best_lg, 0.0)
-            if fold_en and best_lg == "en":
-                best_lg = dominant_lang
             labels.append(best_lg)
-            peaks.append(best_pk)
+            peaks.append(bin_peaks[b].get(best_lg, 0.0))
+            counts.append(bin_counts[b].get(best_lg, 0))
         else:
             labels.append("")
             peaks.append(0.0)
+            counts.append(0)
 
-    # Điền các bin trống (đầu/cuối file hoặc khoảng lặng): chỉ nối ngoại ngữ nếu cả 2 phía cùng khớp, còn lại về dominant_lang
+    # Điền các bin trống: chỉ nối ngoại ngữ nếu cả 2 phía cùng khớp, còn lại về dominant_lang
     for b in range(n_bins):
         if not labels[b]:
             prev_lg = next((labels[i] for i in range(b - 1, -1, -1) if labels[i]), "")
@@ -371,45 +403,64 @@ def _windows_to_language_regions(
             else:
                 labels[b] = dominant_lang
 
-    # Lọc nhiễu đơn lẻ 1 bin (<0.35s) trừ khi xác suất cực cao
+    # Lọc triệt để nhiễu đơn lẻ 1 bin (~0.35s): 1 cửa sổ đơn độc không thể là một câu nói ngoại ngữ
     smoothed = list(labels)
     for b in range(n_bins):
         left = smoothed[b - 1] if b > 0 else dominant_lang
         right = labels[b + 1] if b + 1 < n_bins else left
-        if smoothed[b] != left and smoothed[b] != right and peaks[b] < _LID_STRONG_CONF:
+        if smoothed[b] != left and smoothed[b] != right:
             smoothed[b] = left if left == right else dominant_lang
 
-    # Gom các bin liên tiếp cùng ngôn ngữ thành vùng [start_ms, end_ms, lang] kèm đỉnh xác suất
+    # Gom các bin liên tiếp cùng ngôn ngữ thành vùng [start_ms, end_ms, lang] kèm đỉnh xác suất + số cửa sổ thật
     total_ms = int(round(total_sec * 1000))
     raw_runs: list[list[Any]] = []
     run_start = 0
     run_lang = smoothed[0]
     run_peak = peaks[0]
+    run_support = counts[0]
     for b in range(1, n_bins + 1):
         cur_lang = smoothed[b] if b < n_bins else None
         if cur_lang != run_lang:
             s_ms = int(round(run_start * bin_sec * 1000))
             e_ms = min(total_ms, int(round(b * bin_sec * 1000)))
             if e_ms > s_ms:
-                raw_runs.append([s_ms, e_ms, run_lang, run_peak])
+                raw_runs.append([s_ms, e_ms, run_lang, run_peak, run_support])
             if b < n_bins:
                 run_start = b
                 run_lang = smoothed[b]
                 run_peak = peaks[b]
-        elif b < n_bins and peaks[b] > run_peak:
-            run_peak = peaks[b]
+                run_support = counts[b]
+        elif b < n_bins:
+            if peaks[b] > run_peak:
+                run_peak = peaks[b]
+            run_support += counts[b]
 
-    # Lọc các đảo ngoại ngữ quá ngắn (<1.0s) có xác suất chưa đủ mạnh (<0.85) — thường là nhiễu ở rìa câu
+    # Lọc đảo ngoại ngữ quá ngắn (<850ms luôn bỏ, <1s khi pk < 0.85, hoặc <3 cửa sổ thật nếu <1.2s)
     for i, run in enumerate(raw_runs):
-        s_ms, e_ms, lg, pk = run
-        if lg != dominant_lang and (e_ms - s_ms) < _LID_MIN_FOREIGN_MS and pk < _LID_STRONG_CONF:
+        s_ms, e_ms, lg, pk, sup = run
+        dur = e_ms - s_ms
+        is_noise = lg != dominant_lang and (
+            dur < _LID_HARD_MIN_FOREIGN_MS
+            or (dur < _LID_MIN_FOREIGN_MS and pk < _LID_STRONG_CONF)
+            or (dur < 1200 and sup < 3)
+        )
+        if is_noise:
             left_lg = raw_runs[i - 1][2] if i > 0 else dominant_lang
             right_lg = raw_runs[i + 1][2] if i + 1 < len(raw_runs) else left_lg
             run[2] = left_lg if left_lg == right_lg else dominant_lang
 
+    # Nếu ngôn ngữ chính chịu được EN ('vi'): gộp từ/câu EN ngắn (<3.5s) vào host, GIỮ câu EN dài >=3.5s
+    if fold_en:
+        for i, run in enumerate(raw_runs):
+            s_ms, e_ms, lg, _pk, _sup = run
+            if lg == "en" and (e_ms - s_ms) < _EN_HOST_FOLD_MAX_MS:
+                left_lg = raw_runs[i - 1][2] if i > 0 else dominant_lang
+                right_lg = raw_runs[i + 1][2] if i + 1 < len(raw_runs) else left_lg
+                run[2] = left_lg if left_lg == right_lg else dominant_lang
+
     # Gộp lại các vùng liền kề cùng ngôn ngữ sau khi lọc đảo nhiễu
     regions: list[tuple[int, int, str]] = []
-    for s_ms, e_ms, lg, _pk in raw_runs:
+    for s_ms, e_ms, lg, _pk, _sup in raw_runs:
         if regions and regions[-1][2] == lg:
             regions[-1] = (regions[-1][0], e_ms, lg)
         else:
@@ -430,7 +481,8 @@ def _snap_region_boundaries_to_valleys(
     """
     if len(regions) <= 1 or samples.size < sr // 4:
         return regions
-    frame_len = max(1, int(sr * 0.06))  # 60ms
+    # Khung 140ms lọc bỏ khe ngắt âm ngắn giữa các âm tiết (<80ms) để ưu tiên khoảng nghỉ thật giữa hai câu
+    frame_len = max(1, int(sr * 0.14))  # 140ms
     hop = max(1, int(sr * 0.02))        # 20ms
     sq = np.asarray(samples, dtype=np.float32) ** 2
     csum = np.concatenate(([0.0], np.cumsum(sq, dtype=np.float64)))
@@ -451,11 +503,11 @@ def _snap_region_boundaries_to_valleys(
         f_hi = min(n_frames - 1, int((hi_ms / 1000.0 * sr - frame_len * 0.5) / hop))
         if f_hi <= f_lo:
             continue
-        # Chọn tâm của khoảng lặng thấp nhất (tránh lệch về mép câu do phạt khoảng cách trên nền im lặng phẳng)
+        # Chọn tâm của khoảng lặng thấp nhất (ưu tiên khoảng nghỉ thật, tránh nhảy về khe ngắt giữa chữ)
         sub = rms[f_lo: f_hi + 1]
         centers_ms = ((np.arange(f_lo, f_hi + 1) * hop + frame_len * 0.5) / float(sr)) * 1000.0
         peak_e = float(np.max(sub)) + 1e-8
-        score = (sub / peak_e) + 0.02 * (np.abs(centers_ms - b_ms) / float(max(1, search_ms)))
+        score = (sub / peak_e) + 0.005 * (np.abs(centers_ms - b_ms) / float(max(1, search_ms)))
         best_f = int(np.argmin(score))
         # Mở rộng sang 2 bên của thung lũng phẳng (RMS <= max(min*2.0, peak*0.04)) rồi lấy điểm giữa khe nghỉ
         valley_thresh = max(float(sub[best_f]) * 2.0, peak_e * 0.04)
@@ -470,6 +522,39 @@ def _snap_region_boundaries_to_valleys(
         snapped[i + 1][0] = new_b
 
     return [(int(s), int(e), str(lg)) for s, e, lg in snapped if e > s]
+
+
+def _filter_short_regions_post_snap(
+    regions: list[tuple[int, int, str]],
+    min_foreign_ms: int = _LID_HARD_MIN_FOREIGN_MS,
+) -> list[tuple[int, int, str]]:
+    """Loại đảo ngoại ngữ co lại dưới `min_foreign_ms` sau bước hít biên rồi gộp lại các vùng cùng ngôn ngữ."""
+    if not regions:
+        return []
+    if len(regions) <= 1:
+        return list(regions)
+    totals: dict[str, int] = {}
+    for s, e, lg in regions:
+        totals[lg] = totals.get(lg, 0) + max(0, e - s)
+    dominant = max(totals.items(), key=lambda kv: kv[1])[0]
+
+    items = [[int(s), int(e), str(lg)] for s, e, lg in regions]
+    for i, item in enumerate(items):
+        s, e, lg = item
+        if lg != dominant and (e - s) < min_foreign_ms:
+            left_lg = items[i - 1][2] if i > 0 else dominant
+            right_lg = items[i + 1][2] if i + 1 < len(items) else left_lg
+            item[2] = left_lg if left_lg == right_lg else dominant
+
+    merged: list[tuple[int, int, str]] = []
+    for s, e, lg in items:
+        if e <= s:
+            continue
+        if merged and merged[-1][2] == lg:
+            merged[-1] = (merged[-1][0], e, lg)
+        else:
+            merged.append((s, e, lg))
+    return merged
 
 
 class _TinyAsrCLib:
@@ -614,6 +699,7 @@ class TinyASREngine(BaseSpeechEngine):
         self._lid_handle: int | None = None
         self._lid_threads: int = 0
         self._vad_bytes_cache: bytes | None = None
+        self._lid_scan_cache: OrderedDict[tuple, list[tuple[float, float, str, float]]] = OrderedDict()
 
     def _effective_threads(self, options: ProcessingOptions) -> int:
         req = int(getattr(options, "cpu_threads", 0) or 0)
@@ -751,6 +837,7 @@ class TinyASREngine(BaseSpeechEngine):
         self._lid_handle = None
         self._lid_threads = 0
         self._pack_cache.clear()
+        self._lid_scan_cache.clear()
         self._vad_bytes_cache = None
 
     def _detect_lid_window_locked(
@@ -787,10 +874,11 @@ class TinyASREngine(BaseSpeechEngine):
         win_sec: float = _LID_WIN_SEC,
         step_sec: float = _LID_STEP_SEC,
         max_windows: int | None = None,
+        allow_all_lid_langs: bool = False,
         on_progress: Callable[[str, float | None], None] | None = None,
         cancel_event: Any = None,
     ) -> list[tuple[float, float, str, float]]:
-        """Quét TinyLID trên các cửa sổ trượt; chỉ trả ngôn ngữ có gói `.tzf.gz` khả dụng trên máy."""
+        """Quét TinyLID trên các cửa sổ trượt (chạy nền ngoài luồng UI, hỗ trợ cancel_event & cache tái dùng)."""
         sr = TINYASR_DEFAULT_SAMPLE_RATE
         total_sec = len(samples) / float(sr)
         if total_sec < 0.25:
@@ -801,16 +889,32 @@ class TinyASREngine(BaseSpeechEngine):
         if s1 - s0 < 0.25:
             return []
 
-        siblings = discover_sibling_packs(options.model_size)
-        if len(siblings) <= 1:
-            # Chỉ có 1 gói đơn ngữ trên máy -> không cần dò chuyển gói
-            only_lang = next(iter(siblings.keys()), "")
-            return [(s0, s1, only_lang, 1.0)] if only_lang else []
+        if allow_all_lid_langs:
+            cand_bytes: bytes | None = None
+        else:
+            siblings = discover_sibling_packs(options.model_size)
+            if len(siblings) <= 1:
+                only_lang = next(iter(siblings.keys()), "")
+                return [(s0, s1, only_lang, 1.0)] if only_lang else []
+            cand_bytes = ",".join(sorted(siblings.keys())).encode("utf-8")
 
-        # Xây dựng danh sách vị trí cửa sổ cần quét
+        head_sig = samples[:64].tobytes() if samples.size >= 64 else samples.tobytes()
+        tail_sig = samples[-64:].tobytes() if samples.size >= 64 else b""
+        mid_idx = samples.size // 2
+        mid_sig = samples[max(0, mid_idx - 32): min(samples.size, mid_idx + 32)].tobytes()
+        cache_key = (
+            int(samples.size), head_sig, mid_sig, tail_sig,
+            round(s0, 3), round(s1, 3), round(win_sec, 3), round(step_sec, 3),
+            int(max_windows or 0), cand_bytes or b"*",
+        )
+        with self._lock:
+            cached_preds = self._lid_scan_cache.get(cache_key)
+            if cached_preds is not None:
+                self._lid_scan_cache.move_to_end(cache_key)
+                return list(cached_preds)
+
         starts: list[float] = []
         if max_windows and (s1 - s0) > max_windows * step_sec * 1.5:
-            # File dài + dò nhanh (probe): rải đều trên toàn bộ khoảng để không bỏ lỡ đoạn chen giữa
             span_len = max(0.1, (s1 - s0) - win_sec)
             for i in range(max_windows):
                 frac = (i + 0.5) / float(max_windows)
@@ -824,7 +928,6 @@ class TinyASREngine(BaseSpeechEngine):
                 starts.append(s0)
 
         threads = self._effective_threads(options)
-        cand_bytes = ",".join(sorted(siblings.keys())).encode("utf-8")
         out: list[tuple[float, float, str, float]] = []
 
         with self._lock:
@@ -839,11 +942,19 @@ class TinyASREngine(BaseSpeechEngine):
                     continue
                 i0 = int(round(st * sr))
                 i1 = min(len(samples), int(round(en * sr)))
-                lg, prob = self._detect_lid_window_locked(lid_handle, samples[i0:i1], cand_bytes)
+                sub = samples[i0:i1]
+                # Bỏ qua cửa sổ im lặng tuyệt đối (< -80dB) để tăng tốc quét khoảng nghỉ
+                if sub.size == 0 or float(np.max(np.abs(sub))) < 1e-4:
+                    continue
+                lg, prob = self._detect_lid_window_locked(lid_handle, sub, cand_bytes)
                 if lg:
                     out.append((round(st, 3), round(en, 3), lg, round(prob, 4)))
                 if on_progress and (idx == 0 or (idx + 1) % 10 == 0 or idx + 1 == len(starts)):
                     on_progress("TinyLID đang dò ngôn ngữ...", (idx + 1) / float(len(starts)))
+
+            self._lid_scan_cache[cache_key] = list(out)
+            while len(self._lid_scan_cache) > _LID_SCAN_CACHE_MAX:
+                self._lid_scan_cache.popitem(last=False)
         return out
 
     def probe_languages(
@@ -855,22 +966,16 @@ class TinyASREngine(BaseSpeechEngine):
         span_sec: tuple[float, float] | None = None,
         max_windows: int = 6,
         should_stop: Callable[[list], bool] | None = None,
+        allow_all_lid_langs: bool = False,
     ) -> list[tuple[float, float, str, float]]:
-        """Dò nhanh ngôn ngữ bằng TinyLID (~20ms/cửa sổ); file <=45s quét dày để không lọt đoạn xen ngoại ngữ ngắn."""
+        """Quét dày toàn vùng bằng TinyLID để không bỏ sót câu xen ngoại ngữ ngắn dù file dài 5-60 phút."""
         if cancel_event and cancel_event.is_set():
             raise TranscriptionCancelled("Đã hủy quá trình dò ngôn ngữ.")
         samples = _load_audio_16k(audio_samples)
-        total_sec = len(samples) / float(TINYASR_DEFAULT_SAMPLE_RATE)
-        span_len = (span_sec[1] - span_sec[0]) if span_sec else total_sec
-        # TinyLID chạy cực nhanh (~0.3s cho 20s): với clip ngắn <=45s quét bước 1.0s để bắt chắc đoạn xen ngắn ~1.5-2s
-        if span_len <= 45.0:
-            return self._scan_lid_windows(
-                samples, options, span_sec=span_sec, win_sec=2.0, step_sec=1.0,
-                max_windows=None, on_progress=on_progress, cancel_event=cancel_event,
-            )
         return self._scan_lid_windows(
-            samples, options, span_sec=span_sec, win_sec=2.4, step_sec=1.5,
-            max_windows=max(max_windows, 12), on_progress=on_progress, cancel_event=cancel_event,
+            samples, options, span_sec=span_sec, win_sec=_LID_WIN_SEC, step_sec=_LID_STEP_SEC,
+            max_windows=None, allow_all_lid_langs=allow_all_lid_langs,
+            on_progress=on_progress, cancel_event=cancel_event,
         )
 
     def detect_language_regions(
@@ -879,6 +984,7 @@ class TinyASREngine(BaseSpeechEngine):
         options: ProcessingOptions,
         on_progress: Callable[[str, float | None], None] | None = None,
         cancel_event: Any = None,
+        allow_all_lid_langs: bool = False,
     ) -> list[tuple[int, int, str]]:
         """Phân vùng ngôn ngữ chính xác cho audio nói lẫn bằng TinyLID trượt + gom vùng mượt."""
         if cancel_event and cancel_event.is_set():
@@ -889,10 +995,12 @@ class TinyASREngine(BaseSpeechEngine):
             return []
         preds = self._scan_lid_windows(
             samples, options, win_sec=_LID_WIN_SEC, step_sec=_LID_STEP_SEC,
-            max_windows=None, on_progress=on_progress, cancel_event=cancel_event,
+            max_windows=None, allow_all_lid_langs=allow_all_lid_langs,
+            on_progress=on_progress, cancel_event=cancel_event,
         )
         regions = _windows_to_language_regions(preds, total_sec, bin_sec=_LID_STEP_SEC)
         regions = _snap_region_boundaries_to_valleys(samples, regions, sr=TINYASR_DEFAULT_SAMPLE_RATE)
+        regions = _filter_short_regions_post_snap(regions)
         if regions:
             summary = ", ".join(f"{s/1000:.2f}-{e/1000:.2f}s:{lg}" for s, e, lg in regions[:12])
             logger.info(f"[TinyASR] TinyLID phân vùng ({len(regions)} vùng): {summary}")

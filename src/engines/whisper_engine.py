@@ -180,6 +180,27 @@ class WhisperEngine(BaseCTranslate2Engine):
         self._probe_config: tuple | None = None
         self._vad_engine: BaseVadEngine | None = vad_engine
         self._vad_manager: Any = None
+        self._tinylid_scanner: Any = None
+        self._tinylid_dir: str | None = None
+        self._tinylid_checked: bool = False
+
+    def _get_tinylid_scanner(self) -> tuple[Any, str] | tuple[None, None]:
+        """Khởi tạo lười TinyLID (~3.7 MB CPU, chỉ chạy ở luồng nền STT) nếu máy có `tinyasr.dll` + `tinylid.bin.gz`."""
+        with self._inference_lock:
+            if self._tinylid_checked:
+                return self._tinylid_scanner, self._tinylid_dir
+            self._tinylid_checked = True
+            try:
+                from src.engines.tinyasr_engine import TinyASREngine, find_default_tinylid_dir
+                lid_dir = find_default_tinylid_dir()
+                if lid_dir:
+                    self._tinylid_scanner = TinyASREngine()
+                    self._tinylid_dir = lid_dir
+                    logger.info(f"[Whisper] Dùng TinyLID tại '{lid_dir}' để quét nhanh phân vùng đa ngôn ngữ.")
+                    return self._tinylid_scanner, self._tinylid_dir
+            except Exception as ex:
+                logger.debug(f"[Whisper] TinyLID không khả dụng ({ex}), dùng detect_language mặc định.")
+            return None, None
 
     def get_model(
         self,
@@ -256,6 +277,14 @@ class WhisperEngine(BaseCTranslate2Engine):
         self._probe_model = None
         self._probe_config = None
         with self._inference_lock:
+            if self._tinylid_scanner is not None:
+                try:
+                    self._tinylid_scanner.release()
+                except Exception:
+                    pass
+                self._tinylid_scanner = None
+                self._tinylid_dir = None
+                self._tinylid_checked = False
             if self._vad_manager is not None:
                 self._vad_manager.release()
 
@@ -794,16 +823,27 @@ class WhisperEngine(BaseCTranslate2Engine):
         cancel_event: Any = None,
     ) -> list[tuple[int, int, str]]:
         """
-        Dùng VAD tách các đoạn thoại, sau đó gọi Whisper `detect_language()` trên từng đoạn
-        và gom các đoạn liên tiếp cùng ngôn ngữ thành [(start_ms, end_ms, lang)].
+        Tách các vùng ngôn ngữ trên luồng nền bằng TinyLID (nếu có) để bắt chính xác các câu xen 2-4s,
+        rồi fallback sang VAD + Whisper `detect_language()` từng đoạn <=8s nếu TinyLID chưa cài.
         """
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranscriptionCancelled()
         notify = on_progress or (lambda msg, val=None: None)
         audio_input = self._load_and_normalize_audio(audio_samples, "AutoVAD-Lang", options.audio_normalization)
         if not isinstance(audio_input, np.ndarray) or len(audio_input) == 0:
             return []
 
+        scanner, lid_dir = self._get_tinylid_scanner()
+        if scanner is not None and lid_dir:
+            lid_opts = ProcessingOptions(model_size=lid_dir, cpu_threads=options.cpu_threads)
+            regions = scanner.detect_language_regions(
+                audio_input, lid_opts, on_progress=on_progress, cancel_event=cancel_event, allow_all_lid_langs=True,
+            )
+            if regions:
+                return regions
+
         raw_intervals = self._detect_vad_intervals(audio_input, options, notify)
-        intervals = self._split_long_intervals(raw_intervals, max_window_sec=25.0)
+        intervals = self._split_long_intervals(raw_intervals, max_window_sec=8.0)
         if not intervals:
             return []
 
@@ -825,30 +865,40 @@ class WhisperEngine(BaseCTranslate2Engine):
         should_stop: Callable[[list], bool] | None = None,
     ) -> list[tuple[float, float, str | None, float]]:
         """
-        Dò nhanh ngôn ngữ ở tối đa `max_windows` cửa sổ thoại rải đều (trong span_sec nếu có).
-        Dò theo thứ tự giữa -> đầu -> cuối -> còn lại; should_stop(detected) trả True thì dừng sớm.
-
-        Thay cho kiểu "Tự động" cũ của faster-whisper chỉ nghe 30s đầu file: video mở đầu bằng tiếng Anh
-        rồi nói tiếng Việt sẽ bị giải mã cả file bằng 'en' và phần tiếng Việt bị dịch sang tiếng Anh.
-        Mỗi lần detect_language tốn 1 lượt encoder cố định (đệm đủ 30s) nên chỉ lấy vài cửa sổ, không dò từng câu.
-        Trả về [(start_sec, end_sec, lang, prob)].
+        Dò nhanh ngôn ngữ trên luồng nền cho toàn file: ưu tiên TinyLID (quét dày mọi câu ngắn 2-4s kể cả file dài),
+        rơi về detect_language của Whisper nếu TinyLID chưa cài.
         """
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranscriptionCancelled()
         notify = on_progress or (lambda msg, val=None: None)
         audio_input = self._load_and_normalize_audio(audio_samples, "Probe-Lang", options.audio_normalization)
         if not isinstance(audio_input, np.ndarray) or len(audio_input) == 0:
             return []
+
+        scanner, lid_dir = self._get_tinylid_scanner()
+        if scanner is not None and lid_dir:
+            lid_opts = ProcessingOptions(model_size=lid_dir, cpu_threads=options.cpu_threads)
+            lid_detected = scanner.probe_languages(
+                audio_input, lid_opts, on_progress=on_progress, cancel_event=cancel_event,
+                span_sec=span_sec, allow_all_lid_langs=True,
+            )
+            if lid_detected:
+                return lid_detected
+
         intervals = self._detect_vad_intervals(audio_input, options, notify)
         if span_sec is not None:
             k1, k2 = span_sec
             intervals = [(max(s, k1), min(e, k2)) for s, e in intervals if e > k1 and s < k2]
         windows = self._pack_windows(intervals, PROBE_WINDOW_SEC)
-        if len(windows) > max(1, max_windows):
+        span_len = (span_sec[1] - span_sec[0]) if span_sec else (len(audio_input) / 16000.0)
+        eff_max = max(max_windows, 18) if span_len > 60.0 else max(1, max_windows)
+        if len(windows) > eff_max:
             # Rải đều trên cả file thay vì lấy các cửa sổ đầu: đoạn đổi ngôn ngữ thường nằm giữa/cuối
-            if max_windows <= 1:
+            if eff_max <= 1:
                 windows = [windows[len(windows) // 2]]
             else:
-                step = (len(windows) - 1) / float(max_windows - 1)
-                windows = [windows[round(i * step)] for i in range(max_windows)]
+                step = (len(windows) - 1) / float(eff_max - 1)
+                windows = [windows[round(i * step)] for i in range(eff_max)]
         windows = self._spread_order(windows)
         detected = self._detect_on_windows(audio_input, windows, options, notify, cancel_event, "Probe-Lang",
                                            should_stop=should_stop, use_probe_model=True)

@@ -244,9 +244,39 @@ class SubtitleService:
         if not langs:
             return None, False
         single = self.pick_single_language(langs)
+        if single in EN_TOLERANT_HOSTS and self._has_sustained_language(detected, "en"):
+            logger.info(f"  [Probe-Lang] '{name}': phát hiện đoạn tiếng Anh dài (>=3.5s) xen trong '{single}' -> chia vùng ngôn ngữ.")
+            return None, True
         logger.info(f"  [Probe-Lang] '{name}': {sorted(set(langs))} -> "
                     f"{('cả file bằng ' + repr(single)) if single else 'nói lẫn, chia vùng ngôn ngữ'}")
         return single, single is None
+
+    @staticmethod
+    def _has_sustained_language(
+        detected: list,
+        target_lang: str,
+        min_span_sec: float = 3.5,
+        min_windows: int = 3,
+    ) -> bool:
+        """Kiểm tra có cụm nói liên tục `target_lang` kéo dài >= min_span_sec (loại trừ từ mượn ngắn / 1 cửa sổ)."""
+        if not detected or not target_lang:
+            return False
+        hits = sorted(
+            ((float(s), float(e)) for s, e, lg, p in detected if lg == target_lang and p >= PROBE_MIN_PROB),
+            key=lambda x: x[0],
+        )
+        if len(hits) < min_windows:
+            return False
+        run_s, run_e, run_n = hits[0][0], hits[0][1], 1
+        for s, e in hits[1:]:
+            if s - run_e <= 1.0:
+                run_e = max(run_e, e)
+                run_n += 1
+            else:
+                if (run_e - run_s) >= min_span_sec and run_n >= min_windows:
+                    return True
+                run_s, run_e, run_n = s, e, 1
+        return (run_e - run_s) >= min_span_sec and run_n >= min_windows
 
     @staticmethod
     def _language_spans(regions: list, total_ms: int) -> list[tuple[int, int, str | None]]:
@@ -264,7 +294,17 @@ class SubtitleService:
             spans.append((cursor, total_ms, None))
         return spans
 
-    def _transcribe_regions(self, asr_samples, regions: list, options: ProcessingOptions, on_progress, cancel_event):
+    def _transcribe_regions(
+        self,
+        asr_samples,
+        regions: list,
+        options: ProcessingOptions,
+        on_progress,
+        cancel_event,
+        *,
+        edge_pad_ms: int = REGION_EDGE_PAD_MS,
+        suppress_punct_prompt: bool = False,
+    ):
         """
         Clip nói lẫn ngôn ngữ, người dùng đánh dấu vùng: Whisper chỉ nghe được một ngôn ngữ mỗi lần chạy nên chạy
         riêng từng vùng với đúng ngôn ngữ, dời giờ về vị trí trong file rồi ghép lại theo thời gian.
@@ -277,15 +317,19 @@ class SubtitleService:
         result = []
         for idx, (s_ms, e_ms, lang) in enumerate(spans, 1):
             on_progress(f"Vùng ngôn ngữ {idx}/{len(spans)} ({lang or 'theo clip'}): {s_ms / 1000:.1f}s - {e_ms / 1000:.1f}s")
-            # Cắt sát ranh giới làm cụt chữ đầu câu (vùng 'vi' bắt đầu ở 62.0s cắt mất "Còn" của câu bắt đầu 62.08s,
-            # Whisper đoán sai cả câu sau): cắt rộng thêm mỗi bên rồi chỉ giữ chữ có điểm giữa nằm trong vùng
-            ps, pe = max(0, s_ms - REGION_EDGE_PAD_MS), min(total_ms, e_ms + REGION_EDGE_PAD_MS)
+            # Cắt rộng vừa đủ theo edge_pad_ms; với vùng tự phân đoạn đã hít khe nghỉ chỉ đệm 250ms để tránh nhiễu ngoại ngữ kế cận
+            ps, pe = max(0, s_ms - edge_pad_ms), min(total_ms, e_ms + edge_pad_ms)
             piece = asr_samples[int(ps * sr / 1000): int(pe * sr / 1000)]
             span_options = self.options_for_language(base_options, lang)
             eff_lang = (span_options.language_code or lang or "").lower()
             # Vùng phi-Latin (CJK/Thái/Nga/...) hoặc chưa xác định ngôn ngữ -> luôn giữ Whisper DTW làm nguồn mốc từ
             if not eff_lang or eff_lang in _NON_LATIN_LANGS:
                 span_options = dataclasses.replace(span_options, word_timestamps=True)
+            if suppress_punct_prompt and getattr(span_options, "whisper", None) is not None:
+                span_options = dataclasses.replace(
+                    span_options,
+                    whisper=dataclasses.replace(span_options.whisper, punctuation_enhanced=False),
+                )
             segs, info = self._engine.transcribe(piece, span_options, on_progress=on_progress, cancel_event=cancel_event)
             off = ps / 1000.0
             shifted = [TranscriptionSegment(start=sg.start + off, end=sg.end + off, text=sg.text,
@@ -317,7 +361,8 @@ class SubtitleService:
 
         unique_langs = [lang for lang in dict.fromkeys(r[2] for r in auto_regions if r[2])]
         single = self.pick_single_language(unique_langs)
-        if single:
+        has_sustained_en = any(lg == "en" and (int(e) - int(s)) >= 3500 for s, e, lg in auto_regions)
+        if single and not (single in EN_TOLERANT_HOSTS and has_sustained_en):
             why = "chỉ phát hiện 1 ngôn ngữ" if len(unique_langs) == 1 else f"phát hiện {unique_langs} (gộp về '{single}')"
             logger.info(f"  [AutoVAD-Lang] '{name}': {why}, chạy thẳng toàn file bằng '{single}'.")
             whole_opts = (
@@ -328,7 +373,11 @@ class SubtitleService:
             return self._transcribe_whole(asr_samples, whole_opts, single, on_progress, cancel_event)
         if len(unique_langs) >= 2:
             logger.info(f"  [AutoVAD-Lang] '{name}': phát hiện {len(unique_langs)} ngôn ngữ {unique_langs} trong {len(auto_regions)} vùng.")
-            groups = self._transcribe_regions(asr_samples, auto_regions, options, on_progress, cancel_event)
+            # Vùng tự động đã hít khe nghỉ: chỉ đệm 250ms & tắt punctuation prompt để tránh Whisper nhại prompt lên ngoại ngữ kế cận
+            groups = self._transcribe_regions(
+                asr_samples, auto_regions, options, on_progress, cancel_event,
+                edge_pad_ms=250, suppress_punct_prompt=True,
+            )
             return groups, len(asr_samples) / 16000.0
         fb_opts = dataclasses.replace(options, language_code=None, multilingual=True, auto_vad_language=False, word_timestamps=True)
         segments, info = self._engine.transcribe(asr_samples, fb_opts, on_progress=on_progress, cancel_event=cancel_event)
@@ -716,6 +765,15 @@ class SubtitleService:
                     ch["words_source"] = w_src
             chunks += built
         chunks = [ch for ch in chunks if ch.get("text", "").strip()]
+        # Khi chạy đa vùng ngôn ngữ, offset đuôi (linger) của vùng trước có thể chồng sang đầu vùng kế tiếp -> kẹp không để đè giờ
+        if len(groups) > 1 and len(chunks) > 1:
+            chunks.sort(key=lambda c: (float(c.get("start", 0) or 0), float(c.get("end", 0) or 0)))
+            for idx in range(len(chunks) - 1):
+                cur_s = float(chunks[idx].get("start", 0) or 0)
+                cur_e = float(chunks[idx].get("end", 0) or 0)
+                nxt_s = float(chunks[idx + 1].get("start", 0) or 0)
+                if cur_e > nxt_s > cur_s:
+                    chunks[idx]["end"] = nxt_s
         # Offset đuôi (mặc định 2000ms / 2s) hoặc sai lệch info.duration có thể đẩy cue cuối vượt độ dài media: kẹp theo thời lượng clip thực
         media_dur_ms = get_accurate_audio_duration_ms(path)
         media_dur = (media_dur_ms / 1000.0) if media_dur_ms > 0 else 0.0

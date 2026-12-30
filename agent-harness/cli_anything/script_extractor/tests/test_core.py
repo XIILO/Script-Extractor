@@ -894,6 +894,41 @@ def test_find_probe_model_uses_small_sibling_only_when_present(tmp_path):
     assert WhisperEngine.find_probe_model("") is None
 
 
+def test_sustained_english_triggers_regions_and_prevents_overlap_and_prompt_bleed(tmp_path):
+    """Cụm tiếng Anh dài (>=3.5s) xen trong 'vi' phải tách vùng, tắt prompt dấu câu và không đè giờ sang vùng sau."""
+    wav = _make_wav(str(tmp_path / "tiếng việt dài.wav"), duration_sec=10.0)
+    seen_punct = []
+
+    class _RegEngine(_FakeEngine):
+        def transcribe(self, audio, options, on_progress=None, cancel_event=None):
+            seen_punct.append((options.language_code, bool(options.whisper.punctuation_enhanced)))
+            n = len(audio) / 16000.0
+            self.calls.append(options.language_code)
+            # Tạo câu kéo dài chạm mép cuối để kiểm tra cơ chế kẹp giờ giữa 2 vùng kế tiếp
+            seg = TranscriptionSegment(
+                start=0.1, end=max(0.5, n), text=f"câu {options.language_code}",
+                words=[Word(0.1, 0.4, f"câu"), Word(0.4, max(0.5, n - 0.1), options.language_code or "vi")],
+            )
+            return [seg], TranscriptionInfo(language=options.language_code or "vi", duration=n)
+
+    # Cụm EN kéo dài 4.2s (>=3.5s, 4 cửa sổ liên tiếp) xen trong VI
+    probe_wins = [
+        (0.0, 1.4, "vi", 0.95), (1.0, 2.4, "vi", 0.94),
+        (3.0, 4.4, "en", 0.93), (3.5, 4.9, "en", 0.96), (4.0, 5.4, "en", 0.95), (5.8, 7.2, "en", 0.92),
+        (7.5, 8.9, "vi", 0.96),
+    ]
+    regs = [(0, 3500, "vi"), (3500, 7700, "en"), (7700, 10000, "vi")]
+    eng = _RegEngine(probe=probe_wins, regions=regs)
+    chunks, _dur = _run(eng, wav, auto_vad_language=True)
+
+    assert eng.region_calls == 1
+    assert eng.calls == ["vi", "en", "vi"]
+    assert all(punct is False for _lg, punct in seen_punct)
+    for i in range(len(chunks) - 1):
+        assert chunks[i]["end"] <= chunks[i + 1]["start"] + 1e-6
+
+
+
 def _whisper_kwargs(**whisper):
     return WhisperEngine._build_whisper_kwargs(ProcessingOptions(whisper=WhisperOptions(**whisper)))
 

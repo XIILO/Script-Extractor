@@ -1370,5 +1370,168 @@ def test_vad_settings_moved_to_ai_vad_tab_and_synced_with_whisper_panel(tmp_path
         mgr.settings = orig_settings
 
 
+def test_tinyasr_filters_short_highconf_noise_keeps_sustained_en_and_caches_long_scan(tmp_path):
+    """Kiểm tra TinyLID lọc đảo nhiễu 1-2 bin, giữ tiếng Anh dài >=3.5s và quét đủ file >45s có cache."""
+    import numpy as np
+    from src.engines.tinyasr_engine import (
+        TinyASREngine,
+        _filter_short_regions_post_snap,
+        _windows_to_language_regions,
+    )
+    from src.core.types import ProcessingOptions
+
+    preds = [
+        *[(0.35 * i, 1.4 + 0.35 * i, "vi", 0.96) for i in range(8)],
+        # Đảo nhiễu 'lo' 1 bin & 'km' 2 bin dù conf >= 0.85 vẫn phải bị loại
+        (3.5, 4.9, "lo", 0.89),
+        (6.0, 7.4, "km", 0.92),
+        (6.7, 8.1, "km", 0.72),
+        # Cụm EN ngắn (~1.05s) -> gộp vào 'vi'
+        (9.0, 10.4, "en", 0.90),
+        (9.35, 10.75, "en", 0.91),
+        (9.70, 11.10, "en", 0.88),
+        *[(11.5 + 0.35 * i, 12.9 + 0.35 * i, "vi", 0.95) for i in range(8)],
+        # Cụm EN dài (~3.85s >= 3.5s) -> giữ thành vùng 'en' riêng
+        *[
+            (15.0 + 0.35 * i, 16.4 + 0.35 * i, "en", 0.95)
+            for i in range(11)
+        ],
+        *[(19.5 + 0.35 * i, 20.9 + 0.35 * i, "vi", 0.96) for i in range(6)],
+    ]
+    regions = _windows_to_language_regions(preds, total_sec=22.0, bin_sec=0.35)
+    assert [lg for _s, _e, lg in regions] == ["vi", "en", "vi"]
+    assert (regions[1][1] - regions[1][0]) >= 3500
+
+    # Hậu kiểm sau hít biên: đảo co xuống <850ms phải bị gộp về ngôn ngữ chủ đạo
+    post = _filter_short_regions_post_snap([(0, 10000, "vi"), (10000, 10580, "km"), (10580, 20000, "vi")])
+    assert post == [(0, 20000, "vi")]
+
+    # Kiểm tra probe_languages trên file dài >45s không cắt xuống 12 cửa sổ & tái sử dụng cache cho detect_language_regions
+    root = tmp_path / "mô hình" / "TinyASR"
+    for p in ("vi", "zh"):
+        d = root / p
+        d.mkdir(parents=True)
+        (d / f"{p}.tzf.gz").write_bytes(b"fake")
+    eng = TinyASREngine()
+    calls = {"max_win": [], "detect": 0}
+    orig_ensure_lid = eng._ensure_lid_locked
+    eng._ensure_lid_locked = lambda *_a, **_kw: 123  # mock handle
+
+    def _fake_detect(_lh, _slice, _cand):
+        calls["detect"] += 1
+        return "zh" if len(calls["max_win"]) == 0 and 60 <= calls["detect"] <= 68 else "vi", 0.95
+
+    eng._detect_lid_window_locked = _fake_detect
+    audio = np.full(16000 * 60, 0.2, dtype=np.float32)  # 60s > 45s
+    opts = ProcessingOptions(model_size=str(root / "vi"))
+
+    probed = eng.probe_languages(audio, opts)
+    first_count = calls["detect"]
+    assert first_count > 50  # Quét dày cả file 60s thay vì 12 cửa sổ
+    assert any(lg == "zh" for _s, _e, lg, _p in probed)
+
+    regs = eng.detect_language_regions(audio, opts)
+    assert calls["detect"] == first_count  # Cache hit tuyệt đối cho bước phân vùng ngay sau đó
+    assert any(lg == "zh" for _s, _e, lg in regs)
+
+
+def test_whisper_engine_prefers_tinylid_and_falls_back_to_8s_windows(monkeypatch):
+    """WhisperEngine ưu tiên TinyLID khi khả dụng và giữ fallback cửa sổ <=8s nếu thiếu TinyLID."""
+    import numpy as np
+    from src.engines.whisper_engine import WhisperEngine
+    from src.core.types import ProcessingOptions
+
+    we = WhisperEngine()
+    sample = np.full(16000 * 6, 0.2, dtype=np.float32)
+
+    class _StubScanner:
+        def detect_language_regions(self, *_a, **_kw):
+            return [(0, 3000, "vi"), (3000, 6000, "zh")]
+
+        def probe_languages(self, *_a, **_kw):
+            return [(0.0, 1.4, "vi", 0.96), (3.0, 4.4, "zh", 0.95)]
+
+    we._tinylid_checked = True
+    we._tinylid_scanner = _StubScanner()
+    we._tinylid_dir = "fake_lid"
+    assert we.detect_language_regions(sample, ProcessingOptions()) == [(0, 3000, "vi"), (3000, 6000, "zh")]
+    assert [r[2] for r in we.probe_languages(sample, ProcessingOptions())] == ["vi", "zh"]
+
+    # Khi thiếu TinyLID -> fallback chia đoạn thoại <= 8.0s thay vì 25.0s
+    we._tinylid_scanner = None
+    we._tinylid_dir = None
+    seen_wins = []
+    monkeypatch.setattr(we, "_detect_vad_intervals", lambda *_a, **_kw: [(0.0, 20.0)])
+    monkeypatch.setattr(
+        we,
+        "_detect_on_windows",
+        lambda _a, wins, *_r, **_kw: seen_wins.extend(wins) or [(s, e, "vi", 0.95) for s, e in wins],
+    )
+    regs_fb = we.detect_language_regions(np.full(16000 * 20, 0.2, dtype=np.float32), ProcessingOptions())
+    assert all((e - s) <= 8.0 + 1e-6 for s, e in seen_wins)
+    assert regs_fb == [(0, 20000, "vi")]
+
+
+def test_tinylid_edge_cases_unicode_path_cancel_and_release(tmp_path):
+    """Kiểm tra các nhánh biên: đường dẫn tiếng Việt có dấu, cancel_event, mảng rỗng và giải phóng tài nguyên."""
+    import threading
+    import numpy as np
+    from src.engines.tinyasr_engine import (
+        TinyASREngine,
+        _filter_short_regions_post_snap,
+        _windows_to_language_regions,
+        find_default_tinylid_dir,
+    )
+    from src.engines.whisper_engine import WhisperEngine
+    from src.engines.base_engine import TranscriptionCancelled
+    from src.core.types import ProcessingOptions, RuntimePaths
+
+    assert _windows_to_language_regions([], total_sec=10.0) == []
+    assert _filter_short_regions_post_snap([]) == []
+
+    # Đường dẫn tiếng Việt có dấu + khoảng trắng khi dò TinyLID
+    vn_dir = tmp_path / "Thư mục tiếng Việt" / "tinyasr" / "TinyASR" / "gói thử"
+    vn_dir.mkdir(parents=True)
+    (vn_dir / "tinylid.bin.gz").write_bytes(b"fake")
+    orig_detect = RuntimePaths.detect
+    try:
+        RuntimePaths.detect = staticmethod(lambda: RuntimePaths(app_dir=str(tmp_path), model_dir=str(tmp_path / "Thư mục tiếng Việt")))
+        # Khi không có tinyasr.dll cạnh gói hoặc src/_native -> xử lý an toàn không văng lỗi
+        resolved = find_default_tinylid_dir()
+        assert resolved is None or "tinyasr" in resolved.lower()
+    finally:
+        RuntimePaths.detect = orig_detect
+
+    # Hủy giữa chừng bằng cancel_event
+    ev = threading.Event()
+    ev.set()
+    we = WhisperEngine()
+    try:
+        we.probe_languages(np.zeros(16000, dtype=np.float32), ProcessingOptions(), cancel_event=ev)
+        assert False, "Phải ném TranscriptionCancelled"
+    except TranscriptionCancelled:
+        pass
+
+    # Giải phóng tài nguyên scanner TinyLID khi gọi release()
+    released = {"done": False}
+
+    class _DummyLid:
+        def release(self):
+            released["done"] = True
+
+    ta = TinyASREngine()
+    ta._lid_scan_cache[("k",)] = [(0.0, 1.0, "vi", 0.9)]
+    ta.release()
+    assert len(ta._lid_scan_cache) == 0
+
+    we._tinylid_checked = True
+    we._tinylid_scanner = _DummyLid()
+    we._tinylid_dir = "fake"
+    we.release()
+    assert released["done"] is True and we._tinylid_scanner is None
+
+
+
+
 
 
