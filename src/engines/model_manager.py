@@ -358,130 +358,84 @@ BUILTIN_STT_MODELS: tuple[dict[str, Any], ...] = (
             (SENSEVOICE_MODEL_FILE, SENSEVOICE_MODEL_FILE, 237_115_547),
         ),
     },
-    {
-        "id": "tinyasr-vi",
-        "family": "tinyasr",
-        "label": "TinyASR Tiếng Việt (~37 MB · INT4 CPU siêu nhanh)",
-        "languages": "Tiếng Việt (vi)",
-        "summary": "Zipformer INT4 của Telegram (~37 MB), chạy thuần CPU SIMD, có sẵn dấu câu & word timestamps.",
-        "engine_label": "TinyASR",
-        "subdir": os.path.join("tinyasr", "TinyASR", "vi"),
-        "raw_key": "TinyASR - TinyASR - vi",
-        "repo_id": "TelegramMessenger/TinyASR",
-        "files": (
-            ("models/vi.tzf.gz", "vi.tzf.gz", 36_805_000),
-            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
-        ),
-    },
-    {
-        "id": "tinyasr-en-es-it-pt",
-        "family": "tinyasr",
-        "label": "TinyASR Anh / Tây Ban Nha / Ý / Bồ (~36 MB · INT4 CPU)",
-        "languages": "Tiếng Anh / Tây Ban Nha / Ý / Bồ Đào Nha (tự nhận diện)",
-        "summary": "Gói đa ngữ phương Tây của Telegram kèm TinyLID tự nhận diện ngôn ngữ, chỉ ~36 MB.",
-        "engine_label": "TinyASR",
-        "subdir": os.path.join("tinyasr", "TinyASR", "en-es-it-pt"),
-        "raw_key": "TinyASR - TinyASR - en-es-it-pt",
-        "repo_id": "TelegramMessenger/TinyASR",
-        "files": (
-            ("models/en-es-it-pt.tzf.gz", "en-es-it-pt.tzf.gz", 32_190_000),
-            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
-            (f"models/{TINYASR_LID_GZ_FILE}", TINYASR_LID_GZ_FILE, 3_880_000),
-        ),
-    },
-    {
-        "id": "tinyasr-zh",
-        "family": "tinyasr",
-        "label": "TinyASR Tiếng Trung (~37 MB · INT4 CPU)",
-        "languages": "Tiếng Trung Phổ Thông (zh)",
-        "summary": "Gói Zipformer INT4 chuyên tiếng Trung (~37 MB), trả mốc từng chữ Hán trên CPU.",
-        "engine_label": "TinyASR",
-        "subdir": os.path.join("tinyasr", "TinyASR", "zh"),
-        "raw_key": "TinyASR - TinyASR - zh",
-        "repo_id": "TelegramMessenger/TinyASR",
-        "files": (
-            ("models/zh.tzf.gz", "zh.tzf.gz", 37_225_000),
-            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
-        ),
-    },
-    {
-        "id": "tinyasr-ja",
-        "family": "tinyasr",
-        "label": "TinyASR Tiếng Nhật (~39 MB · INT4 CPU)",
-        "languages": "Tiếng Nhật (ja)",
-        "summary": "Gói Zipformer INT4 chuyên tiếng Nhật (~39 MB), chạy siêu nhanh trên CPU.",
-        "engine_label": "TinyASR",
-        "subdir": os.path.join("tinyasr", "TinyASR", "ja"),
-        "raw_key": "TinyASR - TinyASR - ja",
-        "repo_id": "TelegramMessenger/TinyASR",
-        "files": (
-            ("models/ja.tzf.gz", "ja.tzf.gz", 38_797_000),
-            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
-        ),
-    },
-    {
-        "id": "tinyasr-ko",
-        "family": "tinyasr",
-        "label": "TinyASR Tiếng Hàn (~38 MB · INT4 CPU)",
-        "languages": "Tiếng Hàn (ko)",
-        "summary": "Gói Zipformer INT4 chuyên tiếng Hàn (~38 MB), có sẵn dấu câu & mốc từng từ.",
-        "engine_label": "TinyASR",
-        "subdir": os.path.join("tinyasr", "TinyASR", "ko"),
-        "raw_key": "TinyASR - TinyASR - ko",
-        "repo_id": "TelegramMessenger/TinyASR",
-        "files": (
-            ("models/ko.tzf.gz", "ko.tzf.gz", 37_750_000),
-            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
-        ),
-    },
-    {
-        "id": "tinyasr-en-ru-uk",
-        "family": "tinyasr",
-        "label": "TinyASR Anh / Nga / Ukraina (~38 MB · INT4 CPU)",
-        "languages": "Tiếng Anh / Nga / Ukraina (tự nhận diện)",
-        "summary": "Gói đa ngữ Anh-Nga-Ukraina kèm TinyLID tự chọn ngôn ngữ trên CPU.",
-        "engine_label": "TinyASR",
-        "subdir": os.path.join("tinyasr", "TinyASR", "en-ru-uk"),
-        "raw_key": "TinyASR - TinyASR - en-ru-uk",
-        "repo_id": "TelegramMessenger/TinyASR",
-        "files": (
-            ("models/en-ru-uk.tzf.gz", "en-ru-uk.tzf.gz", 33_450_000),
-            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
-            (f"models/{TINYASR_LID_GZ_FILE}", TINYASR_LID_GZ_FILE, 3_880_000),
-        ),
-    },
-    {
-        "id": "tinyasr-fr-de",
-        "family": "tinyasr",
-        "label": "TinyASR Pháp / Đức (~37 MB · INT4 CPU)",
-        "languages": "Tiếng Pháp / Đức (tự nhận diện)",
-        "summary": "Gói đa ngữ Pháp-Đức kèm TinyLID tự chọn ngôn ngữ trên CPU.",
-        "engine_label": "TinyASR",
-        "subdir": os.path.join("tinyasr", "TinyASR", "fr-de"),
-        "raw_key": "TinyASR - TinyASR - fr-de",
-        "repo_id": "TelegramMessenger/TinyASR",
-        "files": (
-            ("models/fr-de.tzf.gz", "fr-de.tzf.gz", 32_300_000),
-            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
-            (f"models/{TINYASR_LID_GZ_FILE}", TINYASR_LID_GZ_FILE, 3_880_000),
-        ),
-    },
-    {
-        "id": "tinyasr-yue",
-        "family": "tinyasr",
-        "label": "TinyASR Tiếng Quảng Đông (~40 MB · INT4 CPU)",
-        "languages": "Tiếng Quảng Đông (yue)",
-        "summary": "Gói Zipformer INT4 chuyên tiếng Quảng Đông (~40 MB) chạy thuần CPU.",
-        "engine_label": "TinyASR",
-        "subdir": os.path.join("tinyasr", "TinyASR", "yue"),
-        "raw_key": "TinyASR - TinyASR - yue",
-        "repo_id": "TelegramMessenger/TinyASR",
-        "files": (
-            ("models/yue.tzf.gz", "yue.tzf.gz", 39_740_000),
-            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
-        ),
-    },
 )
+
+# Trọn bộ 38 gói ngôn ngữ chính thức của TelegramMessenger/TinyASR (75 ngôn ngữ, INT4 Zipformer CPU)
+_TINYASR_PACK_DEFS: tuple[tuple[str, str, str, int], ...] = (
+    ("vi", "Tiếng Việt", "Tiếng Việt (vi)", 36_794_081),
+    ("en-es-it-pt", "Anh / Tây Ban Nha / Ý / Bồ", "Tiếng Anh / Tây Ban Nha / Ý / Bồ Đào Nha", 32_201_841),
+    ("zh", "Tiếng Trung", "Tiếng Trung Phổ Thông (zh)", 37_248_428),
+    ("ja", "Tiếng Nhật", "Tiếng Nhật (ja)", 38_764_152),
+    ("ko", "Tiếng Hàn", "Tiếng Hàn (ko)", 37_771_646),
+    ("yue", "Tiếng Quảng Đông", "Tiếng Quảng Đông (yue)", 39_728_127),
+    ("en-ru-uk", "Anh / Nga / Ukraina", "Tiếng Anh / Nga / Ukraina", 33_400_935),
+    ("fr-de", "Pháp / Đức", "Tiếng Pháp / Đức", 32_274_593),
+    ("th-lo", "Thái / Lào", "Tiếng Thái / Lào", 36_804_870),
+    ("id-ms", "Indonesia / Mã Lai", "Tiếng Indonesia / Mã Lai", 31_307_736),
+    ("en-km", "Anh / Khmer", "Tiếng Anh / Khmer", 30_127_841),
+    ("my", "Tiếng Myanmar", "Tiếng Myanmar (my)", 35_838_550),
+    ("ar", "Tiếng Ả Rập", "Tiếng Ả Rập (ar)", 31_288_180),
+    ("hi-mr-ur", "Hindi / Marathi / Urdu", "Tiếng Hindi / Marathi / Urdu", 31_845_582),
+    ("nl-sv-no-da-is-af", "Hà Lan / Bắc Âu", "Hà Lan / Thụy Điển / Na Uy / Đan Mạch / Iceland / Afrikaans", 38_278_216),
+    ("pl-cs-sk", "Ba Lan / Séc / Slovakia", "Tiếng Ba Lan / Séc / Slovakia", 31_813_763),
+    ("tr-az", "Thổ Nhĩ Kỳ / Azerbaijan", "Tiếng Thổ Nhĩ Kỳ / Azerbaijan", 31_313_496),
+    ("bg-sr-hr-bs-sl-mk", "Nam Slav / Balkan", "Bulgaria / Serbia / Croatia / Bosnia / Slovenia / Macedonia", 36_792_910),
+    ("hu-fi-et", "Hungary / Phần Lan / Estonia", "Tiếng Hungary / Phần Lan / Estonia", 37_774_766),
+    ("ro-sq", "Romania / Albania", "Tiếng Romania / Albania", 36_809_390),
+    ("el", "Tiếng Hy Lạp", "Tiếng Hy Lạp (el)", 35_845_004),
+    ("he", "Tiếng Do Thái", "Tiếng Do Thái (he)", 37_799_563),
+    ("fa", "Tiếng Ba Tư", "Tiếng Ba Tư (fa)", 35_815_690),
+    ("en-fa", "Anh / Ba Tư", "Tiếng Anh / Ba Tư", 30_111_631),
+    ("bn", "Tiếng Bengal", "Tiếng Bengal (bn)", 35_834_382),
+    ("gu-bn-pa-si-or-as", "Nam Á (Gujarat/Punjab/Sinhala...)", "Gujarat / Bengal / Punjab / Sinhala / Odia / Assam", 38_290_793),
+    ("ta-te-kn-ml", "Tamil / Telugu / Kannada / Malayalam", "Tiếng Tamil / Telugu / Kannada / Malayalam", 38_749_394),
+    ("ka-hy", "Gruzia / Armenia", "Tiếng Gruzia / Armenia", 36_813_389),
+    ("kk-ky", "Kazakh / Kyrgyz", "Tiếng Kazakh / Kyrgyz", 37_766_858),
+    ("lt-lv", "Litva / Latvia", "Tiếng Litva / Latvia", 36_807_639),
+    ("am", "Tiếng Amhara", "Tiếng Amhara (am)", 36_730_123),
+    ("be", "Tiếng Belarus", "Tiếng Belarus (be)", 36_771_925),
+    ("ku", "Tiếng Kurd", "Tiếng Kurd Kurmanji / Sorani (ku)", 36_787_158),
+    ("mn", "Tiếng Mông Cổ", "Tiếng Mông Cổ (mn)", 36_715_471),
+    ("tg", "Tiếng Tajik", "Tiếng Tajik (tg)", 36_742_394),
+    ("tk", "Tiếng Turkmen", "Tiếng Turkmen (tk)", 36_778_359),
+    ("tt-ba", "Tatar / Bashkir", "Tiếng Tatar / Bashkir", 37_754_681),
+    ("uz", "Tiếng Uzbek", "Tiếng Uzbek (uz-Latn / uz-Cyrl)", 34_192_838),
+)
+
+
+def _build_tinyasr_catalog() -> tuple[dict[str, Any], ...]:
+    items: list[dict[str, Any]] = []
+    for pack_id, short_title, languages, tzf_bytes in _TINYASR_PACK_DEFS:
+        is_multi = "-" in pack_id
+        files: list[tuple[str, str, int]] = [
+            (f"models/{pack_id}.tzf.gz", f"{pack_id}.tzf.gz", tzf_bytes),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_887_437),
+        ]
+        if is_multi:
+            files.append((f"models/{TINYASR_LID_GZ_FILE}", TINYASR_LID_GZ_FILE, 3_880_000))
+        total_mb = max(1, round(sum(sz for _, _, sz in files) / 1e6))
+        lang_text = f"{languages} (tự nhận diện)" if is_multi else languages
+        summary = (
+            f"Gói đa ngữ TinyASR INT4 của Telegram kèm TinyLID tự nhận diện ngôn ngữ (~{total_mb} MB), chạy thuần CPU SIMD."
+            if is_multi
+            else f"Gói Zipformer INT4 của Telegram (~{total_mb} MB), chạy thuần CPU SIMD, có sẵn dấu câu & word timestamps."
+        )
+        items.append({
+            "id": f"tinyasr-{pack_id}",
+            "family": "tinyasr",
+            "label": f"TinyASR {short_title} (~{total_mb} MB · INT4 CPU)",
+            "languages": lang_text,
+            "summary": summary,
+            "engine_label": "TinyASR",
+            "subdir": os.path.join("tinyasr", "TinyASR", pack_id),
+            "raw_key": f"TinyASR - TinyASR - {pack_id}",
+            "repo_id": "TelegramMessenger/TinyASR",
+            "files": tuple(files),
+        })
+    return tuple(items)
+
+
+BUILTIN_STT_MODELS = BUILTIN_STT_MODELS + _build_tinyasr_catalog()
 
 BUILTIN_VAD_MODELS: tuple[dict[str, Any], ...] = (
     {

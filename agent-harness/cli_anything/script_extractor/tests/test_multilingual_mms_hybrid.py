@@ -1132,6 +1132,9 @@ def test_tinyasr_catalog_family_and_unicode_dir_scan(tmp_path):
     en_spec = mm.get_stt_model_spec("tinyasr-en-es-it-pt")
     assert en_spec["family"] == "tinyasr"
     assert any("tinylid.bin.gz" in local for _r, local, _s in en_spec["files"])
+    all_tiny = [m for m in mm.list_builtin_stt_models() if m["family"] == "tinyasr"]
+    assert len(all_tiny) == 38
+    assert mm.get_stt_model_spec("tinyasr-th-lo")["raw_key"] == "TinyASR - TinyASR - th-lo"
 
     caps = mm.capabilities_for_selection("catalog:tinyasr-vi")
     assert caps.provides_word_timestamps is True
