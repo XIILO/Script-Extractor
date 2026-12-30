@@ -1,10 +1,16 @@
 # -*- coding: utf-8 -*-
 """
-Engine STT TinyASR (Telegram INT4 Zipformer + Silero VAD + tùy chọn TinyLID) chạy thuần CPU SIMD qua C-API `tinyasr.dll`.
+Engine STT TinyASR (Telegram INT4 Zipformer + Silero VAD + TinyLID) chạy thuần CPU SIMD qua C-API `tinyasr.dll`.
+Hỗ trợ:
+  - Word-level timestamps bản địa, beam decoding, gợi ý từ khóa (`custom_initial_prompt`), đa luồng CPU.
+  - Mix đa ngôn ngữ tự động (Auto / Auto VAD / Vùng ngôn ngữ trên Timeline): dùng `TinyLID` nhận diện ngôn ngữ
+    siêu nhanh trên CPU (~20ms/cửa sổ) và tự động định tuyến sang đúng gói `.tzf.gz` tương ứng trong `models/tinyasr/`
+    với bộ nhớ đệm LRU (giữ tối đa 4 gói ~160 MB RAM).
 Không thêm bất kỳ thư viện bên thứ ba nào (chỉ dùng `ctypes`, `gzip`, `json` chuẩn của Python + `numpy` sẵn có), giữ `RUNTIME_ABI = 1`.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import ctypes
 import gzip
 import json
@@ -28,8 +34,22 @@ TINYASR_LID_GZ_FILE = "tinylid.bin.gz"
 TINYASR_DEFAULT_SAMPLE_RATE = 16000
 _CHUNK_SAMPLES = TINYASR_DEFAULT_SAMPLE_RATE * 5  # 5 giây mỗi nhịp push để kiểm tra cancel_event & cập nhật tiến độ mượt
 _ERR_BUF_SIZE = 512
+_MAX_CACHED_PACKS = 4  # Mỗi gói INT4 chỉ ~45-50 MB RAM -> 4 gói ~180 MB cho chuyển đổi đa ngữ tức thì
 
-# Bảng tên tệp ưu tiên cho marker/matcher
+# Tham số quét TinyLID cho mix ngôn ngữ (cửa sổ hẹp + bỏ phiếu tâm + hít biên về thung lũng năng lượng)
+_LID_WIN_SEC = 1.4
+_LID_STEP_SEC = 0.35
+_LID_MIN_CONF = 0.55
+_LID_STRONG_CONF = 0.85
+_LID_MIN_FOREIGN_MS = 1000  # Đảo ngoại ngữ ngắn hơn 1s chỉ giữ lại nếu xác suất đỉnh >= _LID_STRONG_CONF
+_VALLEY_SEARCH_MS = 750     # Biên đổi ngôn ngữ hít về điểm yên tĩnh nhất (khe nghỉ giữa 2 mệnh đề) trong ±750ms
+# Gói ưu tiên cho một số ngôn ngữ xuất hiện ở nhiều gói đa ngữ (tránh chọn gói phụ như en-fa/en-km cho tiếng Anh)
+_PREFERRED_PACK_NAMES: dict[str, str] = {
+    "en": "en-es-it-pt",
+}
+# Gói đơn ngữ chịu được code-switching tiếng Anh tự nhiên (vd vi.tzf.gz đọc tốt "dashboard", "real-time sync", "Let's take a quick break")
+_EN_TOLERANT_HOSTS: set[str] = {"vi"}
+
 _PUNCT_ONLY_CATS = {"Po", "Pd", "Pe", "Pf", "Pi", "Ps"}
 
 
@@ -54,6 +74,70 @@ def find_tinyasr_model_file(model_dir: str) -> str | None:
 def is_tinyasr_dir(model_dir: str) -> bool:
     """Kiểm tra thư mục có chứa gói model TinyASR (`.tzf` hoặc `.tzf.gz`) hợp lệ không."""
     return find_tinyasr_model_file(model_dir) is not None
+
+
+def _base_lang_code(code: str | None) -> str:
+    """Chuẩn hóa mã ngôn ngữ về dạng ISO cơ sở (vd 'zh-Hans' -> 'zh', 'uz-Cyrl' -> 'uz') để khớp SubtitleService."""
+    raw = (code or "").strip().lower()
+    if not raw:
+        return ""
+    return raw.split("-", 1)[0].split("_", 1)[0]
+
+
+def _pack_langs_from_filename(tzf_path: str) -> list[str]:
+    """Suy ra danh sách mã ngôn ngữ từ tên tệp gói (vd 'en-es-it-pt.tzf.gz' -> ['en', 'es', 'it', 'pt'])."""
+    name = os.path.basename(tzf_path).lower()
+    if name.endswith(".tzf.gz"):
+        stem = name[:-7]
+    elif name.endswith(".tzf"):
+        stem = name[:-4]
+    else:
+        stem = os.path.splitext(name)[0]
+    parts = [p.strip() for p in stem.split("-") if p.strip()]
+    return parts
+
+
+def discover_sibling_packs(model_dir: str) -> dict[str, str]:
+    """
+    Quét các gói TinyASR anh em cùng thư mục cha (vd `models/tinyasr/TinyASR/*`) -> ánh xạ `{lang_base: pack_dir}`.
+    Ưu tiên: thư mục đang chọn (`model_dir`) -> gói đơn ngữ chuyên biệt -> gói đa ngữ.
+    """
+    norm = os.path.normpath(clean_unicode_path(model_dir)) if model_dir else ""
+    if not norm or not os.path.isdir(norm):
+        return {}
+    parent = os.path.dirname(norm)
+    candidates: list[tuple[int, str, list[str]]] = []
+
+    def _inspect_dir(d: str, priority_boost: int) -> None:
+        tzf = find_tinyasr_model_file(d)
+        if not tzf:
+            return
+        langs = _pack_langs_from_filename(tzf)
+        if langs:
+            # Gói ít ngôn ngữ hơn (đơn ngữ) được ưu tiên hơn gói nhiều ngôn ngữ
+            candidates.append((priority_boost, len(langs), d, langs))
+
+    _inspect_dir(norm, 0)
+    if parent and os.path.isdir(parent):
+        try:
+            for entry in sorted(os.scandir(parent), key=lambda e: e.name.lower()):
+                if entry.is_dir() and os.path.normcase(entry.path) != os.path.normcase(norm):
+                    _inspect_dir(entry.path, 1)
+        except OSError:
+            pass
+
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    mapping: dict[str, str] = {}
+    for _boost, _nlangs, d, langs in candidates:
+        folder_low = os.path.basename(d).lower()
+        for lg in langs:
+            base = _base_lang_code(lg)
+            if not base:
+                continue
+            preferred = _PREFERRED_PACK_NAMES.get(base)
+            if base not in mapping or (preferred and folder_low == preferred):
+                mapping[base] = os.path.normpath(d)
+    return mapping
 
 
 def resolve_tinyasr_dll(model_dir: str | None = None) -> str | None:
@@ -95,19 +179,31 @@ def _read_maybe_gzip(path: str) -> bytes:
 
 
 def _find_aux_file(model_dir: str, plain_name: str, gz_name: str, extra_dirs: Iterable[str] = ()) -> str | None:
-    """Tìm tệp phụ trợ (Silero VAD / TinyLID) trong thư mục model, các thư mục cha hoặc fallback toàn cục."""
+    """Tìm tệp phụ trợ (Silero VAD / TinyLID) trong thư mục model, các thư mục cha, gói anh em hoặc fallback toàn cục."""
     search_dirs: list[str] = []
     if model_dir:
         norm = os.path.normpath(clean_unicode_path(model_dir))
         search_dirs.append(norm)
-        cur = norm
-        for _ in range(3):
-            parent = os.path.dirname(cur)
-            if not parent or parent == cur:
-                break
+        parent = os.path.dirname(norm)
+        if parent and os.path.isdir(parent):
             search_dirs.append(parent)
-            search_dirs.append(os.path.join(parent, "vad", "silerovad"))
-            cur = parent
+            # Kiểm tra các gói anh em (vd `en-es-it-pt/tinylid.bin.gz` khi người dùng đang chọn gói đơn ngữ `vi`)
+            try:
+                for entry in sorted(os.scandir(parent), key=lambda e: e.name.lower()):
+                    if entry.is_dir():
+                        search_dirs.append(entry.path)
+            except OSError:
+                pass
+        cur = parent
+        for _ in range(2):
+            if not cur:
+                break
+            search_dirs.append(os.path.join(cur, "vad", "silerovad"))
+            nxt = os.path.dirname(cur)
+            if nxt == cur:
+                break
+            search_dirs.append(nxt)
+            cur = nxt
     search_dirs.extend(extra_dirs)
 
     seen: set[str] = set()
@@ -143,7 +239,6 @@ def _piece_words_to_segment(raw_words: list[dict[str, Any]]) -> TranscriptionSeg
         if not isinstance(item, dict):
             continue
         tok = str(item.get("text") or "")
-        # Bỏ các token xuống dòng thuần của tinypar nếu có
         stripped = tok.strip()
         if not stripped:
             continue
@@ -154,7 +249,6 @@ def _piece_words_to_segment(raw_words: list[dict[str, Any]]) -> TranscriptionSeg
         except (TypeError, ValueError):
             start, end = 0.0, 0.0
 
-        # Ghép chuỗi hiển thị đúng khoảng trắng theo cờ `join`
         if not text_parts:
             text_parts.append(stripped)
         elif join or _is_pure_punctuation(stripped):
@@ -206,17 +300,176 @@ def _match_pack_language(requested: str | None, supported_langs: list[str]) -> s
     req = (requested or "").strip().lower()
     if not req or req == "auto":
         return None
-    # 1. Khớp chính xác (không phân biệt hoa/thường)
     for code in supported_langs:
         if code.lower() == req:
             return code
-    # 2. Khớp theo tiền tố ISO (vd 'zh-cn' -> 'zh', 'en-us' -> 'en', 'uz' -> 'uz-Latn')
-    req_base = req.split("-", 1)[0].split("_", 1)[0]
+    req_base = _base_lang_code(req)
     for code in supported_langs:
-        c_low = code.lower()
-        if c_low == req_base or c_low.split("-", 1)[0] == req_base:
+        if _base_lang_code(code) == req_base:
             return code
     return None
+
+
+def _windows_to_language_regions(
+    window_preds: list[tuple[float, float, str, float]],
+    total_sec: float,
+    bin_sec: float = _LID_STEP_SEC,
+) -> list[tuple[int, int, str]]:
+    """
+    Tổng hợp kết quả dự đoán TinyLID trên các cửa sổ trượt thành danh sách vùng `[(start_ms, end_ms, lang)]` mượt,
+    bỏ phiếu vào bin tâm của từng cửa sổ để biên ngôn ngữ bám sát thực tế (không tràn sang câu lân cận).
+    """
+    if not window_preds or total_sec <= 0.0:
+        return []
+    n_bins = max(1, int(np.ceil(total_sec / bin_sec)))
+    bin_scores: list[dict[str, float]] = [{} for _ in range(n_bins)]
+    bin_peaks: list[dict[str, float]] = [{} for _ in range(n_bins)]
+    global_scores: dict[str, float] = {}
+
+    for s_sec, e_sec, lang, prob in window_preds:
+        if not lang or prob < _LID_MIN_CONF:
+            continue
+        base = _base_lang_code(lang)
+        if not base:
+            continue
+        global_scores[base] = global_scores.get(base, 0.0) + prob
+        # Chỉ bỏ phiếu vào bin chứa tâm cửa sổ -> biên vùng bám sát ranh giới đổi ngôn ngữ thực tế
+        mid = 0.5 * (s_sec + e_sec)
+        b_center = min(n_bins - 1, max(0, int(np.floor(mid / bin_sec))))
+        bin_scores[b_center][base] = bin_scores[b_center].get(base, 0.0) + prob
+        if prob > bin_peaks[b_center].get(base, 0.0):
+            bin_peaks[b_center][base] = prob
+
+    if not global_scores:
+        return []
+    dominant_lang = max(global_scores.items(), key=lambda kv: kv[1])[0]
+    fold_en = dominant_lang in _EN_TOLERANT_HOSTS
+
+    # Chọn ngôn ngữ thắng ở mỗi bin (nếu host chịu được tiếng Anh như 'vi', gộp 'en' vào host để tránh cắt vụn code-switching)
+    labels: list[str] = []
+    peaks: list[float] = []
+    for b in range(n_bins):
+        scores = bin_scores[b]
+        if scores:
+            best_lg = max(scores.items(), key=lambda kv: kv[1])[0]
+            best_pk = bin_peaks[b].get(best_lg, 0.0)
+            if fold_en and best_lg == "en":
+                best_lg = dominant_lang
+            labels.append(best_lg)
+            peaks.append(best_pk)
+        else:
+            labels.append("")
+            peaks.append(0.0)
+
+    # Điền các bin trống (đầu/cuối file hoặc khoảng lặng): chỉ nối ngoại ngữ nếu cả 2 phía cùng khớp, còn lại về dominant_lang
+    for b in range(n_bins):
+        if not labels[b]:
+            prev_lg = next((labels[i] for i in range(b - 1, -1, -1) if labels[i]), "")
+            next_lg = next((labels[i] for i in range(b + 1, n_bins) if labels[i]), "")
+            if prev_lg and prev_lg == next_lg:
+                labels[b] = prev_lg
+            else:
+                labels[b] = dominant_lang
+
+    # Lọc nhiễu đơn lẻ 1 bin (<0.35s) trừ khi xác suất cực cao
+    smoothed = list(labels)
+    for b in range(n_bins):
+        left = smoothed[b - 1] if b > 0 else dominant_lang
+        right = labels[b + 1] if b + 1 < n_bins else left
+        if smoothed[b] != left and smoothed[b] != right and peaks[b] < _LID_STRONG_CONF:
+            smoothed[b] = left if left == right else dominant_lang
+
+    # Gom các bin liên tiếp cùng ngôn ngữ thành vùng [start_ms, end_ms, lang] kèm đỉnh xác suất
+    total_ms = int(round(total_sec * 1000))
+    raw_runs: list[list[Any]] = []
+    run_start = 0
+    run_lang = smoothed[0]
+    run_peak = peaks[0]
+    for b in range(1, n_bins + 1):
+        cur_lang = smoothed[b] if b < n_bins else None
+        if cur_lang != run_lang:
+            s_ms = int(round(run_start * bin_sec * 1000))
+            e_ms = min(total_ms, int(round(b * bin_sec * 1000)))
+            if e_ms > s_ms:
+                raw_runs.append([s_ms, e_ms, run_lang, run_peak])
+            if b < n_bins:
+                run_start = b
+                run_lang = smoothed[b]
+                run_peak = peaks[b]
+        elif b < n_bins and peaks[b] > run_peak:
+            run_peak = peaks[b]
+
+    # Lọc các đảo ngoại ngữ quá ngắn (<1.0s) có xác suất chưa đủ mạnh (<0.85) — thường là nhiễu ở rìa câu
+    for i, run in enumerate(raw_runs):
+        s_ms, e_ms, lg, pk = run
+        if lg != dominant_lang and (e_ms - s_ms) < _LID_MIN_FOREIGN_MS and pk < _LID_STRONG_CONF:
+            left_lg = raw_runs[i - 1][2] if i > 0 else dominant_lang
+            right_lg = raw_runs[i + 1][2] if i + 1 < len(raw_runs) else left_lg
+            run[2] = left_lg if left_lg == right_lg else dominant_lang
+
+    # Gộp lại các vùng liền kề cùng ngôn ngữ sau khi lọc đảo nhiễu
+    regions: list[tuple[int, int, str]] = []
+    for s_ms, e_ms, lg, _pk in raw_runs:
+        if regions and regions[-1][2] == lg:
+            regions[-1] = (regions[-1][0], e_ms, lg)
+        else:
+            regions.append((s_ms, e_ms, lg))
+    return regions
+
+
+def _snap_region_boundaries_to_valleys(
+    samples: np.ndarray,
+    regions: list[tuple[int, int, str]],
+    *,
+    sr: int = TINYASR_DEFAULT_SAMPLE_RATE,
+    search_ms: int = _VALLEY_SEARCH_MS,
+) -> list[tuple[int, int, str]]:
+    """
+    Hít các mốc chuyển tiếp giữa 2 vùng ngôn ngữ về điểm yên tĩnh nhất (thung lũng RMS 60ms) trong ±search_ms,
+    tránh cắt ngang giữa từ ở đầu/cuối câu ngoại ngữ xen kẽ.
+    """
+    if len(regions) <= 1 or samples.size < sr // 4:
+        return regions
+    frame_len = max(1, int(sr * 0.06))  # 60ms
+    hop = max(1, int(sr * 0.02))        # 20ms
+    sq = np.asarray(samples, dtype=np.float32) ** 2
+    csum = np.concatenate(([0.0], np.cumsum(sq, dtype=np.float64)))
+    n_frames = max(1, (len(sq) - frame_len) // hop + 1)
+    idx0 = np.arange(n_frames) * hop
+    rms = np.sqrt(np.maximum(0.0, (csum[idx0 + frame_len] - csum[idx0]) / float(frame_len)))
+
+    snapped = [list(r) for r in regions]
+    for i in range(len(snapped) - 1):
+        b_ms = snapped[i][1]
+        min_ms = snapped[i][0] + 350
+        max_ms = snapped[i + 1][1] - 350
+        lo_ms = max(min_ms, b_ms - search_ms)
+        hi_ms = min(max_ms, b_ms + search_ms)
+        if hi_ms <= lo_ms:
+            continue
+        f_lo = max(0, int((lo_ms / 1000.0 * sr - frame_len * 0.5) / hop))
+        f_hi = min(n_frames - 1, int((hi_ms / 1000.0 * sr - frame_len * 0.5) / hop))
+        if f_hi <= f_lo:
+            continue
+        # Chọn tâm của khoảng lặng thấp nhất (tránh lệch về mép câu do phạt khoảng cách trên nền im lặng phẳng)
+        sub = rms[f_lo: f_hi + 1]
+        centers_ms = ((np.arange(f_lo, f_hi + 1) * hop + frame_len * 0.5) / float(sr)) * 1000.0
+        peak_e = float(np.max(sub)) + 1e-8
+        score = (sub / peak_e) + 0.02 * (np.abs(centers_ms - b_ms) / float(max(1, search_ms)))
+        best_f = int(np.argmin(score))
+        # Mở rộng sang 2 bên của thung lũng phẳng (RMS <= max(min*2.0, peak*0.04)) rồi lấy điểm giữa khe nghỉ
+        valley_thresh = max(float(sub[best_f]) * 2.0, peak_e * 0.04)
+        l_idx = best_f
+        while l_idx > 0 and float(sub[l_idx - 1]) <= valley_thresh:
+            l_idx -= 1
+        r_idx = best_f
+        while r_idx + 1 < len(sub) and float(sub[r_idx + 1]) <= valley_thresh:
+            r_idx += 1
+        new_b = int(round(0.5 * (float(centers_ms[l_idx]) + float(centers_ms[r_idx]))))
+        snapped[i][1] = new_b
+        snapped[i + 1][0] = new_b
+
+    return [(int(s), int(e), str(lg)) for s, e, lg in snapped if e > s]
 
 
 class _TinyAsrCLib:
@@ -335,14 +588,14 @@ def _load_audio_16k(audio_input: Any) -> np.ndarray:
 class TinyASREngine(BaseSpeechEngine):
     """
     Engine STT TinyASR (Telegram INT4 Zipformer) chạy thuần CPU SIMD qua `tinyasr.dll`.
-    Hỗ trợ word-level timestamps bản địa, beam decoding, gợi ý từ khóa (`initial_prompt`),
-    tự cắt cửa sổ trượt cho file dài (không cần VAD chunking ngoài) và nhận diện ngôn ngữ `tinylid` cho gói đa ngữ.
+    Chạy trên luồng nền của `SubtitleService`, không chặn luồng UI Qt.
+    Hỗ trợ đầy đủ mix đa ngôn ngữ (dò nhanh bằng `TinyLID` + tự động chuyển đổi gói `.tzf.gz` với LRU cache).
     """
 
     capabilities: EngineCapabilities = EngineCapabilities(
         provides_word_timestamps=True,
-        supports_language_probe=False,
-        supports_language_regions=False,
+        supports_language_probe=True,
+        supports_language_regions=True,
         needs_vad_chunking=False,
         supports_non_latin_words=True,
         supports_compute_type=False,
@@ -356,11 +609,11 @@ class TinyASREngine(BaseSpeechEngine):
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._clib: _TinyAsrCLib | None = None
-        self._model_handle: int | None = None
+        # LRU cache: norm_dir -> (model_handle, supported_langs, loaded_threads)
+        self._pack_cache: OrderedDict[str, tuple[int, list[str], int]] = OrderedDict()
         self._lid_handle: int | None = None
-        self._loaded_dir: str | None = None
-        self._loaded_threads: int = 0
-        self._supported_langs: list[str] = []
+        self._lid_threads: int = 0
+        self._vad_bytes_cache: bytes | None = None
 
     def _effective_threads(self, options: ProcessingOptions) -> int:
         req = int(getattr(options, "cpu_threads", 0) or 0)
@@ -369,46 +622,88 @@ class TinyASREngine(BaseSpeechEngine):
         cores = os.cpu_count() or 4
         return max(1, min(cores // 2 or 1, 4))
 
-    def _ensure_loaded(
-        self,
-        model_dir: str,
-        threads: int,
-        on_progress: Callable[[str, float | None], None] | None = None,
-    ) -> None:
-        norm_dir = os.path.normpath(clean_unicode_path(model_dir))
-        if not norm_dir or not os.path.isdir(norm_dir):
-            raise FileNotFoundError(f"Không tìm thấy thư mục model TinyASR: '{model_dir}'")
-
-        if self._model_handle and self._loaded_dir == norm_dir:
-            if self._clib and threads != self._loaded_threads:
-                self._clib.lib.tinyasr_set_threads(self._model_handle, int(threads))
-                self._loaded_threads = int(threads)
-            return
-
-        self._free_handles_locked()
-
-        dll_path = resolve_tinyasr_dll(norm_dir)
+    def _ensure_clib_locked(self, model_dir: str | None) -> _TinyAsrCLib:
+        if self._clib is not None:
+            return self._clib
+        dll_path = resolve_tinyasr_dll(model_dir)
         if not dll_path:
             raise RuntimeError(
                 "Không tìm thấy runtime `tinyasr.dll` trong `src/_native/` hoặc thư mục model TinyASR."
             )
+        self._clib = _TinyAsrCLib.get(dll_path)
+        return self._clib
+
+    def _ensure_vad_bytes_locked(self, model_dir: str) -> bytes:
+        if self._vad_bytes_cache is not None:
+            return self._vad_bytes_cache
+        vad_file = _find_aux_file(model_dir, TINYASR_VAD_FILE, TINYASR_VAD_GZ_FILE)
+        if not vad_file:
+            raise FileNotFoundError(
+                f"Không thấy `{TINYASR_VAD_GZ_FILE}` hoặc `{TINYASR_VAD_FILE}` cần cho TinyASR trong '{model_dir}'"
+            )
+        self._vad_bytes_cache = _read_maybe_gzip(vad_file)
+        return self._vad_bytes_cache
+
+    def _ensure_lid_locked(self, model_dir: str, threads: int) -> int | None:
+        clib = self._ensure_clib_locked(model_dir)
+        if not clib.has_tinylid:
+            return None
+        if self._lid_handle:
+            if threads != self._lid_threads:
+                clib.lib.tinylid_set_threads(self._lid_handle, int(threads))
+                self._lid_threads = int(threads)
+            return self._lid_handle
+        lid_file = _find_aux_file(model_dir, TINYASR_LID_FILE, TINYASR_LID_GZ_FILE)
+        if not lid_file:
+            return None
+        try:
+            lid_bytes = _read_maybe_gzip(lid_file)
+            lh = clib.lib.tinylid_load(lid_bytes, len(lid_bytes))
+            if lh:
+                clib.lib.tinylid_set_threads(lh, int(threads))
+                try:
+                    vad_bytes = self._ensure_vad_bytes_locked(model_dir)
+                    clib.lib.tinylid_set_vad(lh, vad_bytes, len(vad_bytes))
+                except Exception:
+                    pass
+                self._lid_handle = int(lh)
+                self._lid_threads = int(threads)
+                logger.info(f"[TinyASR] Đã nạp TinyLID từ '{os.path.basename(lid_file)}' (threads={threads})")
+                return self._lid_handle
+        except Exception as ex:
+            logger.warning(f"[TinyASR] Không nạp được TinyLID ({ex}).")
+        return None
+
+    def _load_pack_locked(
+        self,
+        pack_dir: str,
+        threads: int,
+        on_progress: Callable[[str, float | None], None] | None = None,
+    ) -> tuple[int, list[str]]:
+        norm_dir = os.path.normpath(clean_unicode_path(pack_dir))
+        if not norm_dir or not os.path.isdir(norm_dir):
+            raise FileNotFoundError(f"Không tìm thấy thư mục model TinyASR: '{pack_dir}'")
+
+        clib = self._ensure_clib_locked(norm_dir)
+        key = os.path.normcase(os.path.abspath(norm_dir))
+        cached = self._pack_cache.get(key)
+        if cached is not None:
+            handle, langs, prev_threads = cached
+            if threads != prev_threads:
+                clib.lib.tinyasr_set_threads(handle, int(threads))
+                self._pack_cache[key] = (handle, langs, int(threads))
+            self._pack_cache.move_to_end(key)
+            return handle, langs
 
         asr_file = find_tinyasr_model_file(norm_dir)
         if not asr_file:
             raise FileNotFoundError(f"Không thấy tệp `.tzf` / `.tzf.gz` trong '{norm_dir}'")
-
-        vad_file = _find_aux_file(norm_dir, TINYASR_VAD_FILE, TINYASR_VAD_GZ_FILE)
-        if not vad_file:
-            raise FileNotFoundError(
-                f"Không thấy `{TINYASR_VAD_GZ_FILE}` hoặc `{TINYASR_VAD_FILE}` cần cho TinyASR trong '{norm_dir}'"
-            )
+        vad_bytes = self._ensure_vad_bytes_locked(norm_dir)
 
         if on_progress:
             on_progress(f"Đang nạp TinyASR ({os.path.basename(asr_file)})...", 0.0)
 
-        clib = _TinyAsrCLib.get(dll_path)
         asr_bytes = _read_maybe_gzip(asr_file)
-        vad_bytes = _read_maybe_gzip(vad_file)
         err = ctypes.create_string_buffer(_ERR_BUF_SIZE)
         handle = clib.lib.tinyasr_load(
             asr_bytes, len(asr_bytes),
@@ -427,30 +722,19 @@ class TinyASREngine(BaseSpeechEngine):
             if raw_code:
                 langs.append(raw_code.decode("utf-8", errors="replace"))
 
-        lid_handle: int | None = None
-        if len(langs) > 1 and clib.has_tinylid:
-            lid_file = _find_aux_file(norm_dir, TINYASR_LID_FILE, TINYASR_LID_GZ_FILE)
-            if lid_file:
-                try:
-                    lid_bytes = _read_maybe_gzip(lid_file)
-                    lh = clib.lib.tinylid_load(lid_bytes, len(lid_bytes))
-                    if lh:
-                        clib.lib.tinylid_set_threads(lh, int(threads))
-                        clib.lib.tinylid_set_vad(lh, vad_bytes, len(vad_bytes))
-                        lid_handle = lh
-                except Exception as ex:
-                    logger.warning(f"[TinyASR] Không nạp được TinyLID ({ex}); dùng ngôn ngữ mặc định của gói.")
+        while len(self._pack_cache) >= _MAX_CACHED_PACKS:
+            _old_key, (old_handle, _old_langs, _old_th) = self._pack_cache.popitem(last=False)
+            try:
+                clib.lib.tinyasr_free(old_handle)
+            except Exception:
+                pass
 
-        self._clib = clib
-        self._model_handle = int(handle)
-        self._lid_handle = lid_handle
-        self._loaded_dir = norm_dir
-        self._loaded_threads = int(threads)
-        self._supported_langs = langs
+        self._pack_cache[key] = (int(handle), langs, int(threads))
         logger.info(
             f"[TinyASR] Đã nạp '{os.path.basename(asr_file)}' "
-            f"(v{clib.lib.tinyasr_version()}, langs={langs}, threads={threads}, tinylid={bool(lid_handle)})"
+            f"(v{clib.lib.tinyasr_version()}, langs={langs}, threads={threads}, cache={len(self._pack_cache)})"
         )
+        return int(handle), langs
 
     def _free_handles_locked(self) -> None:
         if self._clib:
@@ -459,51 +743,208 @@ class TinyASREngine(BaseSpeechEngine):
                     self._clib.lib.tinylid_free(self._lid_handle)
                 except Exception:
                     pass
-            if self._model_handle:
+            for _k, (handle, _langs, _th) in self._pack_cache.items():
                 try:
-                    self._clib.lib.tinyasr_free(self._model_handle)
+                    self._clib.lib.tinyasr_free(handle)
                 except Exception:
                     pass
         self._lid_handle = None
-        self._model_handle = None
-        self._loaded_dir = None
-        self._loaded_threads = 0
-        self._supported_langs = []
+        self._lid_threads = 0
+        self._pack_cache.clear()
+        self._vad_bytes_cache = None
 
-    def _resolve_language(self, samples: np.ndarray, requested_lang: str | None) -> str:
-        langs = self._supported_langs
+    def _detect_lid_window_locked(
+        self,
+        lid_handle: int,
+        samples_slice: np.ndarray,
+        candidates_bytes: bytes | None,
+    ) -> tuple[str, float]:
+        assert self._clib is not None
+        if samples_slice.size < 1600:
+            return "", 0.0
+        chunk = np.ascontiguousarray(samples_slice, dtype=np.float32)
+        out_buf = ctypes.create_string_buffer(32)
+        prob = ctypes.c_float(0.0)
+        rc = self._clib.lib.tinylid_detect(
+            lid_handle,
+            chunk.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            int(chunk.size),
+            candidates_bytes,
+            out_buf,
+            len(out_buf),
+            ctypes.byref(prob),
+        )
+        if rc == 1:
+            return _base_lang_code(out_buf.value.decode("utf-8", errors="replace")), float(prob.value)
+        return "", 0.0
+
+    def _scan_lid_windows(
+        self,
+        samples: np.ndarray,
+        options: ProcessingOptions,
+        *,
+        span_sec: tuple[float, float] | None = None,
+        win_sec: float = _LID_WIN_SEC,
+        step_sec: float = _LID_STEP_SEC,
+        max_windows: int | None = None,
+        on_progress: Callable[[str, float | None], None] | None = None,
+        cancel_event: Any = None,
+    ) -> list[tuple[float, float, str, float]]:
+        """Quét TinyLID trên các cửa sổ trượt; chỉ trả ngôn ngữ có gói `.tzf.gz` khả dụng trên máy."""
+        sr = TINYASR_DEFAULT_SAMPLE_RATE
+        total_sec = len(samples) / float(sr)
+        if total_sec < 0.25:
+            return []
+
+        s0 = max(0.0, float(span_sec[0])) if span_sec else 0.0
+        s1 = min(total_sec, float(span_sec[1])) if span_sec else total_sec
+        if s1 - s0 < 0.25:
+            return []
+
+        siblings = discover_sibling_packs(options.model_size)
+        if len(siblings) <= 1:
+            # Chỉ có 1 gói đơn ngữ trên máy -> không cần dò chuyển gói
+            only_lang = next(iter(siblings.keys()), "")
+            return [(s0, s1, only_lang, 1.0)] if only_lang else []
+
+        # Xây dựng danh sách vị trí cửa sổ cần quét
+        starts: list[float] = []
+        if max_windows and (s1 - s0) > max_windows * step_sec * 1.5:
+            # File dài + dò nhanh (probe): rải đều trên toàn bộ khoảng để không bỏ lỡ đoạn chen giữa
+            span_len = max(0.1, (s1 - s0) - win_sec)
+            for i in range(max_windows):
+                frac = (i + 0.5) / float(max_windows)
+                starts.append(s0 + frac * span_len)
+        else:
+            cur = s0
+            while cur < s1 - 0.35:
+                starts.append(cur)
+                cur += step_sec
+            if not starts:
+                starts.append(s0)
+
+        threads = self._effective_threads(options)
+        cand_bytes = ",".join(sorted(siblings.keys())).encode("utf-8")
+        out: list[tuple[float, float, str, float]] = []
+
+        with self._lock:
+            lid_handle = self._ensure_lid_locked(options.model_size, threads)
+            if not lid_handle:
+                return []
+            for idx, st in enumerate(starts):
+                if cancel_event and cancel_event.is_set():
+                    raise TranscriptionCancelled("Đã hủy quá trình dò ngôn ngữ.")
+                en = min(s1, st + win_sec)
+                if en - st < 0.35:
+                    continue
+                i0 = int(round(st * sr))
+                i1 = min(len(samples), int(round(en * sr)))
+                lg, prob = self._detect_lid_window_locked(lid_handle, samples[i0:i1], cand_bytes)
+                if lg:
+                    out.append((round(st, 3), round(en, 3), lg, round(prob, 4)))
+                if on_progress and (idx == 0 or (idx + 1) % 10 == 0 or idx + 1 == len(starts)):
+                    on_progress("TinyLID đang dò ngôn ngữ...", (idx + 1) / float(len(starts)))
+        return out
+
+    def probe_languages(
+        self,
+        audio_samples: Any,
+        options: ProcessingOptions,
+        on_progress: Callable[[str, float | None], None] | None = None,
+        cancel_event: Any = None,
+        span_sec: tuple[float, float] | None = None,
+        max_windows: int = 6,
+        should_stop: Callable[[list], bool] | None = None,
+    ) -> list[tuple[float, float, str, float]]:
+        """Dò nhanh ngôn ngữ bằng TinyLID (~20ms/cửa sổ); file <=45s quét dày để không lọt đoạn xen ngoại ngữ ngắn."""
+        if cancel_event and cancel_event.is_set():
+            raise TranscriptionCancelled("Đã hủy quá trình dò ngôn ngữ.")
+        samples = _load_audio_16k(audio_samples)
+        total_sec = len(samples) / float(TINYASR_DEFAULT_SAMPLE_RATE)
+        span_len = (span_sec[1] - span_sec[0]) if span_sec else total_sec
+        # TinyLID chạy cực nhanh (~0.3s cho 20s): với clip ngắn <=45s quét bước 1.0s để bắt chắc đoạn xen ngắn ~1.5-2s
+        if span_len <= 45.0:
+            return self._scan_lid_windows(
+                samples, options, span_sec=span_sec, win_sec=2.0, step_sec=1.0,
+                max_windows=None, on_progress=on_progress, cancel_event=cancel_event,
+            )
+        return self._scan_lid_windows(
+            samples, options, span_sec=span_sec, win_sec=2.4, step_sec=1.5,
+            max_windows=max(max_windows, 12), on_progress=on_progress, cancel_event=cancel_event,
+        )
+
+    def detect_language_regions(
+        self,
+        audio_samples: Any,
+        options: ProcessingOptions,
+        on_progress: Callable[[str, float | None], None] | None = None,
+        cancel_event: Any = None,
+    ) -> list[tuple[int, int, str]]:
+        """Phân vùng ngôn ngữ chính xác cho audio nói lẫn bằng TinyLID trượt + gom vùng mượt."""
+        if cancel_event and cancel_event.is_set():
+            raise TranscriptionCancelled("Đã hủy quá trình phân vùng ngôn ngữ.")
+        samples = _load_audio_16k(audio_samples)
+        total_sec = len(samples) / float(TINYASR_DEFAULT_SAMPLE_RATE)
+        if total_sec < 0.3:
+            return []
+        preds = self._scan_lid_windows(
+            samples, options, win_sec=_LID_WIN_SEC, step_sec=_LID_STEP_SEC,
+            max_windows=None, on_progress=on_progress, cancel_event=cancel_event,
+        )
+        regions = _windows_to_language_regions(preds, total_sec, bin_sec=_LID_STEP_SEC)
+        regions = _snap_region_boundaries_to_valleys(samples, regions, sr=TINYASR_DEFAULT_SAMPLE_RATE)
+        if regions:
+            summary = ", ".join(f"{s/1000:.2f}-{e/1000:.2f}s:{lg}" for s, e, lg in regions[:12])
+            logger.info(f"[TinyASR] TinyLID phân vùng ({len(regions)} vùng): {summary}")
+        return regions
+
+    def _resolve_pack_and_language_locked(
+        self,
+        default_dir: str,
+        samples: np.ndarray,
+        requested_lang: str | None,
+        threads: int,
+        on_progress: Callable[[str, float | None], None] | None = None,
+    ) -> tuple[int, str]:
+        """Chọn đúng gói `.tzf.gz` (kể cả gói anh em cho mix ngôn ngữ) và mã ngôn ngữ khớp cho `tinyasr_file_new`."""
+        req_clean = (requested_lang or "").strip()
+        req_base = _base_lang_code(req_clean) if req_clean and req_clean.lower() != "auto" else ""
+
+        # 1. Nếu người dùng / SubtitleService chỉ định rõ ngôn ngữ -> tìm gói anh em phù hợp nhất
+        target_dir = default_dir
+        if req_base:
+            siblings = discover_sibling_packs(default_dir)
+            if req_base in siblings:
+                target_dir = siblings[req_base]
+
+        handle, langs = self._load_pack_locked(target_dir, threads, on_progress=on_progress)
         if not langs:
             raise RuntimeError("Gói model TinyASR không khai báo ngôn ngữ hợp lệ.")
-        matched = _match_pack_language(requested_lang, langs)
+
+        matched = _match_pack_language(req_clean, langs)
         if matched:
-            return matched
-        if requested_lang and requested_lang.strip().lower() != "auto":
+            return handle, matched
+
+        if req_base:
             logger.warning(
-                f"[TinyASR] Gói hiện tại chỉ hỗ trợ {langs}, không có '{requested_lang}'; tự chọn ngôn ngữ phù hợp."
+                f"[TinyASR] Không thấy gói cho ngôn ngữ '{req_clean}' (gói hiện tại hỗ trợ {langs}); tự chọn ngôn ngữ phù hợp."
             )
+
         if len(langs) == 1:
-            return langs[0]
-        # Gói đa ngôn ngữ + Auto (hoặc không khớp): dùng TinyLID nếu có
-        if self._lid_handle and self._clib and samples.size > 0:
+            return handle, langs[0]
+
+        # 2. Gói đa ngôn ngữ ở chế độ Auto: dùng TinyLID chọn ngôn ngữ đúng nhất trong gói
+        lid_handle = self._ensure_lid_locked(target_dir, threads)
+        if lid_handle and samples.size > 0:
             probe_n = min(samples.size, TINYASR_DEFAULT_SAMPLE_RATE * 60)
             cand_bytes = ",".join(langs).encode("utf-8")
-            out_buf = ctypes.create_string_buffer(32)
-            prob = ctypes.c_float(0.0)
-            rc = self._clib.lib.tinylid_detect(
-                self._lid_handle,
-                samples.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-                int(probe_n),
-                cand_bytes,
-                out_buf,
-                len(out_buf),
-                ctypes.byref(prob),
-            )
-            if rc == 1:
-                detected = out_buf.value.decode("utf-8", errors="replace").strip()
-                if detected:
-                    logger.info(f"[TinyASR] TinyLID nhận diện ngôn ngữ: '{detected}' (p={prob.value:.2f})")
-                    return detected
-        return langs[0]
+            detected, prob = self._detect_lid_window_locked(lid_handle, samples[:probe_n], cand_bytes)
+            matched_lid = _match_pack_language(detected, langs)
+            if matched_lid:
+                logger.info(f"[TinyASR] TinyLID nhận diện ngôn ngữ: '{matched_lid}' (p={prob:.2f})")
+                return handle, matched_lid
+
+        return handle, langs[0]
 
     def transcribe(
         self,
@@ -520,27 +961,33 @@ class TinyASREngine(BaseSpeechEngine):
         threads = self._effective_threads(options)
 
         with self._lock:
-            self._ensure_loaded(options.model_size, threads, on_progress=on_progress)
-            assert self._clib is not None and self._model_handle is not None
+            handle, api_lang = self._resolve_pack_and_language_locked(
+                options.model_size,
+                samples,
+                getattr(options, "language_code", None),
+                threads,
+                on_progress=on_progress,
+            )
+            assert self._clib is not None
             lib = self._clib.lib
-            lang = self._resolve_language(samples, getattr(options, "language_code", None))
+            norm_lang = _base_lang_code(api_lang) or api_lang
 
             if samples.size == 0:
-                return [], TranscriptionInfo(language=lang, duration=0.0)
+                return [], TranscriptionInfo(language=norm_lang, duration=0.0)
 
             beam_val = int(getattr(getattr(options, "whisper", None), "beam_size", 0) or 0)
             beam = max(0, min(beam_val, 8))
             err = ctypes.create_string_buffer(_ERR_BUF_SIZE)
             f_handle = lib.tinyasr_file_new(
-                self._model_handle,
-                lang.encode("utf-8"),
+                handle,
+                api_lang.encode("utf-8"),
                 beam,
                 err,
                 len(err),
             )
             if not f_handle:
                 msg = err.value.decode("utf-8", errors="replace").strip() or "Lỗi khởi tạo phiên giải mã"
-                raise RuntimeError(f"TinyASR lỗi tạo phiên cho ngôn ngữ '{lang}': {msg}")
+                raise RuntimeError(f"TinyASR lỗi tạo phiên cho ngôn ngữ '{api_lang}': {msg}")
 
             segments: list[TranscriptionSegment] = []
             try:
@@ -582,16 +1029,16 @@ class TinyASREngine(BaseSpeechEngine):
                     if on_progress:
                         prog = float(lib.tinyasr_file_progress(f_handle))
                         ratio = prog if prog >= 0.0 else (offset / float(max(1, total)))
-                        on_progress(f"TinyASR ({lang})...", min(0.95, max(0.0, ratio)))
+                        on_progress(f"TinyASR ({norm_lang})...", min(0.95, max(0.0, ratio)))
 
                 lib.tinyasr_file_finish(f_handle)
                 _drain_ready()
                 if on_progress:
-                    on_progress(f"TinyASR ({lang}) hoàn tất", 1.0)
+                    on_progress(f"TinyASR ({norm_lang}) hoàn tất", 1.0)
             finally:
                 lib.tinyasr_file_free(f_handle)
 
-        return segments, TranscriptionInfo(language=lang, duration=duration)
+        return segments, TranscriptionInfo(language=norm_lang, duration=duration)
 
     def release(self) -> None:
         with self._lock:

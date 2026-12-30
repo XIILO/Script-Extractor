@@ -1138,6 +1138,8 @@ def test_tinyasr_catalog_family_and_unicode_dir_scan(tmp_path):
 
     caps = mm.capabilities_for_selection("catalog:tinyasr-vi")
     assert caps.provides_word_timestamps is True
+    assert caps.supports_language_probe is True
+    assert caps.supports_language_regions is True
     assert caps.needs_vad_chunking is False
     assert caps.supports_beam_decoding is True
     assert caps.supports_initial_prompt is True
@@ -1219,6 +1221,55 @@ def test_tinyasr_engine_edge_cases_and_live_dll(tmp_path):
         assert empty_info.duration == 0.0
         engine.release()
         engine.release()  # gọi lại lần 2 vẫn an toàn
+
+
+def test_tinyasr_mixed_language_routing_and_valley_snap(tmp_path):
+    """Kiểm tra quét gói anh em, gộp EN vào VI, lọc đảo nhiễu ngắn và hít biên về tâm khe nghỉ."""
+    import numpy as np
+    from src.engines.tinyasr_engine import (
+        _snap_region_boundaries_to_valleys,
+        _windows_to_language_regions,
+        discover_sibling_packs,
+    )
+
+    root = tmp_path / "mô hình" / "TinyASR"
+    for pack in ("vi", "zh", "en-fa", "en-es-it-pt"):
+        d = root / pack
+        d.mkdir(parents=True)
+        (d / f"{pack}.tzf.gz").write_bytes(b"fake")
+
+    siblings = discover_sibling_packs(str(root / "vi"))
+    assert siblings["vi"].endswith("vi")
+    assert siblings["zh"].endswith("zh")
+    # Tiếng Anh phải ưu tiên gói chuẩn en-es-it-pt thay vì en-fa
+    assert siblings["en"].endswith("en-es-it-pt")
+
+    # Cửa sổ trượt mô phỏng VI + EN + ZH + 1 nhiễu TH ngắn (p=0.60)
+    preds = [
+        (0.0, 1.4, "vi", 0.95),
+        (1.0, 2.4, "vi", 0.92),
+        (2.0, 3.4, "en", 0.88),     # gộp vào vi (EN-tolerant)
+        (3.5, 4.9, "vi", 0.91),
+        (5.6, 7.0, "zh-Hans", 0.97),
+        (6.0, 7.4, "zh-Hans", 0.96),
+        (6.4, 7.8, "zh-Hans", 0.94),
+        (7.5, 8.9, "vi", 0.93),
+        (9.0, 10.4, "th", 0.60),    # nhiễu ngắn <1s, p<0.85 -> phải bị lọc
+        (10.0, 11.4, "vi", 0.94),
+    ]
+    regions = _windows_to_language_regions(preds, total_sec=12.0, bin_sec=0.35)
+    langs_seq = [lg for _s, _e, lg in regions]
+    assert langs_seq == ["vi", "zh", "vi"]
+
+    # Hít biên về tâm khoảng lặng phẳng [6.20s..6.80s] giữa 2 khối tiếng ồn lớn
+    sr = 16000
+    sig = np.full(sr * 10, 0.5, dtype=np.float32)
+    sig[int(6.2 * sr): int(6.8 * sr)] = 0.0
+    snapped = _snap_region_boundaries_to_valleys(sig, [(0, 6950, "vi"), (6950, 10000, "zh")], sr=sr, search_ms=750)
+    assert len(snapped) == 2
+    assert 6350 <= snapped[0][1] <= 6650
+    assert snapped[1][0] == snapped[0][1]
+
 
 
 
