@@ -541,3 +541,65 @@ def test_split_block_at_time_never_duplicates_words():
     assert SubtitleDocumentService.split_block_at_time(locked_blk, 1000)[1] == -1
     assert SubtitleDocumentService.split_block_at_time(edited, 40)[1] == -1
 
+
+def test_narrow_caption_block_always_renders_cut_preview_divider():
+    """Khối hẹp (<24px), chữ bị elide '…', CJK hoặc đang chọn/hover khối khác vẫn phải hiện playhead ảo chia chữ."""
+    from PySide6.QtGui import QFontMetrics, QImage
+    from src.ui.components.visual_timeline import VisualTimelineCanvas
+
+    app = _get_app()
+    canvas = VisualTimelineCanvas()
+    try:
+        canvas.resize(1000, 220)
+        canvas.set_duration(20000)
+        # Block 0: rất hẹp (~14px tại 1000px / 20s -> 280ms); Block 1: bị elide (~48px -> 960ms); Block 2: CJK
+        canvas.set_subtitle_blocks([
+            (1000, 1280, "Một hai ba bốn"),
+            (2000, 2960, "Câu dài bị cắt đuôi elide trên timeline"),
+            (4000, 5200, "今天的状态非常好。"),
+        ])
+        fm = QFontMetrics(canvas._font_cap)
+
+        # 1. Khối rất hẹp (14px < 24px): vẫn tính được div_x nằm trong khối và tăng dần theo từ
+        canvas.set_cut_preview(("Một", "hai ba bốn", 1140))
+        dx1 = canvas._cut_preview_divider_x(50.0, 64.0, "Một hai ba bốn", None, fm)
+        canvas.set_cut_preview(("Một hai ba", "bốn", 1200))
+        dx3 = canvas._cut_preview_divider_x(50.0, 64.0, "Một hai ba bốn", None, fm)
+        assert dx1 is not None and dx3 is not None
+        assert 50.0 < dx1 < dx3 < 64.0
+
+        # 2. Khối bị elide '…': từ nằm sau chỗ elide vẫn cho div_x hợp lệ bên trong khối
+        long_txt = "Câu dài bị cắt đuôi elide trên timeline"
+        elided = fm.elidedText(long_txt, Qt.ElideRight, 38)
+        canvas.set_cut_preview(("Câu dài bị cắt đuôi elide", "trên timeline", 2700))
+        dx_elided = canvas._cut_preview_divider_x(100.0, 148.0, long_txt, elided, fm)
+        assert dx_elided is not None and 100.0 < dx_elided < 148.0
+
+        # 3. CJK không khoảng trắng: vẫn tính được div_x
+        canvas.set_cut_preview(("今天的", "状态非常好。", 4600))
+        dx_cjk = canvas._cut_preview_divider_x(200.0, 260.0, "今天的状态非常好。", "今天的状态非常好。", fm)
+        assert dx_cjk is not None and 200.0 < dx_cjk < 260.0
+
+        # 4. Vẽ thật lên ảnh ngay cả khi đang chọn khối khác (selected_blocks={1}) và hover khối khác (2)
+        canvas.selected_blocks = {1}
+        canvas.hovered_block_idx = 2
+        canvas.set_cut_preview(("Một hai", "ba bốn", 1140))
+        canvas.set_position(1140)
+        img = QImage(canvas.size(), QImage.Format_ARGB32)
+        canvas.render(img)
+
+        cap_top, cap_bottom = canvas._row(canvas._active_caption_track())
+        mid_y = int((cap_top + cap_bottom) * 0.5)
+        x1 = int((1000 / 20000.0) * 1000)
+        x2 = int((1280 / 20000.0) * 1000)
+        warn_rgb = canvas._cut_preview_pen.color().rgb()
+        found_divider_px = any(
+            img.pixelColor(px, mid_y).rgb() == warn_rgb
+            for px in range(max(0, x1), min(canvas.width(), x2 + 2))
+        )
+        assert found_divider_px is True
+    finally:
+        canvas.close()
+        canvas.deleteLater()
+        app.processEvents()
+

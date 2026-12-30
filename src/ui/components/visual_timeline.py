@@ -10,6 +10,7 @@ from src.core.event_bus import event_bus
 from src.ui.theme_manager import theme
 from src.ui.shortcut_engine import clean_modifiers
 from src.core.sequence import Sequence, Track, TRACK_LABEL, set_active_sequence, clip_speed, media_key
+from src.processors.acoustic_aligner import block_tokens
 from src.ui.components.marker_dialog import MARKER_COLORS
 from src.ui.refresh_rate import (
     frame_interval_ms,
@@ -642,6 +643,13 @@ class VisualTimelineCanvas(QWidget):
         self._edge_tint_brush = theme.qcolor("primary", 55)
         self._edge_pen_hover = QPen(primary, 2.0)
         self._edge_pen_sel = QPen(primary, 2.5)
+        cut_col = theme.qcolor("warning")
+        if not cut_col.isValid():
+            cut_col = info
+        self._cut_preview_pen = QPen(cut_col, 2.5)
+        self._cut_preview_pen.setCapStyle(Qt.RoundCap)
+        self._cut_preview_cap_pen = QPen(cut_col, 1.6)
+        self._cut_preview_cap_pen.setCapStyle(Qt.RoundCap)
         self._font_cap = QFont()
         self._font_cap.setPixelSize(10)
         self._font_cap_strike = QFont()
@@ -942,6 +950,58 @@ class VisualTimelineCanvas(QWidget):
         dirty = old_rect.united(new_rect) if (not old_rect.isEmpty() and not new_rect.isEmpty()) else (new_rect if not new_rect.isEmpty() else old_rect)
         if not dirty.isEmpty():
             self.update(dirty)
+
+    def _cut_preview_divider_x(
+        self,
+        x1: float,
+        x2: float,
+        text: str,
+        elided: str | None,
+        fm,
+    ) -> float | None:
+        """Tính toạ độ X của playhead ảo chia chữ trên caption block (kể cả block quá hẹp hoặc bị elide '…')."""
+        if self._cut_preview is None or not text:
+            return None
+        block_w = max(3.0, x2 - x1)
+        if block_w < 6.0:
+            return None
+        p1_tokens, _ = block_tokens(self._cut_preview[0])
+        all_tokens, sep = block_tokens(text)
+        word_cnt = len(p1_tokens)
+        n_tokens = len(all_tokens)
+        if not (1 <= word_cnt < n_tokens):
+            return None
+
+        if block_w < 24.0 or elided is None:
+            span = max(1.0, block_w - 4.0)
+            div_x = x1 + 2.0 + (word_cnt / float(n_tokens)) * span
+            return max(x1 + 1.5, min(x2 - 1.5, div_x))
+
+        prefix = sep.join(all_tokens[:word_cnt])
+        gap_w = float(fm.horizontalAdvance(sep)) * 0.5 if sep else 0.0
+        ideal_x = x1 + 5.0 + float(fm.horizontalAdvance(prefix)) + gap_w
+        if elided == text:
+            return max(x1 + 3.0, min(x2 - 3.0, ideal_x))
+
+        vis_text = elided.rstrip("…")
+        vis_edge = min(x2 - 3.5, x1 + 5.0 + float(fm.horizontalAdvance(vis_text)))
+        if ideal_x <= vis_edge + 2.0:
+            return max(x1 + 3.0, min(x2 - 3.0, ideal_x))
+
+        # Điểm chia rơi vào phần chữ bị '…' che khuất: rải đều từ mép chữ đang thấy tới sát mép phải khối
+        vis_cnt = 0
+        for i in range(1, n_tokens):
+            cand = sep.join(all_tokens[:i])
+            if x1 + 5.0 + float(fm.horizontalAdvance(cand)) <= vis_edge + 1.0:
+                vis_cnt = i
+            else:
+                break
+        rem_total = max(1, n_tokens - vis_cnt)
+        rem_idx = max(1, word_cnt - vis_cnt)
+        anchor_left = max(x1 + 3.0, vis_edge - 1.0)
+        anchor_right = max(anchor_left + 1.0, x2 - 3.0)
+        div_x = anchor_left + (rem_idx / float(rem_total)) * (anchor_right - anchor_left)
+        return max(x1 + 3.0, min(x2 - 3.0, div_x))
 
     def _rebuild_sub_index(self):
         """Dựng chỉ mục nhị phân O(N) khi danh sách câu thay đổi để truy vấn O(log N + K) khi vẽ/hover/hit-test."""
@@ -5650,6 +5710,7 @@ class VisualTimelineCanvas(QWidget):
                         painter.setOpacity(1.0)
 
             # 1. Track C1: khối phụ đề kèm chữ (culling theo vùng dirty + cache elidedText để đạt 60fps)
+            cut_divider_draw: tuple[float, float] | None = None
             if self.duration_ms > 0 and self.sub_blocks:
                 painter.setFont(self._font_cap)
                 fm = painter.fontMetrics()
@@ -5677,6 +5738,7 @@ class VisualTimelineCanvas(QWidget):
                         painter.drawRect(int(x1) + 1, cap_y + 1, int(block_w) - 2, cap_h - 2)
 
                     text = self.sub_texts[idx] if idx < len(self.sub_texts) else ""
+                    elided: str | None = None
                     if text and block_w >= 24.0:
                         avail_w = int(block_w - 10)
                         avail_bucket = (avail_w >> 2) << 2
@@ -5695,32 +5757,19 @@ class VisualTimelineCanvas(QWidget):
                         if is_blk_disabled:
                             painter.setFont(self._font_cap)
 
-                        # Chỉ hiện vạch chia giữa từ trên ĐÚNG khối đang tương tác (hover / chọn / hold / hoặc đang kéo kim trên khối đó)
-                        is_interacted = (
-                            self.hovered_block_idx == idx
-                            or (len(self.selected_blocks) == 1 and idx in self.selected_blocks)
-                            or (self._interaction_target.startswith("sub_") and self._active_idx == idx)
-                            or (self.hovered_block_idx == -1 and not self.selected_blocks)
-                        )
-                        if (
-                            is_interacted
-                            and self._cut_preview is not None
-                            and not is_blk_disabled
-                            and not self._is_block_locked(idx)
-                            and not getattr(active_cap, "hidden", False)
-                            and (start_ms + 80 <= self._cut_preview[2] <= end_ms - 80)
-                        ):
-                            word_cnt = len(self._cut_preview[0].split())
-                            tokens = text.split()
-                            if 1 <= word_cnt < len(tokens):
-                                prefix = " ".join(tokens[:word_cnt])
-                                div_x = float(x1) + 5.0 + float(fm.horizontalAdvance(prefix)) + float(fm.horizontalAdvance(" ")) * 0.5
-                                max_vis_x = float(x1) + 5.0 + float(fm.horizontalAdvance(elided.rstrip("…")))
-                                if float(x1) + 6.0 <= div_x <= min(float(x2) - 6.0, max_vis_x + 2.0):
-                                    div_pen = QPen(QColor("#F97316"), 2.5)
-                                    div_pen.setCapStyle(Qt.RoundCap)
-                                    painter.setPen(div_pen)
-                                    painter.drawLine(QPointF(div_x, float(cap_y) + 2.5), QPointF(div_x, float(cap_y + cap_h) - 2.5))
+                    # Ghi nhận toạ độ playhead ảo chia chữ trên khối tại cut_ms để vẽ nổi sau kim chính (không bị che trên khối hẹp)
+                    if (
+                        text
+                        and block_w >= 6.0
+                        and self._cut_preview is not None
+                        and not is_blk_disabled
+                        and not self._is_block_locked(idx)
+                        and not getattr(active_cap, "hidden", False)
+                        and (start_ms <= self._cut_preview[2] <= end_ms)
+                    ):
+                        div_x = self._cut_preview_divider_x(float(x1), float(x2), text, elided, fm)
+                        if div_x is not None:
+                            cut_divider_draw = (div_x, block_w)
 
                     if is_blk_disabled:
                         painter.setOpacity(1.0)
@@ -5945,6 +5994,20 @@ class VisualTimelineCanvas(QWidget):
                     QPointF(playhead_x - 5.0, 10.0),
                 ])
                 painter.drawPolygon(poly)
+
+            # Vạch chia chữ xem trước (playhead ảo) vẽ gọn trong lòng khối caption sau kim chính để luôn nhìn thấy trên khối hẹp
+            if cut_divider_draw is not None:
+                div_x, div_bw = cut_divider_draw
+                y_top = float(cap_y) + 2.0
+                y_bot = float(cap_y + cap_h) - 2.0
+                painter.setRenderHint(QPainter.Antialiasing, True)
+                painter.setPen(self._cut_preview_pen)
+                painter.drawLine(QPointF(div_x, y_top), QPointF(div_x, y_bot))
+                if div_bw < 48.0:
+                    painter.setPen(self._cut_preview_cap_pen)
+                    painter.drawLine(QPointF(div_x - 2.5, y_top), QPointF(div_x + 2.5, y_top))
+                    painter.drawLine(QPointF(div_x - 2.5, y_bot), QPointF(div_x + 2.5, y_bot))
+                painter.setRenderHint(QPainter.Antialiasing, False)
 
             if self._edit_locked:
                 badge_text = self._edit_lock_reason or "Đang xử lý AI — tạm khoá chỉnh sửa"
