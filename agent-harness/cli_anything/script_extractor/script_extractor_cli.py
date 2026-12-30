@@ -593,7 +593,7 @@ def transcribe_grp() -> None:
 
 @transcribe_grp.command("run")
 @click.argument("audio_path")
-@click.option("--model", "model_size", default="large-turbo-v3", show_default=True, help="Whisper model size or label.")
+@click.option("--model", "model_size", default="auto", show_default=True, help="Tên/nhãn model STT ('auto' = ưu tiên TinyASR mặc định).")
 @click.option("--language", default="auto", show_default=True,
               help="Mã ngôn ngữ ('vi', 'en', ...), 'auto' (dò 1 lần), 'auto_vad' (tự chia vùng khi nói lẫn ngôn ngữ), "
                    "'multi' (dò lại mỗi 30s). Chỉ định mã cụ thể cho kết quả tốt nhất: bật prompt dấu câu.")
