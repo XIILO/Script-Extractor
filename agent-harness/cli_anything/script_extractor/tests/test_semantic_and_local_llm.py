@@ -293,6 +293,7 @@ def test_semantic_rechunker_edge_cases_and_controller_concurrent_edit(tmp_path, 
 
     # 2. CJK compact trong rechunk_by_llm (nối không dấu cách)
     monkeypatch.setattr(local_llm, "missing_bytes", lambda _mid=None: 0)
+    monkeypatch.setattr(local_llm, "ensure_running", lambda *_a, **_kw: ("http://127.0.0.1:0/v1", "local"))
     monkeypatch.setattr(LLMAPIService, "fetch_ai_sync", staticmethod(lambda **_kw: "[0, 3]"))
     cjk_words = [Word(start=i * 0.3, end=(i + 1) * 0.3, word=ch) for i, ch in enumerate("今天天气很好")]
     cjk_blk = SubtitleBlock.from_seconds(0.0, 1.8, "今天天气很好", words=cjk_words, words_source="mms")

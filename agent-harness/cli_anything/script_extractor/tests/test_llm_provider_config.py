@@ -189,12 +189,13 @@ def test_ai_settings_page_exposes_llm_provider_controls(tmp_path):
     before = _read_json(path)
     dlg = SystemSettingsDialog(None, ai_panel=None, start_page=AI_PAGE_INDEX, llm_base_dir=str(tmp_path))
     try:
-        assert dlg.ai_type_stack.count() == 4
-        assert [dlg.seg_ai_type.group.button(i).text() for i in range(4)] == [
+        assert dlg.ai_type_stack.count() == 5
+        assert [dlg.seg_ai_type.group.button(i).text() for i in range(5)] == [
             "Nhận dạng (STT)",
             "Lọc thoại (VAD)",
             "Căn chỉnh (MMS)",
             "LLM / Trợ lý",
+            "Giọng đọc (TTS)",
         ]
         assert not hasattr(dlg, "txt_model_dir")
         assert not hasattr(dlg, "_model_dir_card")
@@ -691,6 +692,9 @@ def test_marker_fixer_matches_real_llm_call_signature(monkeypatch):
         assert "TARGET_BLOCKS" in bound.arguments["user_prompt"]
         return '[{"id": 0, "text": "học từ sustainable"}]'
 
+    from src.processors import marker_ai_fixer
+
+    monkeypatch.setattr(marker_ai_fixer, "load_llm_api_config", lambda *_a, **_kw: ("http://127.0.0.1:0/v1", "test-model", "local"))
     monkeypatch.setattr(LLMAPIService, "fetch_ai_sync", staticmethod(_fake))
     blocks, stats = fix_subtitles_with_marker_comments(
         [SubtitleBlock.from_seconds(0, 2, "học từ sút tên nơ bồ")],
