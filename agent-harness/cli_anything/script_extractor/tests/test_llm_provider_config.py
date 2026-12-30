@@ -1981,3 +1981,87 @@ def test_tts_model_store_framework_linking_hard_delete_and_settings_tab(tmp_path
         mgr.config_path = orig_path
         mgr.settings = orig_settings
 
+
+def test_piper_concurrent_runtime_and_voice_download_no_winerror2(tmp_path, monkeypatch):
+    """Nhiều luồng cùng tải runtime Piper / giọng đọc không được va chạm `.part` gây [WinError 2]."""
+    import io
+    import threading
+    import urllib.request
+    import zipfile
+    from src.services import tts_model_store as tts
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("piper_tts/voice.py", "# runtime")
+        zf.writestr("piper_tts/espeak-ng-data/phontab", b"data")
+    wheel_bytes = buf.getvalue()
+    fetch_calls = {"wheel": 0, "file": 0}
+    cnt_lock = threading.Lock()
+
+    class _FakeResp:
+        def __init__(self, payload: bytes):
+            self._stream = io.BytesIO(payload)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self, n: int = -1):
+            return self._stream.read(n)
+
+    def _fake_urlopen(req, timeout=60):
+        url = getattr(req, "full_url", str(req))
+        with cnt_lock:
+            if url == tts.PIPER_WHEEL_URL:
+                fetch_calls["wheel"] += 1
+                return _FakeResp(wheel_bytes)
+            fetch_calls["file"] += 1
+        return _FakeResp(b"{}" if url.endswith(".onnx.json?download=true") else b"ONNXDATA")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    models_root = tmp_path / "Script Extractor tiếng Việt"
+    # Giả lập cả thư mục staging cũ bị kẹt trên đĩa trước đó
+    (models_root / "tts" / "piper" / "runtime.part").mkdir(parents=True, exist_ok=True)
+
+    barrier = threading.Barrier(4)
+    errors: list[str] = []
+
+    def _worker():
+        barrier.wait()
+        try:
+            tts.download_voice(model_id="vi_VN-vais1000-medium", models_dir=str(models_root))
+        except Exception as ex:
+            errors.append(repr(ex))
+
+    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert fetch_calls["wheel"] == 1
+    assert fetch_calls["file"] == 2
+    assert tts.is_runtime_available(str(models_root)) is True
+    assert tts.voice_missing_bytes("vi_VN-vais1000-medium", models_dir=str(models_root)) == 0
+    assert not list((models_root / "tts" / "piper").glob("runtime.part*"))
+
+    # Hủy trước khi tải phải ném TtsDownloadCancelled và không để lại tệp staging
+    ev = threading.Event()
+    ev.set()
+    try:
+        tts._install_runtime_if_missing(models_dir=str(tmp_path / "cancelled"), cancel_event=ev)
+        assert False, "Phải ném TtsDownloadCancelled khi bị hủy"
+    except tts.TtsDownloadCancelled:
+        pass
+
+    # Đường dẫn đích trống phải báo ValueError rõ ràng
+    try:
+        tts._download_file_atomic("https://example.com/a.onnx", "")
+        assert False, "Phải ném ValueError khi dest_path trống"
+    except ValueError:
+        pass
+
+

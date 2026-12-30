@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import tempfile
 import threading
 import urllib.request
 import zipfile
@@ -305,39 +306,76 @@ def unlink_voice_dir(folder_path: str, linked_dirs: Iterable[str]) -> list[str]:
     ]
 
 
+_RUNTIME_LOCK = threading.Lock()
+_FILE_LOCKS_GUARD = threading.Lock()
+_FILE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _file_lock(dest_path: str) -> threading.Lock:
+    clean = os.path.normpath(clean_unicode_path(dest_path)) if dest_path else ""
+    key = os.path.normcase(clean)
+    with _FILE_LOCKS_GUARD:
+        lock = _FILE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _FILE_LOCKS[key] = lock
+        return lock
+
+
 def _install_runtime_if_missing(
     models_dir: str | None = None,
     cancel_event: Any = None,
 ) -> str:
-    """Tải khung runtime `piper_tts` (không kèm train/) vào `models/tts/piper/runtime/`, giữ `RUNTIME_ABI = 1`."""
+    """Tải khung runtime `piper_tts` trên luồng nền (không kèm train/) vào `models/tts/piper/runtime/`, giữ `RUNTIME_ABI = 1`."""
     rt = runtime_dir(models_dir)
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsDownloadCancelled()
     if is_runtime_available(models_dir):
         return rt
-    staging = rt + ".part"
-    hard_delete_path(staging)
-    os.makedirs(staging, exist_ok=True)
-    try:
-        req = urllib.request.Request(PIPER_WHEEL_URL, headers={"User-Agent": "Script-Extractor/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            raw = resp.read()
+    parent = os.path.dirname(rt)
+    with _RUNTIME_LOCK:
         if cancel_event is not None and cancel_event.is_set():
             raise TtsDownloadCancelled()
-        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            for member in zf.infolist():
-                if member.is_dir():
-                    continue
-                fn = member.filename
-                if not fn.startswith("piper_tts/") or fn.startswith("piper_tts/train/"):
-                    continue
-                dest = os.path.join(staging, fn)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with zf.open(member) as src, open(dest, "wb") as dst:
-                    dst.write(src.read())
-        hard_delete_path(rt)
-        os.replace(staging, rt)
-        return rt
-    finally:
-        hard_delete_path(staging)
+        if is_runtime_available(models_dir):
+            return rt
+        os.makedirs(parent, exist_ok=True)
+        # Dọn thư mục staging cũ nếu còn sót từ phiên bị tắt ngang; mỗi lượt dùng thư mục tạm riêng tránh đụng luồng
+        legacy_part = rt + ".part"
+        if os.path.exists(legacy_part):
+            hard_delete_path(legacy_part, stop_at_parents=(parent,))
+        staging = tempfile.mkdtemp(prefix="runtime.part.", dir=parent)
+        try:
+            req = urllib.request.Request(PIPER_WHEEL_URL, headers={"User-Agent": "Script-Extractor/1.0"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw = resp.read()
+            if cancel_event is not None and cancel_event.is_set():
+                raise TtsDownloadCancelled()
+            staging_abs = os.path.abspath(staging)
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                for member in zf.infolist():
+                    if member.is_dir():
+                        continue
+                    fn = member.filename
+                    if not fn.startswith("piper_tts/") or fn.startswith("piper_tts/train/"):
+                        continue
+                    dest = os.path.abspath(os.path.join(staging_abs, fn))
+                    if os.path.commonpath([staging_abs, dest]) != staging_abs:
+                        continue
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    with zf.open(member) as src, open(dest, "wb") as dst:
+                        dst.write(src.read())
+            if not (
+                os.path.isfile(os.path.join(staging, "piper_tts", "voice.py"))
+                and os.path.isdir(os.path.join(staging, "piper_tts", "espeak-ng-data"))
+            ):
+                raise IOError("Gói runtime piper_tts tải về thiếu voice.py hoặc espeak-ng-data.")
+            if os.path.exists(rt):
+                hard_delete_path(rt, stop_at_parents=(parent,))
+            os.replace(staging, rt)
+            return rt
+        finally:
+            if os.path.exists(staging):
+                hard_delete_path(staging, stop_at_parents=(parent,))
 
 
 def _download_file_atomic(
@@ -347,28 +385,39 @@ def _download_file_atomic(
     cancel_event: Any = None,
     on_bytes: Optional[Callable[[int], None]] = None,
 ) -> None:
-    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-    part_path = dest_path + ".part"
-    hard_delete_path(part_path)
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Script-Extractor/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            with open(part_path, "wb") as out_f:
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise TtsDownloadCancelled()
-                    chunk = resp.read(262_144)
-                    if not chunk:
-                        break
-                    out_f.write(chunk)
-                    if on_bytes:
-                        on_bytes(len(chunk))
-        if not os.path.isfile(part_path) or os.path.getsize(part_path) <= 0:
-            raise IOError(f"Tệp tải về rỗng hoặc không hợp lệ: {url}")
-        os.replace(part_path, dest_path)
-    finally:
-        if os.path.exists(part_path):
-            hard_delete_path(part_path)
+    """Tải tệp model trên luồng nền theo cơ chế tạm + `os.replace`, chuẩn hóa đường dẫn Unicode/khoảng trắng."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise TtsDownloadCancelled()
+    clean_dest = os.path.normpath(clean_unicode_path(dest_path)) if str(dest_path or "").strip() else ""
+    if not clean_dest:
+        raise ValueError("Đường dẫn tệp tải về không được để trống.")
+    os.makedirs(os.path.dirname(clean_dest), exist_ok=True)
+    with _file_lock(clean_dest):
+        if cancel_event is not None and cancel_event.is_set():
+            raise TtsDownloadCancelled()
+        if os.path.isfile(clean_dest) and os.path.getsize(clean_dest) > 0:
+            return
+        part_path = f"{clean_dest}.part.{threading.get_ident()}"
+        hard_delete_path(part_path)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Script-Extractor/1.0"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                with open(part_path, "wb") as out_f:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise TtsDownloadCancelled()
+                        chunk = resp.read(262_144)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        if on_bytes:
+                            on_bytes(len(chunk))
+            if not os.path.isfile(part_path) or os.path.getsize(part_path) <= 0:
+                raise IOError(f"Tệp tải về rỗng hoặc không hợp lệ: {url}")
+            os.replace(part_path, clean_dest)
+        finally:
+            if os.path.exists(part_path):
+                hard_delete_path(part_path)
 
 
 def download_voice(
