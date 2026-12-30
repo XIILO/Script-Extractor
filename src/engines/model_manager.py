@@ -36,6 +36,12 @@ from src.engines.onnx_asr_engine import (
     is_sensevoice_dir,
 )
 from src.engines.remote_speech_engine import RemoteSpeechEngine
+from src.engines.tinyasr_engine import (
+    TINYASR_LID_GZ_FILE,
+    TINYASR_VAD_GZ_FILE,
+    TinyASREngine,
+    is_tinyasr_dir,
+)
 from src.engines.whisper_engine import WhisperEngine
 
 SNAPSHOTS_DIRNAME = "snapshots"
@@ -90,6 +96,14 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         capabilities=OnnxMoonshineEngine.capabilities,
     ),
     EngineSpec(
+        "TinyASR",
+        "tinyasr",
+        "vi.tzf.gz",
+        TinyASREngine,
+        matcher=is_tinyasr_dir,
+        capabilities=TinyASREngine.capabilities,
+    ),
+    EngineSpec(
         "RemoteAPI",
         "",
         "",
@@ -130,6 +144,7 @@ class ModelDownloadCancelled(Exception):
 STT_FAMILIES: tuple[tuple[str, str], ...] = (
     ("whisper", "Whisper (Đa ngôn ngữ · CTranslate2)"),
     ("erax", "EraX (Chuyên Tiếng Việt · CTranslate2)"),
+    ("tinyasr", "TinyASR Telegram (INT4 CPU Siêu nhanh)"),
     ("moonshine", "Moonshine ONNX (Siêu nhẹ CPU)"),
     ("sensevoice", "SenseVoice ONNX (Siêu nhanh CPU Đa ngữ Á)"),
 )
@@ -138,6 +153,8 @@ STT_FAMILIES: tuple[tuple[str, str], ...] = (
 def classify_stt_family(raw_key: str) -> str:
     """Xác định họ model STT từ khóa `raw_key` để nhóm cascading trên UI."""
     low = (raw_key or "").strip().lower()
+    if "tinyasr" in low:
+        return "tinyasr"
     if "moonshine" in low:
         return "moonshine"
     if "sensevoice" in low:
@@ -339,6 +356,129 @@ BUILTIN_STT_MODELS: tuple[dict[str, Any], ...] = (
         "files": (
             (SENSEVOICE_TOKENS_FILE, SENSEVOICE_TOKENS_FILE, 315_894),
             (SENSEVOICE_MODEL_FILE, SENSEVOICE_MODEL_FILE, 237_115_547),
+        ),
+    },
+    {
+        "id": "tinyasr-vi",
+        "family": "tinyasr",
+        "label": "TinyASR Tiếng Việt (~37 MB · INT4 CPU siêu nhanh)",
+        "languages": "Tiếng Việt (vi)",
+        "summary": "Zipformer INT4 của Telegram (~37 MB), chạy thuần CPU SIMD, có sẵn dấu câu & word timestamps.",
+        "engine_label": "TinyASR",
+        "subdir": os.path.join("tinyasr", "TinyASR", "vi"),
+        "raw_key": "TinyASR - TinyASR - vi",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "files": (
+            ("models/vi.tzf.gz", "vi.tzf.gz", 36_805_000),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
+        ),
+    },
+    {
+        "id": "tinyasr-en-es-it-pt",
+        "family": "tinyasr",
+        "label": "TinyASR Anh / Tây Ban Nha / Ý / Bồ (~36 MB · INT4 CPU)",
+        "languages": "Tiếng Anh / Tây Ban Nha / Ý / Bồ Đào Nha (tự nhận diện)",
+        "summary": "Gói đa ngữ phương Tây của Telegram kèm TinyLID tự nhận diện ngôn ngữ, chỉ ~36 MB.",
+        "engine_label": "TinyASR",
+        "subdir": os.path.join("tinyasr", "TinyASR", "en-es-it-pt"),
+        "raw_key": "TinyASR - TinyASR - en-es-it-pt",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "files": (
+            ("models/en-es-it-pt.tzf.gz", "en-es-it-pt.tzf.gz", 32_190_000),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
+            (f"models/{TINYASR_LID_GZ_FILE}", TINYASR_LID_GZ_FILE, 3_880_000),
+        ),
+    },
+    {
+        "id": "tinyasr-zh",
+        "family": "tinyasr",
+        "label": "TinyASR Tiếng Trung (~37 MB · INT4 CPU)",
+        "languages": "Tiếng Trung Phổ Thông (zh)",
+        "summary": "Gói Zipformer INT4 chuyên tiếng Trung (~37 MB), trả mốc từng chữ Hán trên CPU.",
+        "engine_label": "TinyASR",
+        "subdir": os.path.join("tinyasr", "TinyASR", "zh"),
+        "raw_key": "TinyASR - TinyASR - zh",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "files": (
+            ("models/zh.tzf.gz", "zh.tzf.gz", 37_225_000),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
+        ),
+    },
+    {
+        "id": "tinyasr-ja",
+        "family": "tinyasr",
+        "label": "TinyASR Tiếng Nhật (~39 MB · INT4 CPU)",
+        "languages": "Tiếng Nhật (ja)",
+        "summary": "Gói Zipformer INT4 chuyên tiếng Nhật (~39 MB), chạy siêu nhanh trên CPU.",
+        "engine_label": "TinyASR",
+        "subdir": os.path.join("tinyasr", "TinyASR", "ja"),
+        "raw_key": "TinyASR - TinyASR - ja",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "files": (
+            ("models/ja.tzf.gz", "ja.tzf.gz", 38_797_000),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
+        ),
+    },
+    {
+        "id": "tinyasr-ko",
+        "family": "tinyasr",
+        "label": "TinyASR Tiếng Hàn (~38 MB · INT4 CPU)",
+        "languages": "Tiếng Hàn (ko)",
+        "summary": "Gói Zipformer INT4 chuyên tiếng Hàn (~38 MB), có sẵn dấu câu & mốc từng từ.",
+        "engine_label": "TinyASR",
+        "subdir": os.path.join("tinyasr", "TinyASR", "ko"),
+        "raw_key": "TinyASR - TinyASR - ko",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "files": (
+            ("models/ko.tzf.gz", "ko.tzf.gz", 37_750_000),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
+        ),
+    },
+    {
+        "id": "tinyasr-en-ru-uk",
+        "family": "tinyasr",
+        "label": "TinyASR Anh / Nga / Ukraina (~38 MB · INT4 CPU)",
+        "languages": "Tiếng Anh / Nga / Ukraina (tự nhận diện)",
+        "summary": "Gói đa ngữ Anh-Nga-Ukraina kèm TinyLID tự chọn ngôn ngữ trên CPU.",
+        "engine_label": "TinyASR",
+        "subdir": os.path.join("tinyasr", "TinyASR", "en-ru-uk"),
+        "raw_key": "TinyASR - TinyASR - en-ru-uk",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "files": (
+            ("models/en-ru-uk.tzf.gz", "en-ru-uk.tzf.gz", 33_450_000),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
+            (f"models/{TINYASR_LID_GZ_FILE}", TINYASR_LID_GZ_FILE, 3_880_000),
+        ),
+    },
+    {
+        "id": "tinyasr-fr-de",
+        "family": "tinyasr",
+        "label": "TinyASR Pháp / Đức (~37 MB · INT4 CPU)",
+        "languages": "Tiếng Pháp / Đức (tự nhận diện)",
+        "summary": "Gói đa ngữ Pháp-Đức kèm TinyLID tự chọn ngôn ngữ trên CPU.",
+        "engine_label": "TinyASR",
+        "subdir": os.path.join("tinyasr", "TinyASR", "fr-de"),
+        "raw_key": "TinyASR - TinyASR - fr-de",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "files": (
+            ("models/fr-de.tzf.gz", "fr-de.tzf.gz", 32_300_000),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
+            (f"models/{TINYASR_LID_GZ_FILE}", TINYASR_LID_GZ_FILE, 3_880_000),
+        ),
+    },
+    {
+        "id": "tinyasr-yue",
+        "family": "tinyasr",
+        "label": "TinyASR Tiếng Quảng Đông (~40 MB · INT4 CPU)",
+        "languages": "Tiếng Quảng Đông (yue)",
+        "summary": "Gói Zipformer INT4 chuyên tiếng Quảng Đông (~40 MB) chạy thuần CPU.",
+        "engine_label": "TinyASR",
+        "subdir": os.path.join("tinyasr", "TinyASR", "yue"),
+        "raw_key": "TinyASR - TinyASR - yue",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "files": (
+            ("models/yue.tzf.gz", "yue.tzf.gz", 39_740_000),
+            (f"models/{TINYASR_VAD_GZ_FILE}", TINYASR_VAD_GZ_FILE, 1_900_000),
         ),
     },
 )
@@ -842,6 +982,8 @@ class ModelManager:
         low = (raw_label or "").strip().lower()
         if not low:
             return "Lõi AI Mặc định"
+        if "tinyasr" in low:
+            return "Lõi TinyASR INT4 (Siêu nhanh CPU)"
         if "moonshine" in low:
             return "Lõi ONNX Siêu nhẹ (Moonshine)"
         if "sensevoice" in low:

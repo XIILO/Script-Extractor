@@ -1110,3 +1110,112 @@ def test_stt_source_persists_and_cached_dialog_reopen_works(tmp_path, monkeypatc
         _app.processEvents()
 
 
+def test_tinyasr_catalog_family_and_unicode_dir_scan(tmp_path):
+    """TinyASR được đăng ký đầy đủ trong ModelManager, nhận diện đường dẫn tiếng Việt có khoảng trắng và hiển thị đúng UI."""
+    from src.engines import model_manager as mm
+    from src.engines.tinyasr_engine import (
+        TinyASREngine,
+        _match_pack_language,
+        _piece_words_to_segment,
+        is_tinyasr_dir,
+    )
+
+    assert any(fid == "tinyasr" for fid, _ in mm.STT_FAMILIES)
+    assert mm.classify_stt_family("TinyASR - TinyASR - vi") == "tinyasr"
+    assert "TinyASR" in mm.ModelManager.abstract_display_name("TinyASR - TinyASR - vi")
+
+    vi_spec = mm.get_stt_model_spec("tinyasr-vi")
+    assert vi_spec["family"] == "tinyasr"
+    assert vi_spec["engine_label"] == "TinyASR"
+    assert vi_spec["repo_id"] == "TelegramMessenger/TinyASR"
+
+    en_spec = mm.get_stt_model_spec("tinyasr-en-es-it-pt")
+    assert en_spec["family"] == "tinyasr"
+    assert any("tinylid.bin.gz" in local for _r, local, _s in en_spec["files"])
+
+    caps = mm.capabilities_for_selection("catalog:tinyasr-vi")
+    assert caps.provides_word_timestamps is True
+    assert caps.needs_vad_chunking is False
+    assert caps.supports_beam_decoding is True
+    assert caps.supports_initial_prompt is True
+    assert caps.supports_gpu_acceleration is False
+
+    # Kiểm tra quét thư mục có dấu tiếng Việt + khoảng trắng
+    models_root = tmp_path / "thư mục mô hình"
+    pack_dir = models_root / "tinyasr" / "TinyASR" / "vi"
+    pack_dir.mkdir(parents=True)
+    (pack_dir / "vi.tzf.gz").write_bytes(b"fake")
+    assert is_tinyasr_dir(str(pack_dir)) is True
+    assert is_tinyasr_dir(str(tmp_path / "không tồn tại")) is False
+
+    mgr = mm.ModelManager(models_dir=str(models_root))
+    found = mgr.scan_available_models()
+    assert "TinyASR - TinyASR - vi" in found
+    assert mm.ModelManager.spec_for_model(str(pack_dir)).label == "TinyASR"
+    assert isinstance(mm.ModelManager.spec_for_model(str(pack_dir)).create(), TinyASREngine)
+
+    # Kiểm tra khớp ngôn ngữ gói TinyASR
+    assert _match_pack_language("VI", ["vi"]) == "vi"
+    assert _match_pack_language("zh-CN", ["zh"]) == "zh"
+    assert _match_pack_language("en-US", ["en", "es", "it", "pt"]) == "en"
+    assert _match_pack_language("auto", ["en", "es"]) is None
+    assert _match_pack_language("fr", ["vi"]) is None
+
+    # Kiểm tra ghép Word & dấu câu từ output JSON của tinyasr_file_next
+    seg = _piece_words_to_segment([
+        {"text": "Xin", "start": 0.1, "end": 0.3},
+        {"text": "chào", "start": 0.32, "end": 0.6},
+        {"text": ",", "start": 0.6, "end": 0.65, "join": True},
+        {"text": "Việt", "start": 0.7, "end": 0.9},
+        {"text": "Nam!", "start": 0.92, "end": 1.2},
+    ])
+    assert seg is not None
+    assert seg.text == "Xin chào, Việt Nam!"
+    assert [w.word for w in seg.words] == ["Xin", "chào,", "Việt", "Nam!"]
+    assert seg.start == 0.1 and seg.end == 1.2
+    assert _piece_words_to_segment([]) is None
+    assert _piece_words_to_segment([{"text": "\n", "start": 0.0, "end": 0.0, "join": True}]) is None
+
+
+def test_tinyasr_engine_edge_cases_and_live_dll(tmp_path):
+    """Kiểm tra nhánh biên (cancel, thiếu tệp, audio rỗng) và nạp thật `tinyasr.dll` khi có sẵn trên máy."""
+    import os
+    import threading
+    import numpy as np
+    import pytest
+    from src.core.types import ProcessingOptions
+    from src.engines.base_engine import TranscriptionCancelled
+    from src.engines.tinyasr_engine import TinyASREngine, resolve_tinyasr_dll
+
+    engine = TinyASREngine()
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(TranscriptionCancelled):
+        engine.transcribe(np.zeros(1600, dtype=np.float32), ProcessingOptions(model_size=str(tmp_path)), cancel_event=cancel)
+
+    with pytest.raises(FileNotFoundError):
+        engine.transcribe(np.zeros(1600, dtype=np.float32), ProcessingOptions(model_size=str(tmp_path / "missing")))
+
+    # Nếu đã có tinyasr.dll và gói vi.tzf.gz trong models/ thì chạy kiểm chứng thật
+    dll = resolve_tinyasr_dll()
+    vi_dir = os.path.join(os.getcwd(), "models", "tinyasr", "TinyASR", "vi")
+    if dll and os.path.isfile(os.path.join(vi_dir, "vi.tzf.gz")):
+        segs, info = engine.transcribe(
+            np.zeros(16000, dtype=np.float32),
+            ProcessingOptions(model_size=vi_dir, language_code="vi", cpu_threads=2),
+        )
+        assert info.language == "vi"
+        assert info.duration == 1.0
+        assert list(segs) == []
+        # Audio rỗng
+        empty_segs, empty_info = engine.transcribe(
+            np.zeros(0, dtype=np.float32),
+            ProcessingOptions(model_size=vi_dir, language_code="vi", cpu_threads=2),
+        )
+        assert list(empty_segs) == []
+        assert empty_info.duration == 0.0
+        engine.release()
+        engine.release()  # gọi lại lần 2 vẫn an toàn
+
+
+

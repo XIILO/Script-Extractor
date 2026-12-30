@@ -417,7 +417,7 @@ class WhisperPanel(BaseConfigPanel):
 
         lay_core, core_built = self._build_section_rows([
             ("Nguồn nhận dạng", "Chạy trực tiếp trên máy (nhanh, riêng tư, không tốn phí) hoặc gửi qua API ngoài.", self.seg_stt_source),
-            ("Loại mô hình STT", "Chọn họ mô hình trước (Whisper, EraX, Moonshine CPU, SenseVoice), rồi chọn phiên bản bên dưới.", self.combo_stt_family),
+            ("Loại mô hình STT", "Chọn họ mô hình trước (Whisper, EraX, TinyASR CPU, Moonshine CPU, SenseVoice), rồi chọn phiên bản bên dưới.", self.combo_stt_family),
             ("Phiên bản & Tải model", "Chọn model có sẵn hoặc bấm nút tròn để tải thêm.", model_row),
             ("Nhà cung cấp API", "Chọn dịch vụ STT bên ngoài (Groq siêu nhanh, OpenAI, Deepgram hoặc server nội bộ).", self.combo_stt_api_provider),
             ("Endpoint URL", "Địa chỉ gốc API OpenAI-compatible hoặc Deepgram.", self.txt_stt_api_url),
