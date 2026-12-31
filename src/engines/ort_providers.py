@@ -41,6 +41,40 @@ def build_onnx_session_options(
     return opts
 
 
+def resolve_prefer_gpu(device: str | None = None) -> bool:
+    """Ưu tiên GPU cho mọi chế độ trừ khi người dùng chủ động ép chạy 'cpu'."""
+    return str(device or "auto").strip().lower() != "cpu"
+
+
+def is_gpu_provider_available() -> bool:
+    """True nếu ONNX Runtime hiện tại có sẵn CUDAExecutionProvider hoặc DmlExecutionProvider."""
+    try:
+        import onnxruntime as ort
+
+        avail = set(ort.get_available_providers())
+        return bool(avail & {"CUDAExecutionProvider", "DmlExecutionProvider"})
+    except Exception:
+        return False
+
+
+def _session_options_for_dml(base_opts: Any = None) -> Any:
+    """DirectML yêu cầu tắt `enable_mem_pattern` và dùng `ORT_SEQUENTIAL` để không lỗi hình dạng động."""
+    import onnxruntime as ort
+
+    dml_opts = ort.SessionOptions()
+    if base_opts is not None:
+        dml_opts.intra_op_num_threads = getattr(base_opts, "intra_op_num_threads", 0)
+        dml_opts.inter_op_num_threads = getattr(base_opts, "inter_op_num_threads", 1)
+        dml_opts.graph_optimization_level = getattr(
+            base_opts, "graph_optimization_level", ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        )
+    else:
+        dml_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    dml_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    dml_opts.enable_mem_pattern = False
+    return dml_opts
+
+
 def create_ort_session(
     model_path: str,
     sess_options: Any = None,
@@ -61,9 +95,10 @@ def create_ort_session(
         if gpu_prov not in available:
             continue
         try:
+            prov_opts = _session_options_for_dml(sess_options) if gpu_prov == "DmlExecutionProvider" else sess_options
             sess = ort.InferenceSession(
                 model_path,
-                sess_options=sess_options,
+                sess_options=prov_opts,
                 providers=[gpu_prov, "CPUExecutionProvider"],
             )
             active = (sess.get_providers() or [gpu_prov])[0]

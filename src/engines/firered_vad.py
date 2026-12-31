@@ -460,7 +460,7 @@ class SileroVadEngine(BaseVadEngine):
     _instance: Optional["SileroVadEngine"] = None
     _singleton_lock = threading.Lock()
 
-    def __init__(self, prefer_gpu: bool = False):
+    def __init__(self, prefer_gpu: bool = True):
         self._lock = threading.Lock()
         self._prefer_gpu = bool(prefer_gpu)
         self._session = None
@@ -515,7 +515,7 @@ class SileroVadEngine(BaseVadEngine):
         opts = ort_providers.build_onnx_session_options(max_threads=1, allow_spinning=True)
         onnx_path = os.path.join(target_dir, SILERO_VAD_ONNX)
         self._session, active_prov = ort_providers.create_ort_session(
-            onnx_path, sess_options=opts, prefer_gpu=False, tag="SileroVAD"
+            onnx_path, sess_options=opts, prefer_gpu=self._prefer_gpu, tag="SileroVAD"
         )
         self._loaded_dir = target_dir
         logger.info(f"[SileroVAD] Đã nạp ONNX ({active_prov}) từ '{onnx_path}'")

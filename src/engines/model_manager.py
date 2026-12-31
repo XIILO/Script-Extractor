@@ -128,13 +128,13 @@ def _create_firered_vad(prefer_gpu: bool = True) -> BaseVadEngine:
     return FireRedVadEngine.instance() if prefer_gpu else FireRedVadEngine(prefer_gpu=False)
 
 
-def _create_silero_vad(prefer_gpu: bool = False) -> BaseVadEngine:
-    return SileroVadEngine.instance() if not prefer_gpu else SileroVadEngine(prefer_gpu=False)
+def _create_silero_vad(prefer_gpu: bool = True) -> BaseVadEngine:
+    return SileroVadEngine.instance() if prefer_gpu else SileroVadEngine(prefer_gpu=False)
 
 
 VAD_SPECS: tuple[VadSpec, ...] = (
     VadSpec(DEFAULT_VAD_ID, "FireRedVAD (ONNX)", _create_firered_vad),
-    VadSpec("silero", "Silero VAD v5 (ONNX CPU)", _create_silero_vad),
+    VadSpec("silero", "Silero VAD v5 (ONNX)", _create_silero_vad),
 )
 
 

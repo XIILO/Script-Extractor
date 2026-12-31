@@ -661,12 +661,12 @@ def test_stt_model_info_and_capability_inferred_settings_ui():
         assert wp._row_device.isHidden() is False
         assert "CTranslate2" in wp.lbl_stt_model_info.text()
 
-        # 2. Chuyển sang Moonshine ONNX -> tự động ẩn Beam/Prompt/Compute Type/GPU, luôn bật Luồng CPU
+        # 2. Chuyển sang Moonshine ONNX -> ẩn Beam/Prompt/Compute Type, vẫn hiện chọn Thiết bị (GPU/CPU) và Luồng CPU
         wp.combo_stt_family.setCurrentIndex(wp.combo_stt_family.findData("moonshine"))
         assert wp.sec_dec.isHidden() is True
         assert wp.sec_prompt.isHidden() is True
         assert wp._row_compute.isHidden() is True
-        assert wp._row_device.isHidden() is True
+        assert wp._row_device.isHidden() is False
         assert wp._row_cpu_threads.isHidden() is False
         assert wp.spin_threads.isEnabled() is True
         assert "ONNX Runtime" in wp.lbl_stt_model_info.text()
@@ -1559,6 +1559,107 @@ def test_whisper_panel_defaults_to_tinyasr_and_recovers_missing_whisper_preset()
         wp.close()
         wp.deleteLater()
         _app.processEvents()
+
+
+def test_onnx_gpu_unlock_auto_device_dml_options_and_silero_vad(tmp_path, monkeypatch):
+    """Mở khóa GPU cho các ONNX engine (auto/cuda -> GPU, cpu -> CPU), DirectML tắt mem_pattern, giữ nguyên TinyASR CPU."""
+    import json
+    from types import SimpleNamespace
+    import onnxruntime as ort
+    from src.core.types import ProcessingOptions
+    from src.engines import ort_providers
+    from src.engines.firered_vad import SileroVadEngine
+    from src.engines.onnx_asr_engine import OnnxMoonshineEngine, OnnxSenseVoiceEngine
+    from src.engines.tinyasr_engine import TinyASREngine
+
+    # 1. resolve_prefer_gpu
+    for val in (None, "", "auto", "cuda", "dml"):
+        assert ort_providers.resolve_prefer_gpu(val) is True
+    for val in ("cpu", " CPU "):
+        assert ort_providers.resolve_prefer_gpu(val) is False
+
+    # 2. DirectML options (enable_mem_pattern=False, ORT_SEQUENTIAL) + fallback CPU khi DML lỗi
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["DmlExecutionProvider", "CPUExecutionProvider"])
+    assert ort_providers.is_gpu_provider_available() is True
+
+    captured_calls = []
+
+    class _FakeSess:
+        def __init__(self, prov):
+            self._prov = prov
+
+        def get_providers(self):
+            return [self._prov]
+
+    def _fake_infer_session(model_path, sess_options=None, providers=None):
+        captured_calls.append((providers, sess_options))
+        if providers and providers[0] == "DmlExecutionProvider":
+            assert sess_options is not None
+            assert sess_options.enable_mem_pattern is False
+            assert sess_options.execution_mode == ort.ExecutionMode.ORT_SEQUENTIAL
+            if "fail_dml" in model_path:
+                raise RuntimeError("DML init error")
+            return _FakeSess("DmlExecutionProvider")
+        return _FakeSess("CPUExecutionProvider")
+
+    monkeypatch.setattr(ort, "InferenceSession", _fake_infer_session)
+    base_opts = ort_providers.build_onnx_session_options(cpu_threads=2)
+    sess_ok, prov_ok = ort_providers.create_ort_session("ok.onnx", sess_options=base_opts, prefer_gpu=True, tag="Test")
+    assert prov_ok == "DmlExecutionProvider" and sess_ok.get_providers() == ["DmlExecutionProvider"]
+    sess_fb, prov_fb = ort_providers.create_ort_session("fail_dml.onnx", sess_options=base_opts, prefer_gpu=True, tag="Test")
+    assert prov_fb == "CPUExecutionProvider" and sess_fb.get_providers() == ["CPUExecutionProvider"]
+
+    # 3. SenseVoice & Moonshine: capabilities + device="auto" -> True, device="cpu" -> False & reload
+    assert OnnxSenseVoiceEngine.capabilities.supports_gpu_acceleration is True
+    assert OnnxMoonshineEngine.capabilities.supports_gpu_acceleration is True
+
+    ort_calls = []
+
+    class _DummyOnnxSess:
+        def get_modelmeta(self):
+            return SimpleNamespace(custom_metadata_map={})
+
+    def _fake_create_ort(model_path, sess_options=None, prefer_gpu=True, tag="ORT"):
+        ort_calls.append((tag, prefer_gpu))
+        return _DummyOnnxSess(), ("DmlExecutionProvider" if prefer_gpu else "CPUExecutionProvider")
+
+    monkeypatch.setattr(ort_providers, "create_ort_session", _fake_create_ort)
+
+    sv_dir = tmp_path / "sensevoice"
+    sv_dir.mkdir()
+    (sv_dir / "model.int8.onnx").write_bytes(b"fake")
+    (sv_dir / "tokens.txt").write_text("0 <unk>\n", encoding="utf-8")
+    sv = OnnxSenseVoiceEngine()
+    sv._ensure_loaded(str(sv_dir), ProcessingOptions(device="auto", cpu_threads=2))
+    sv._ensure_loaded(str(sv_dir), ProcessingOptions(device="cpu", cpu_threads=2))
+    assert ("SenseVoiceONNX", True) in ort_calls and ("SenseVoiceONNX", False) in ort_calls
+
+    ms_dir = tmp_path / "moonshine"
+    ms_dir.mkdir()
+    (ms_dir / "encoder_model_int8.onnx").write_bytes(b"fake")
+    (ms_dir / "decoder_model_int8.onnx").write_bytes(b"fake")
+    (ms_dir / "config.json").write_text(json.dumps({"bos_token_id": 1, "eos_token_id": 2}), encoding="utf-8")
+    (ms_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    import tokenizers
+    monkeypatch.setattr(tokenizers.Tokenizer, "from_file", staticmethod(lambda _p: SimpleNamespace()))
+    ms = OnnxMoonshineEngine()
+    ms._ensure_loaded(str(ms_dir), ProcessingOptions(device="auto", cpu_threads=2))
+    ms._ensure_loaded(str(ms_dir), ProcessingOptions(device="cpu", cpu_threads=2))
+    assert ("MoonshineEnc", True) in ort_calls and ("MoonshineEnc", False) in ort_calls
+
+    # 4. SileroVadEngine mặc định prefer_gpu=True, ép False khi tắt
+    vad_dir = tmp_path / "silero"
+    vad_dir.mkdir()
+    (vad_dir / "silero_vad.onnx").write_bytes(b"fake")
+    svad_gpu = SileroVadEngine()
+    assert svad_gpu._prefer_gpu is True
+    svad_gpu._ensure_loaded(model_dir=str(vad_dir))
+    svad_cpu = SileroVadEngine(prefer_gpu=False)
+    svad_cpu._ensure_loaded(model_dir=str(vad_dir))
+    assert ("SileroVAD", True) in ort_calls and ("SileroVAD", False) in ort_calls
+
+    # 5. Kiến trúc cố hữu vẫn giữ nguyên CPU
+    assert TinyASREngine.capabilities.supports_gpu_acceleration is False
 
 
 

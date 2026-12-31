@@ -114,9 +114,9 @@ class OnnxSenseVoiceEngine(BaseOnnxEngine):
         supports_compute_type=False,
         supports_beam_decoding=False,
         supports_initial_prompt=False,
-        supports_gpu_acceleration=False,
+        supports_gpu_acceleration=True,
         always_uses_cpu_threads=True,
-        runtime_label="ONNX Runtime (INT8 CPU)",
+        runtime_label="ONNX Runtime (GPU / CPU)",
     )
 
     def __init__(self):
@@ -128,18 +128,24 @@ class OnnxSenseVoiceEngine(BaseOnnxEngine):
         self._lfr_m: int = 7
         self._lfr_n: int = 6
         self._last_threads: int = 0
+        self._last_prefer_gpu: bool | None = None
 
     def _ensure_loaded(self, model_dir: str, options: ProcessingOptions) -> None:
         valid_dir = self.validate_model_files(model_dir, (SENSEVOICE_MODEL_FILE, SENSEVOICE_TOKENS_FILE))
         cpu_threads = ort_providers.default_onnx_cpu_threads(getattr(options, "cpu_threads", 0))
-        if self._session is not None and self._loaded_dir == valid_dir and self._last_threads == cpu_threads:
+        prefer_gpu = ort_providers.resolve_prefer_gpu(getattr(options, "device", "auto"))
+        if (
+            self._session is not None
+            and self._loaded_dir == valid_dir
+            and self._last_threads == cpu_threads
+            and self._last_prefer_gpu == prefer_gpu
+        ):
             return
 
         self.release()
         model_path = os.path.join(valid_dir, SENSEVOICE_MODEL_FILE)
         tokens_path = os.path.join(valid_dir, SENSEVOICE_TOKENS_FILE)
         opts = ort_providers.build_onnx_session_options(cpu_threads=cpu_threads, allow_spinning=True)
-        prefer_gpu = str(getattr(options, "device", "auto") or "auto").lower() == "cuda"
         sess, active_prov = ort_providers.create_ort_session(
             model_path, sess_options=opts, prefer_gpu=prefer_gpu, tag="SenseVoiceONNX"
         )
@@ -153,6 +159,7 @@ class OnnxSenseVoiceEngine(BaseOnnxEngine):
         self._session = sess
         self._loaded_dir = valid_dir
         self._last_threads = cpu_threads
+        self._last_prefer_gpu = prefer_gpu
         logger.info(f"[SenseVoiceONNX] Đã nạp '{SENSEVOICE_MODEL_FILE}' ({active_prov}, threads={cpu_threads})")
 
     def _resolve_int_scalar(self, name: str, default_val: int, dtype_str: str) -> np.ndarray:
@@ -246,9 +253,9 @@ class OnnxMoonshineEngine(BaseOnnxEngine):
         supports_compute_type=False,
         supports_beam_decoding=False,
         supports_initial_prompt=False,
-        supports_gpu_acceleration=False,
+        supports_gpu_acceleration=True,
         always_uses_cpu_threads=True,
-        runtime_label="ONNX Runtime (INT8 CPU)",
+        runtime_label="ONNX Runtime (GPU / CPU)",
     )
 
     def __init__(self):
@@ -259,6 +266,7 @@ class OnnxMoonshineEngine(BaseOnnxEngine):
         self._eos_id: int = 2
         self._max_pos: int = 512
         self._last_threads: int = 0
+        self._last_prefer_gpu: bool | None = None
 
     def release(self) -> None:
         with self._lock:
@@ -272,11 +280,13 @@ class OnnxMoonshineEngine(BaseOnnxEngine):
             (MOONSHINE_ENCODER_FILE, MOONSHINE_DECODER_FILE, MOONSHINE_TOKENIZER_FILE, MOONSHINE_CONFIG_FILE),
         )
         cpu_threads = ort_providers.default_onnx_cpu_threads(getattr(options, "cpu_threads", 0))
+        prefer_gpu = ort_providers.resolve_prefer_gpu(getattr(options, "device", "auto"))
         if (
             self._session is not None
             and self._decoder_session is not None
             and self._loaded_dir == valid_dir
             and self._last_threads == cpu_threads
+            and self._last_prefer_gpu == prefer_gpu
         ):
             return
 
@@ -291,7 +301,6 @@ class OnnxMoonshineEngine(BaseOnnxEngine):
         self._tokenizer = Tokenizer.from_file(os.path.join(valid_dir, MOONSHINE_TOKENIZER_FILE))
 
         opts = ort_providers.build_onnx_session_options(cpu_threads=cpu_threads, allow_spinning=True)
-        prefer_gpu = str(getattr(options, "device", "auto") or "auto").lower() == "cuda"
         enc_path = os.path.join(valid_dir, MOONSHINE_ENCODER_FILE)
         dec_path = os.path.join(valid_dir, MOONSHINE_DECODER_FILE)
         enc_sess, active_prov = ort_providers.create_ort_session(
@@ -304,6 +313,7 @@ class OnnxMoonshineEngine(BaseOnnxEngine):
         self._decoder_session = dec_sess
         self._loaded_dir = valid_dir
         self._last_threads = cpu_threads
+        self._last_prefer_gpu = prefer_gpu
         logger.info(f"[MoonshineONNX] Đã nạp '{valid_dir}' ({active_prov}, threads={cpu_threads})")
 
     def transcribe(
