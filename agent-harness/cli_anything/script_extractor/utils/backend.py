@@ -722,3 +722,241 @@ def transcribe_media(
         "chunk_count": len(chunks),
         "chunks": chunks,
     }
+
+
+# ---------------------------------------------------------------------------
+# Update / Version management (tái sử dụng src.services.updater_service)
+# ---------------------------------------------------------------------------
+
+def _resolve_update_base_dir(app_dir: str | None = None) -> str:
+    """Chuẩn hóa thư mục gốc ứng dụng (hỗ trợ đường dẫn có dấu tiếng Việt / khoảng trắng)."""
+    ensure_project_env()
+    from src.core.utils import AppEnvironment, clean_unicode_path
+
+    raw = str(app_dir or "").strip()
+    if raw:
+        return os.path.abspath(clean_unicode_path(raw))
+    return os.path.abspath(AppEnvironment.get_base_dir())
+
+
+def _read_installed_version(base_dir: str) -> str:
+    """Đọc APP_VERSION đang cài tại `base_dir/app/src/core/version.py` hoặc `base_dir/src/core/version.py`."""
+    from src.core.version import APP_VERSION
+    from src.services import updater_service
+
+    for rel in (
+        os.path.join("app", "src", "core", "version.py"),
+        os.path.join("src", "core", "version.py"),
+    ):
+        ver_path = os.path.join(base_dir, rel)
+        if os.path.isfile(ver_path):
+            ver = updater_service._extract_version_from_file(ver_path)
+            if ver and ver != "unknown":
+                return ver
+    return APP_VERSION
+
+
+def _resolve_manifest_source(manifest_source: str | None = None) -> str:
+    """Lấy nguồn manifest (URL hoặc đường dẫn cục bộ) từ tham số hoặc SystemSettings."""
+    raw = str(manifest_source or "").strip()
+    if raw:
+        from src.core.utils import clean_unicode_path
+        return raw if raw.lower().startswith(("http://", "https://")) else os.path.abspath(clean_unicode_path(raw))
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+
+    cfg_url = str(getattr(SystemSettingsManager().settings, "update_manifest_url", "") or "").strip()
+    return cfg_url or SystemSettings.update_manifest_url
+
+
+def _resolve_restart_exe(base_dir: str, exe_path: str | None = None) -> str:
+    from src.core.utils import clean_unicode_path
+    from src.services import updater_service
+
+    raw = str(exe_path or "").strip()
+    if raw:
+        return os.path.abspath(clean_unicode_path(raw))
+    portable_exe = os.path.join(base_dir, "Script Extractor.exe")
+    if os.path.isfile(portable_exe):
+        return portable_exe
+    if updater_service.is_portable_frozen():
+        return sys.executable
+    return ""
+
+
+def update_status(app_dir: str | None = None) -> dict[str, Any]:
+    """Trả trạng thái phiên bản hiện tại, đường dẫn và sao lưu rollback (không gọi mạng)."""
+    base_dir = _resolve_update_base_dir(app_dir)
+    from src.core.version import RUNTIME_ABI
+    from src.services import updater_service
+
+    return {
+        "base_dir": base_dir,
+        "current_version": _read_installed_version(base_dir),
+        "runtime_abi": int(RUNTIME_ABI),
+        "is_portable_frozen": bool(updater_service.is_portable_frozen()),
+        "has_app_overlay": os.path.isdir(os.path.join(base_dir, "app", "src")),
+        "manifest_url": _resolve_manifest_source(None),
+        "has_rollback_backup": bool(updater_service.has_rollback_backup(base_dir)),
+        "rollback_version": updater_service.get_rollback_backup_version(base_dir),
+        "staging_present": os.path.isdir(os.path.join(updater_service.get_staging_dir(base_dir), "app_new")),
+    }
+
+
+def update_check(
+    *,
+    manifest_source: str | None = None,
+    app_dir: str | None = None,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """Kiểm tra phiên bản mới nhất từ manifest URL hoặc tệp cục bộ."""
+    base_dir = _resolve_update_base_dir(app_dir)
+    cur_ver = _read_installed_version(base_dir)
+    source = _resolve_manifest_source(manifest_source)
+    from src.core.version import RUNTIME_ABI
+    from src.services import updater_service
+
+    info = updater_service.check_for_update(
+        source,
+        current_version=cur_ver,
+        current_abi=RUNTIME_ABI,
+        timeout=float(timeout),
+    )
+    return {
+        "base_dir": base_dir,
+        "manifest_source": source,
+        "current_version": cur_ver,
+        "latest_version": info.version,
+        "is_newer": bool(info.is_newer),
+        "requires_full_reinstall": bool(info.requires_full_reinstall),
+        "reinstall_reason": updater_service.full_reinstall_reason(info) if info.requires_full_reinstall else "",
+        "min_runtime_abi": int(info.min_runtime_abi),
+        "published_at": info.published_at,
+        "changelog": info.changelog,
+        "cumulative_changelog": info.cumulative_changelog(),
+        "skipped_versions": list(info.skipped_versions),
+        "patch_url": info.patch_url,
+        "patch_size_bytes": int(info.patch_size_bytes),
+        "patch_sha256": info.patch_sha256,
+        "missing_modules": list(info.missing_modules),
+        "has_rollback_backup": bool(updater_service.has_rollback_backup(base_dir)),
+        "rollback_version": updater_service.get_rollback_backup_version(base_dir),
+    }
+
+
+def update_apply(
+    *,
+    manifest_source: str | None = None,
+    zip_path: str | None = None,
+    app_dir: str | None = None,
+    force: bool = False,
+    stage_only: bool = False,
+    restart: bool = False,
+    exe_path: str | None = None,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Tải/giải nén bản vá vào staging và (khi không dùng stage_only) lên lịch hoán đổi nguyên tử."""
+    base_dir = _resolve_update_base_dir(app_dir)
+    cur_ver = _read_installed_version(base_dir)
+    has_app_overlay = os.path.isdir(os.path.join(base_dir, "app", "src"))
+    from src.core.utils import clean_unicode_path
+    from src.core.version import RUNTIME_ABI
+    from src.services import updater_service
+
+    if zip_path:
+        clean_zip = os.path.abspath(clean_unicode_path(zip_path))
+        if not os.path.isfile(clean_zip):
+            raise FileNotFoundError(f"Không tìm thấy tệp gói vá: {clean_zip}")
+        meta = updater_service.inspect_patch_zip(clean_zip)
+        expected_ver = str(meta.get("version") or "").strip() or None
+        staged_dir = updater_service.stage_patch_from_zip(clean_zip, base_dir, expected_version=expected_ver)
+        target_version = str(expected_ver or _read_installed_version(staged_dir) or "unknown")
+        changelog = str(meta.get("changelog") or "")
+    else:
+        source = _resolve_manifest_source(manifest_source)
+        info = updater_service.check_for_update(
+            source,
+            current_version=cur_ver,
+            current_abi=RUNTIME_ABI,
+            timeout=float(timeout),
+        )
+        if not info.is_newer and not force:
+            return {
+                "updated": False,
+                "status": "up_to_date",
+                "base_dir": base_dir,
+                "current_version": cur_ver,
+                "latest_version": info.version,
+                "changelog": info.changelog,
+            }
+        if info.requires_full_reinstall:
+            raise RuntimeError(updater_service.full_reinstall_reason(info))
+        staged_dir = updater_service.stage_patch_from_url(info, base_dir, timeout=float(timeout))
+        target_version = info.version
+        changelog = info.cumulative_changelog()
+
+    if stage_only:
+        return {
+            "updated": False,
+            "status": "staged",
+            "base_dir": base_dir,
+            "current_version": cur_ver,
+            "target_version": target_version,
+            "staged_dir": staged_dir,
+            "changelog": changelog,
+        }
+
+    if not has_app_overlay and not updater_service.is_portable_frozen():
+        raise updater_service.UpdateEnvironmentError(
+            "Thư mục đích không phải bản cài Portable (thiếu 'app/src'); hãy dùng --stage-only hoặc chỉ định --app-dir tới thư mục cài đặt."
+        )
+
+    target_exe = _resolve_restart_exe(base_dir, exe_path) if restart else ""
+    script_path = updater_service.launch_swap_and_restart(base_dir, exe_path=target_exe, spawn=True)
+    return {
+        "updated": True,
+        "status": "swap_scheduled",
+        "base_dir": base_dir,
+        "current_version": cur_ver,
+        "target_version": target_version,
+        "staged_dir": staged_dir,
+        "script_path": script_path,
+        "restart": bool(restart and bool(target_exe)),
+        "changelog": changelog,
+    }
+
+
+def update_rollback(
+    *,
+    app_dir: str | None = None,
+    restart: bool = False,
+    exe_path: str | None = None,
+) -> dict[str, Any]:
+    """Khôi phục bản sao lưu trong `app_bak` trở lại `app`."""
+    base_dir = _resolve_update_base_dir(app_dir)
+    from src.services import updater_service
+
+    if not updater_service.has_rollback_backup(base_dir):
+        raise FileNotFoundError("Không có bản sao lưu hợp lệ trong app_bak để khôi phục.")
+
+    prev_ver = updater_service.get_rollback_backup_version(base_dir)
+    if restart:
+        target_exe = _resolve_restart_exe(base_dir, exe_path)
+        script_path = updater_service.launch_rollback_and_restart(base_dir, exe_path=target_exe, spawn=True)
+        return {
+            "rolled_back": True,
+            "status": "rollback_scheduled",
+            "base_dir": base_dir,
+            "restored_version": prev_ver,
+            "script_path": script_path,
+            "restart": bool(target_exe),
+        }
+
+    ok = updater_service.rollback_update(base_dir)
+    if not ok:
+        raise RuntimeError("Khôi phục bản sao lưu thất bại.")
+    return {
+        "rolled_back": True,
+        "status": "rolled_back",
+        "base_dir": base_dir,
+        "restored_version": _read_installed_version(base_dir),
+    }

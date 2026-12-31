@@ -432,6 +432,142 @@ def doctor_cmd(ctx: click.Context) -> None:
 
 
 # ---------------------------------------------------------------------------
+# update
+# ---------------------------------------------------------------------------
+@cli.group("update")
+def update_grp() -> None:
+    """Kiểm tra, tải và áp dụng cập nhật phiên bản (dùng cho tự động hóa / AI)."""
+
+
+@update_grp.command("status")
+@click.option("--app-dir", default=None, help="Thư mục gốc bản cài Script Extractor (mặc định: thư mục hiện tại).")
+@click.pass_context
+@_guard
+def update_status_cmd(ctx: click.Context, app_dir: str | None) -> None:
+    """Xem phiên bản hiện tại, URL manifest và trạng thái sao lưu rollback."""
+    res = backend.update_status(app_dir=app_dir)
+
+    def _human():
+        skin: ReplSkin = ctx.obj["skin"]
+        skin.status("Phiên bản", f"v{res['current_version']} (ABI={res['runtime_abi']})")
+        skin.status("Thư mục", res["base_dir"])
+        skin.status("Rollback", f"v{res['rollback_version']}" if res["has_rollback_backup"] else "Không có")
+
+    _emit(ctx, res, _human)
+
+
+@update_grp.command("check")
+@click.option("--manifest", "manifest_source", default=None, help="URL hoặc đường dẫn tệp latest.json.")
+@click.option("--app-dir", default=None, help="Thư mục gốc bản cài Script Extractor.")
+@click.option("--timeout", type=float, default=15.0, show_default=True, help="Thời gian chờ mạng (giây).")
+@click.pass_context
+@_guard
+def update_check_cmd(
+    ctx: click.Context,
+    manifest_source: str | None,
+    app_dir: str | None,
+    timeout: float,
+) -> None:
+    """Kiểm tra xem có phiên bản mới hơn hay không (chỉ đọc, không tải hay cài đặt)."""
+    res = backend.update_check(manifest_source=manifest_source, app_dir=app_dir, timeout=timeout)
+
+    def _human():
+        skin: ReplSkin = ctx.obj["skin"]
+        if res["is_newer"]:
+            skin.info(f"Có bản mới: v{res['current_version']} -> v{res['latest_version']}")
+            if res["requires_full_reinstall"] and res["reinstall_reason"]:
+                skin.warning(res["reinstall_reason"])
+            if res["cumulative_changelog"]:
+                skin.info(res["cumulative_changelog"])
+        else:
+            skin.success(f"Đang ở phiên bản mới nhất (v{res['current_version']}).")
+
+    _emit(ctx, res, _human)
+
+
+@update_grp.command("apply")
+@click.option("--manifest", "manifest_source", default=None, help="URL hoặc đường dẫn tệp latest.json.")
+@click.option("--zip", "zip_path", default=None, help="Đường dẫn tệp gói vá .zip cục bộ.")
+@click.option("--app-dir", default=None, help="Thư mục gốc bản cài Script Extractor.")
+@click.option("--force", is_flag=True, help="Cho phép áp dụng lại kể cả khi phiên bản không mới hơn.")
+@click.option("--stage-only", is_flag=True, help="Chỉ tải và giải nén kiểm tra vào _update_staging, chưa hoán đổi.")
+@click.option("--restart", is_flag=True, help="Mở lại ứng dụng GUI sau khi hoán đổi xong.")
+@click.option("--exe", "exe_path", default=None, help="Đường dẫn .exe để mở lại khi dùng --restart.")
+@click.option("--yes", is_flag=True, help="Xác nhận từ người dùng để tải và áp dụng cập nhật.")
+@click.option("--timeout", type=float, default=30.0, show_default=True, help="Thời gian chờ mạng (giây).")
+@click.pass_context
+@_guard
+def update_apply_cmd(
+    ctx: click.Context,
+    manifest_source: str | None,
+    zip_path: str | None,
+    app_dir: str | None,
+    force: bool,
+    stage_only: bool,
+    restart: bool,
+    exe_path: str | None,
+    yes: bool,
+    timeout: float,
+) -> None:
+    """Tải và áp dụng bản cập nhật (bắt buộc truyền --yes trừ khi dùng --stage-only)."""
+    if not yes and not stage_only:
+        raise click.UsageError(
+            "Cần xác nhận từ người dùng và truyền cờ --yes để áp dụng cập nhật "
+            "(hoặc dùng --stage-only để chỉ tải/kiểm tra)."
+        )
+    res = backend.update_apply(
+        manifest_source=manifest_source,
+        zip_path=zip_path,
+        app_dir=app_dir,
+        force=force,
+        stage_only=stage_only,
+        restart=restart,
+        exe_path=exe_path,
+        timeout=timeout,
+    )
+
+    def _human():
+        skin: ReplSkin = ctx.obj["skin"]
+        st = res.get("status")
+        if st == "up_to_date":
+            skin.success(f"Đang ở phiên bản mới nhất (v{res['current_version']}).")
+        elif st == "staged":
+            skin.info(f"Đã giải nén kiểm tra bản v{res['target_version']} tại {res['staged_dir']}.")
+        else:
+            skin.success(f"Đã lên lịch cập nhật v{res['current_version']} -> v{res['target_version']}.")
+
+    _emit(ctx, res, _human)
+
+
+@update_grp.command("rollback")
+@click.option("--app-dir", default=None, help="Thư mục gốc bản cài Script Extractor.")
+@click.option("--restart", is_flag=True, help="Mở lại ứng dụng GUI sau khi khôi phục.")
+@click.option("--exe", "exe_path", default=None, help="Đường dẫn .exe để mở lại khi dùng --restart.")
+@click.option("--yes", is_flag=True, help="Xác nhận từ người dùng để khôi phục về phiên bản trước.")
+@click.pass_context
+@_guard
+def update_rollback_cmd(
+    ctx: click.Context,
+    app_dir: str | None,
+    restart: bool,
+    exe_path: str | None,
+    yes: bool,
+) -> None:
+    """Khôi phục ứng dụng về phiên bản sao lưu trong app_bak (bắt buộc truyền --yes)."""
+    if not yes:
+        raise click.UsageError(
+            "Cần xác nhận từ người dùng và truyền cờ --yes để khôi phục về phiên bản trước."
+        )
+    res = backend.update_rollback(app_dir=app_dir, restart=restart, exe_path=exe_path)
+
+    def _human():
+        skin: ReplSkin = ctx.obj["skin"]
+        skin.success(f"Đã khôi phục về phiên bản v{res['restored_version']} ({res['status']}).")
+
+    _emit(ctx, res, _human)
+
+
+# ---------------------------------------------------------------------------
 # media
 # ---------------------------------------------------------------------------
 @cli.group("media")

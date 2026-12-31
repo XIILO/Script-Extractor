@@ -63,6 +63,13 @@ Every time option (`--in/--out`, which are aliases of `--start-ms/--end-ms`, plu
 - `$CLI --json settings block-edit [--split-align both|right|left|none] [--split-offset-start-ms N] [--split-offset-end-ms N] [--split-snap/--no-split-snap] [--split-capitalize/--no-split-capitalize] [--merge-timing keep_outer|tight_mms] [--merge-offset-start-ms N] [--merge-offset-end-ms N] [--merge-lowercase/--no-merge-lowercase] [--edit-auto-trim/--no-edit-auto-trim]` updates Cắt & Gộp rules.
 - `$CLI --json settings rechunk [--auto-after-gen/--no-auto-after-gen] [--mode smart|text|llm] [--forced-align/--no-forced-align] [--vad/--no-vad] [--merge-runs/--no-merge-runs] [--dwell-ms N] [--drop-ratio F] [--hybrid-max-words N] [--offset-start-ms N] [--offset-end-ms N] [--scene-cut/--no-scene-cut] [--auto-snap/--no-auto-snap] [--snap-gap-ms N] [--snap-mode out|in|center]` updates Rechunk defaults.
 
+### `update` (AI-assisted version check, update & rollback)
+- `$CLI --json update status [--app-dir DIR]` inspects `current_version`, `runtime_abi`, `has_app_overlay`, `manifest_url`, and `has_rollback_backup`/`rollback_version` without hitting the network.
+- `$CLI --json update check [--manifest URL_OR_PATH] [--app-dir DIR]` checks whether a newer release exists (`is_newer`, `latest_version`, `cumulative_changelog`, `requires_full_reinstall`).
+- `$CLI --json update apply --yes [--manifest URL_OR_PATH] [--zip FILE] [--app-dir DIR] [--stage-only] [--restart]` stages and schedules an atomic update (`app -> app_bak`, `app_new -> app`).
+- `$CLI --json update rollback --yes [--app-dir DIR] [--restart]` restores the previous version from `app_bak`.
+- **Rule for AI agents**: Always run `update check` first and report `latest_version` + `cumulative_changelog` to the user; **only** run `update apply --yes` or `update rollback --yes` when the user explicitly confirms or requests updating/rolling back.
+
 ### `transcribe run SRC`
 - `--model`: `small`, `large-turbo-v3` (default), a full label from `models list`, or a model directory. An unknown name fails and lists the models that exist.
 - `--language`: `auto` (default) | `vi` | `en` | ... | `auto_vad` | `multi`.

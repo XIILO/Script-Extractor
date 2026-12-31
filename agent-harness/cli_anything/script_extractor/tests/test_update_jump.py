@@ -137,3 +137,120 @@ def test_build_patch_runs_without_third_party_packages(tmp_path):
     )
     assert r.returncode == 0, r.stderr[-800:]
     assert (tmp_path / "latest.json").is_file()
+
+
+def test_cli_update_status_check_apply_and_rollback(tmp_path, monkeypatch):
+    """CLI `update status|check|apply|rollback` hỗ trợ đường dẫn có dấu tiếng Việt, chốt `--yes` cho AI và không đụng repo dev."""
+    from click.testing import CliRunner
+    from cli_anything.script_extractor.script_extractor_cli import cli
+    from src.services import updater_service
+
+    install_dir = tmp_path / "Script Extractor tiếng Việt"
+    app_ver = install_dir / "app" / "src" / "core" / "version.py"
+    app_ver.parent.mkdir(parents=True, exist_ok=True)
+    app_ver.write_text('APP_VERSION = "2.1.100"\nRUNTIME_ABI = 1\n', encoding="utf-8")
+
+    # Tạo gói vá .zip 2.1.127 + manifest cục bộ
+    patch_zip = tmp_path / "patch_2.1.127.zip"
+    with zipfile.ZipFile(patch_zip, "w") as zf:
+        zf.writestr("src/__init__.py", "")
+        zf.writestr("src/core/__init__.py", "")
+        zf.writestr("src/core/version.py", 'APP_VERSION = "2.1.127"\nRUNTIME_ABI = 1\n')
+
+    sha = updater_service.compute_sha256(str(patch_zip))
+    manifest_file = tmp_path / "latest.json"
+    manifest_file.write_text(
+        json.dumps(
+            {
+                "version": "2.1.127",
+                "min_runtime_abi": 1,
+                "published_at": "2026-12-31T20:00:00Z",
+                "changelog": "Ho tro AI update CLI",
+                "patch_url": patch_zip.name,
+                "patch_sha256": sha,
+                "patch_size_bytes": patch_zip.stat().st_size,
+                "required_modules": [],
+                "releases": [
+                    {"version": "2.1.127", "min_runtime_abi": 1, "changelog": "Ho tro AI update CLI", "published_at": "2026-12-31T20:00:00Z"}
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    runner = CliRunner()
+
+    # 1. status (không gọi mạng)
+    r_status = runner.invoke(cli, ["--json", "update", "status", "--app-dir", str(install_dir)])
+    assert r_status.exit_code == 0, r_status.output
+    st = json.loads(r_status.output)
+    assert st["current_version"] == "2.1.100"
+    assert st["has_app_overlay"] is True
+    assert st["has_rollback_backup"] is False
+
+    # 2. check từ manifest cục bộ
+    r_check = runner.invoke(
+        cli,
+        ["--json", "update", "check", "--manifest", str(manifest_file), "--app-dir", str(install_dir)],
+    )
+    assert r_check.exit_code == 0, r_check.output
+    chk = json.loads(r_check.output)
+    assert chk["is_newer"] is True
+    assert chk["latest_version"] == "2.1.127"
+    assert "Ho tro AI update CLI" in chk["changelog"]
+
+    # 3. apply thiếu --yes -> từ chối sạch
+    r_no_yes = runner.invoke(
+        cli,
+        ["--json", "update", "apply", "--manifest", str(manifest_file), "--app-dir", str(install_dir)],
+    )
+    assert r_no_yes.exit_code != 0
+    assert "--yes" in r_no_yes.output
+
+    # 4. apply --stage-only -> giải nén vào _update_staging/app_new mà chưa hoán đổi
+    r_stage = runner.invoke(
+        cli,
+        ["--json", "update", "apply", "--manifest", str(manifest_file), "--app-dir", str(install_dir), "--stage-only"],
+    )
+    assert r_stage.exit_code == 0, r_stage.output
+    st_res = json.loads(r_stage.output)
+    assert st_res["status"] == "staged"
+    assert (install_dir / "_update_staging" / "app_new" / "src" / "core" / "version.py").is_file()
+
+    # 5. apply --yes -> mock launch_swap_and_restart, không spawn PowerShell thật
+    swap_calls = []
+
+    def _fake_swap(base_dir, exe_path=None, pid=None, spawn=True):
+        swap_calls.append((base_dir, exe_path, spawn))
+        return os.path.join(base_dir, "_update_staging", "_apply_update.ps1")
+
+    monkeypatch.setattr(updater_service, "launch_swap_and_restart", _fake_swap)
+    r_apply = runner.invoke(
+        cli,
+        ["--json", "update", "apply", "--manifest", str(manifest_file), "--app-dir", str(install_dir), "--yes"],
+    )
+    assert r_apply.exit_code == 0, r_apply.output
+    ap = json.loads(r_apply.output)
+    assert ap["updated"] is True and ap["status"] == "swap_scheduled" and ap["restart"] is False
+    assert swap_calls and swap_calls[0][1] == ""
+
+    # 6. Từ chối an toàn khi thư mục đích không phải bản cài Portable (thiếu app/src)
+    plain_dir = tmp_path / "Plain Dev Dir"
+    plain_dir.mkdir()
+    r_plain = runner.invoke(
+        cli,
+        ["--json", "update", "apply", "--zip", str(patch_zip), "--app-dir", str(plain_dir), "--yes"],
+    )
+    assert r_plain.exit_code != 0
+
+    # 7. rollback --yes khôi phục app_bak -> app
+    bak_ver = install_dir / "app_bak" / "src" / "core" / "version.py"
+    bak_ver.parent.mkdir(parents=True, exist_ok=True)
+    bak_ver.write_text('APP_VERSION = "2.1.100"\nRUNTIME_ABI = 1\n', encoding="utf-8")
+    app_ver.write_text('APP_VERSION = "2.1.127"\nRUNTIME_ABI = 1\n', encoding="utf-8")
+
+    r_rb = runner.invoke(cli, ["--json", "update", "rollback", "--app-dir", str(install_dir), "--yes"])
+    assert r_rb.exit_code == 0, r_rb.output
+    rb = json.loads(r_rb.output)
+    assert rb["rolled_back"] is True and rb["restored_version"] == "2.1.100"
