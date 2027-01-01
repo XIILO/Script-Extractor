@@ -173,6 +173,37 @@ DEFAULT_TTS_CONFIG: Dict[str, Any] = {
 }
 
 
+DEFAULT_PREVIEW_CAPTION_STYLE: Dict[str, Any] = {
+    "enabled": True,                  # Hiển thị phụ đề trên khung xem & toàn màn hình
+    "font_family": "",                # "" = font mặc định hệ thống
+    "font_size_pct": 100,             # Tỉ lệ cỡ chữ (% so với chuẩn, 60..220%)
+    "font_weight": "semibold",        # "normal" | "medium" | "semibold" | "bold"
+    "italic": False,                  # Chữ nghiêng
+    "text_color": "#FFFFFF",          # Màu chữ (#RRGGBB)
+    "text_opacity": 96,               # Độ mờ chữ (20..100%)
+    "bg_enabled": True,               # Bật/tắt nền hộp phụ đề
+    "bg_color": "#0C0C10",            # Màu nền hộp (#RRGGBB)
+    "bg_opacity": 55,                 # Độ mờ nền hộp (0..100%)
+    "bg_radius": 6,                   # Bo góc nền (0..24 px)
+    "outline_enabled": False,         # Viền chữ (Outline)
+    "outline_color": "#000000",       # Màu viền chữ (#RRGGBB)
+    "outline_width": 2,               # Độ dày viền (1..6 px)
+    "shadow_enabled": True,           # Đổ bóng chữ
+    "position": "bottom",             # "bottom" | "middle" | "top"
+    "margin_v_pct": 6,                # Khoảng cách từ mép trên/dưới (% chiều cao video, 2..30%)
+    "max_width_pct": 78,              # Chiều rộng tối đa (% chiều rộng video, 40..95%)
+}
+
+
+def _norm_hex_color(raw: Any, fallback: str) -> str:
+    txt = str(raw or "").strip()
+    if len(txt) == 7 and txt.startswith("#"):
+        hex_part = txt[1:]
+        if all(c in "0123456789abcdefABCDEF" for c in hex_part):
+            return "#" + hex_part.upper()
+    return fallback
+
+
 @dataclass
 class SystemSettings:
     """Domain Model lưu trữ toàn bộ các cờ tính năng, tham số hệ thống và phím tắt tùy biến."""
@@ -224,6 +255,7 @@ class SystemSettings:
     preprocess_highpass: bool = False
     preprocess_denoise: bool = False
     shortcuts: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SHORTCUTS))
+    preview_caption_style: Dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_PREVIEW_CAPTION_STYLE))
     # Preset Marker vùng: [{"name", "color", "note"}] — CRUD ở menu chuột phải timeline
     marker_presets: List[Dict[str, str]] = field(default_factory=list)
     recent_projects: List[str] = field(default_factory=list)  # Đường dẫn .sesproj, mới mở nhất trước (trang chủ)
@@ -482,6 +514,38 @@ class SystemSettingsManager:
                             clean_dirs.append(os.path.normpath(s))
                     merged["linked_dirs"] = clean_dirs
             return merged
+        if key == "preview_caption_style":
+            merged = dict(DEFAULT_PREVIEW_CAPTION_STYLE)
+            if isinstance(value, dict):
+                for pk, def_v in DEFAULT_PREVIEW_CAPTION_STYLE.items():
+                    if pk not in value:
+                        continue
+                    pv = value[pk]
+                    try:
+                        if isinstance(def_v, bool):
+                            merged[pk] = pv if isinstance(pv, bool) else def_v
+                        elif isinstance(def_v, int):
+                            merged[pk] = int(pv)
+                        elif isinstance(def_v, str):
+                            merged[pk] = pv if isinstance(pv, str) else def_v
+                    except (TypeError, ValueError):
+                        pass
+            merged["font_family"] = str(merged.get("font_family", "") or "").strip()
+            merged["font_size_pct"] = max(60, min(220, int(merged["font_size_pct"])))
+            if merged.get("font_weight") not in ("normal", "medium", "semibold", "bold"):
+                merged["font_weight"] = "semibold"
+            merged["text_color"] = _norm_hex_color(merged.get("text_color"), "#FFFFFF")
+            merged["text_opacity"] = max(20, min(100, int(merged["text_opacity"])))
+            merged["bg_color"] = _norm_hex_color(merged.get("bg_color"), "#0C0C10")
+            merged["bg_opacity"] = max(0, min(100, int(merged["bg_opacity"])))
+            merged["bg_radius"] = max(0, min(24, int(merged["bg_radius"])))
+            merged["outline_color"] = _norm_hex_color(merged.get("outline_color"), "#000000")
+            merged["outline_width"] = max(1, min(6, int(merged["outline_width"])))
+            if merged.get("position") not in ("bottom", "middle", "top"):
+                merged["position"] = "bottom"
+            merged["margin_v_pct"] = max(2, min(30, int(merged["margin_v_pct"])))
+            merged["max_width_pct"] = max(40, min(95, int(merged["max_width_pct"])))
+            return merged
         if key == "custom_translation_styles":
             if not isinstance(value, list):
                 return []
@@ -600,6 +664,15 @@ class SystemSettingsManager:
             cfg.update(s.block_edit_config)
         cfg["snap_mode"] = str(getattr(s, "snap_mode", "out") or "out")
         return cfg
+
+    def get_preview_caption_style(self) -> Dict[str, Any]:
+        """Trả về bản sao đã chuẩn hoá của cấu hình hiển thị phụ đề trên khung xem & toàn màn hình."""
+        raw = getattr(self.settings, "preview_caption_style", None)
+        return self._coerce("preview_caption_style", raw if isinstance(raw, dict) else {})
+
+    def save_preview_caption_style(self, style: Dict[str, Any]) -> bool:
+        self.settings.preview_caption_style = self._coerce("preview_caption_style", style)
+        return self.save()
 
     def reset_to_defaults(self) -> None:
         self.settings = SystemSettings()

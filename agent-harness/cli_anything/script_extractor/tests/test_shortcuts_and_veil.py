@@ -120,12 +120,16 @@ def test_settings_overlay_uses_same_duration_as_pages():
         win._finish_settings(True)
         assert durations == [veil.SETTINGS_MS], durations
     finally:
+        win._fx._teardown()
         win.close()
+        win.deleteLater()
+        app.processEvents()
 
 
-def test_split_and_merge_shortcuts_while_cursor_in_text_area():
+def test_split_and_merge_shortcuts_while_cursor_in_text_area(monkeypatch):
     app = _get_app()
     win = AppWindow()
+    monkeypatch.setattr(win, "_confirm_leave_project", lambda exiting=False: True)
     try:
         win.resize(1280, 800)
         win.show()
@@ -348,7 +352,10 @@ def test_side_panel_springs_instead_of_jumping():
         assert win.side_panel.isVisible()
         assert win.side_panel.width() >= win.SIDE_PANEL_MIN_W
     finally:
+        win._fx._teardown()
         win.close()
+        win.deleteLater()
+        app.processEvents()
 
 
 def test_resize_veil_blur_snapshot_and_cleanup():
@@ -818,3 +825,125 @@ def test_alt_drag_caption_across_tracks_shifts_frozen_words():
     assert vm.blocks == [block]
     assert [(w.start, w.end) for w in block.words] == [(1.2, 1.5), (1.6, 1.9)]
     assert canvas.focused == [target]
+
+
+def test_video_preview_fullscreen_preserves_caption_and_style(tmp_path):
+    """Phím F bật/tắt toàn màn hình vẫn giữ phụ đề nổi và áp dụng đầy đủ font/màu/nền/vị trí từ Cài đặt."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QVBoxLayout
+    from src.core.system_settings import SystemSettings, SystemSettingsManager
+    from src.ui.components.system_settings_dialog import SystemSettingsDialog
+    from src.ui.components.video_preview import VideoPreviewWidget
+    from src.ui.main_window import AppWindow
+
+    app = _get_app()
+    mgr = SystemSettingsManager()
+    orig_path, orig_settings = mgr.config_path, mgr.settings
+    try:
+        mgr.config_path = str(tmp_path / "sys_cfg.json")
+        mgr.settings = SystemSettings()
+
+        # 1. Thiết lập style trong SystemSettingsDialog (tab Giao diện) & lưu
+        dlg = SystemSettingsDialog(start_page=0)
+        try:
+            dlg.cmb_pv_cap_weight.setCurrentIndex(max(0, dlg.cmb_pv_cap_weight.findData("bold")))
+            dlg.spin_pv_cap_size.setValue(150)
+            dlg.chk_pv_cap_italic.setChecked(True)
+            dlg._pv_cap_text_color = "#FFE600"
+            dlg._pv_cap_bg_color = "#112233"
+            dlg.spin_pv_cap_bg_opacity.setValue(75)
+            dlg.spin_pv_cap_bg_radius.setValue(12)
+            dlg.chk_pv_cap_outline.setChecked(True)
+            dlg.spin_pv_cap_outline_width.setValue(3)
+            dlg.cmb_pv_cap_pos.setCurrentIndex(max(0, dlg.cmb_pv_cap_pos.findData("top")))
+            dlg.spin_pv_cap_margin.setValue(10)
+            dlg._action_save()
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+            app.processEvents()
+
+        saved_style = mgr.get_preview_caption_style()
+        assert saved_style["font_weight"] == "bold"
+        assert saved_style["font_size_pct"] == 150
+        assert saved_style["italic"] is True
+        assert saved_style["text_color"] == "#FFE600"
+        assert saved_style["bg_color"] == "#112233"
+        assert saved_style["bg_opacity"] == 75
+        assert saved_style["outline_enabled"] is True
+        assert saved_style["position"] == "top"
+
+        # 2. Mở preview có video + phụ đề, bấm F bật toàn màn hình: phụ đề vẫn hiện & định vị ở top
+        host = QWidget()
+        lay = QVBoxLayout(host)
+        vp = VideoPreviewWidget(host)
+        lay.addWidget(vp)
+        vp.set_has_video(True, "lesson.mp4")
+        vp.set_subtitle_text("Hello students, let's check Activity 1!")
+        vp.set_caption_style(saved_style)
+        host.resize(640, 360)
+        host.show()
+        app.processEvents()
+        assert vp._sub_overlay.isVisible()
+
+        win = AppWindow()
+        try:
+            win.show_workspace()
+            win.resize(1100, 720)
+            win.show()
+            app.processEvents()
+            win.media_studio.video_preview.set_has_video(True, "lesson.mp4")
+            win.media_studio.video_preview.set_subtitle_text("Phụ đề trong toàn màn hình")
+            win.media_studio.video_preview.set_caption_style(saved_style)
+            _wait_until(lambda: win.media_studio.video_preview._sub_overlay.isVisible(), 1500)
+            assert win.media_studio.video_preview._sub_overlay.isVisible()
+
+            # Gửi phím F qua eventFilter để bật toàn màn hình
+            ev_f = QKeyEvent(QEvent.KeyPress, Qt.Key_F, Qt.NoModifier, "f")
+            assert win.eventFilter(win, ev_f) is True
+            app.processEvents()
+            pv = win.media_studio.video_preview
+            assert pv._is_fullscreen is True
+            assert pv._sub_overlay.isVisible()
+            assert bool(pv._sub_overlay.windowFlags() & Qt.WindowStaysOnTopHint)
+            assert pv._sub_overlay.parentWidget() is pv
+            # Vị trí top: phụ đề nằm ở nửa trên khung hình
+            assert pv._sub_overlay.geometry().center().y() < pv.mapToGlobal(pv.rect().center()).y()
+            assert pv._sub_overlay._font.italic() is True
+
+            # Tắt hiển thị phụ đề -> ẩn overlay; bật lại -> hiện lại
+            off_style = dict(saved_style)
+            off_style["enabled"] = False
+            pv.set_caption_style(off_style)
+            assert not pv._sub_overlay.isVisible()
+            pv.set_caption_style(saved_style)
+            assert pv._sub_overlay.isVisible()
+
+            # Bấm Esc thoát toàn màn hình -> trở lại nhúng bình thường và vẫn giữ phụ đề
+            ev_esc = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+            assert win.eventFilter(pv, ev_esc) is True
+            app.processEvents()
+            assert pv._is_fullscreen is False
+            assert pv._sub_overlay.isVisible()
+        finally:
+            if win.media_studio.video_preview._is_fullscreen:
+                win.media_studio.video_preview.toggle_fullscreen()
+            win.close()
+            win.deleteLater()
+            host.close()
+            host.deleteLater()
+            app.processEvents()
+    finally:
+        mgr.config_path = orig_path
+        mgr.settings = orig_settings
+
+
+def test_no_blocking_modal_dialogs_covers_all_confirm_dialog_methods():
+    """Mọi phương thức modal của ThemedConfirmDialog đều bị chặn tự động trong pytest để không treo chờ click tay."""
+    from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
+
+    for name in ("ask_confirm", "ask_save", "ask_info", "ask_warning", "ask_error", "ask_update"):
+        fn = getattr(ThemedConfirmDialog, name)
+        assert getattr(fn, "__func__", None) is not None or callable(fn)
+        assert fn.__code__.co_name == "_handler", name

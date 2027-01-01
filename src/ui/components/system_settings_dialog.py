@@ -3,10 +3,10 @@ from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
     QSpinBox, QDoubleSpinBox, QLineEdit, QFileDialog, QMessageBox, QFrame, QComboBox,
     QKeySequenceEdit, QListWidget, QListWidgetItem, QStackedWidget, QScrollArea,
-    QSizePolicy,
+    QSizePolicy, QColorDialog,
 )
-from PySide6.QtCore import Qt, QSize, QVariantAnimation, QEasingCurve
-from PySide6.QtGui import QKeySequence, QPainter, QPixmap
+from PySide6.QtCore import Qt, QRectF, QSize, QVariantAnimation, QEasingCurve
+from PySide6.QtGui import QColor, QFontDatabase, QFontMetricsF, QKeySequence, QLinearGradient, QPainter, QPixmap
 from src.ui import design_tokens as T
 from src.ui.icons import get_icon
 from src.ui.shortcut_engine import PowerToysKeySequenceEdit, ShortcutSearchEdit, normalize_sequence_code
@@ -16,10 +16,22 @@ from src.ui.components.model_download_button import ModelDownloadButton
 from src.ui.components.scrub_spinbox import ScrubSpinBox
 from src.ui.components.segmented_control import SegmentedControl
 from src.ui.components.update_controller import UpdateController
+from src.ui.components.video_preview import (
+    _SubtitleOverlay,
+    apply_caption_font_style,
+    normalize_preview_caption_style,
+    paint_styled_caption,
+)
 from src.ui.background import run_in_background
 from src.ui.panels.whisper_panel import EditableModelCombo
 from src.core.event_bus import event_bus
-from src.core.system_settings import SystemSettingsManager, DEFAULT_SHORTCUTS, DEFAULT_LOCAL_LLM_CONFIG, DEFAULT_TTS_CONFIG
+from src.core.system_settings import (
+    DEFAULT_LOCAL_LLM_CONFIG,
+    DEFAULT_PREVIEW_CAPTION_STYLE,
+    DEFAULT_SHORTCUTS,
+    DEFAULT_TTS_CONFIG,
+    SystemSettingsManager,
+)
 from src.core.version import APP_VERSION
 from src.processors.subtitle_translator import (
     BUILTIN_TRANSLATION_STYLES,
@@ -361,6 +373,71 @@ class _SmoothModeStack(QWidget):
             self._overlay.setGeometry(self.rect())
 
 
+class _CaptionStylePreview(QFrame):
+    """Khung xem trước trực tiếp kiểu phụ đề trên màn hình Video / Toàn màn hình."""
+
+    SAMPLE_TEXT = "Xin chào! Đây là phụ đề mẫu\nkhi xem video & Toàn màn hình (F)"
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("captionStylePreview")
+        self.setFixedHeight(124)
+        self._style = dict(DEFAULT_PREVIEW_CAPTION_STYLE)
+        self.setStyleSheet(
+            "QFrame#captionStylePreview { border: 1px solid @{outline_variant}; border-radius: 10px; background: #14161D; }"
+        )
+
+    def set_style(self, style: dict) -> None:
+        self._style = normalize_preview_caption_style(style)
+        self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        inner = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        grad = QLinearGradient(inner.topLeft(), inner.bottomRight())
+        grad.setColorAt(0.0, QColor("#171A24"))
+        grad.setColorAt(0.55, QColor("#1F2433"))
+        grad.setColorAt(1.0, QColor("#12141B"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(grad)
+        p.drawRoundedRect(inner, 9.0, 9.0)
+
+        if not self._style.get("enabled", True):
+            p.setPen(QColor(180, 185, 198, 170))
+            p.drawText(inner, Qt.AlignCenter, "Đã tắt hiển thị phụ đề trên khung xem")
+            p.end()
+            return
+
+        sim_h = max(240, int(inner.height() * 2.2))
+        font, pad_x, pad_y = apply_caption_font_style(self.font(), self._style, sim_h, is_fullscreen=False)
+        fm = QFontMetricsF(font)
+        max_w_ratio = max(0.40, min(0.95, int(self._style.get("max_width_pct", 78)) / 100.0))
+        max_text_w = max(60.0, inner.width() * max_w_ratio - 2.0 * pad_x)
+        lines = _SubtitleOverlay._wrap(self.SAMPLE_TEXT, fm, max_text_w)
+        line_h = fm.height()
+        outline_extra = (
+            float(max(1, min(6, int(self._style.get("outline_width", 2) or 2)))) * 2.0
+            if self._style.get("outline_enabled", False)
+            else 0.0
+        )
+        text_w = max(fm.horizontalAdvance(ln) for ln in lines) + outline_extra
+        box_w = min(inner.width() - 16.0, text_w + 2.0 * pad_x + 2.0)
+        box_h = min(inner.height() - 12.0, line_h * len(lines) + 2.0 * pad_y + outline_extra * 0.5 + 1.0)
+        bx = inner.center().x() - box_w / 2.0
+        margin_px = max(6.0, inner.height() * (max(2, min(30, int(self._style.get("margin_v_pct", 6)))) / 100.0))
+        pos = str(self._style.get("position", "bottom") or "bottom")
+        if pos == "top":
+            by = inner.top() + margin_px
+        elif pos == "middle":
+            by = inner.center().y() - box_h / 2.0
+        else:
+            by = inner.bottom() - margin_px - box_h
+        paint_styled_caption(p, QRectF(bx, by, box_w, box_h), lines, font, pad_y, self._style)
+        p.end()
+
+
 class SystemSettingsDialog(QDialog):
     """
     Cài đặt hệ thống theo mẫu Settings của pyqt6-ui-designer: điều hướng dọc bên trái, mỗi trang là các khối
@@ -660,8 +737,234 @@ class SystemSettingsDialog(QDialog):
             ),
         ])
 
+        lbl_cap_sec = QLabel("Phụ đề trên khung xem & Toàn màn hình (F)")
+        lbl_cap_sec.setObjectName("settingsGroupTitle")
+        lay.addWidget(lbl_cap_sec)
+        self._pv_caption_preview = _CaptionStylePreview(page)
+        lay.addWidget(self._pv_caption_preview)
+        lay.addSpacing(T.SPACING_XS)
+
+        self.chk_pv_cap_enabled = AppleSwitch()
+        self.cmb_pv_cap_font = QComboBox()
+        self.cmb_pv_cap_font.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_pv_cap_font.setMinimumContentsLength(10)
+        self.cmb_pv_cap_font.addItem("Mặc định hệ thống", "")
+        for fam in QFontDatabase.families():
+            self.cmb_pv_cap_font.addItem(fam, fam)
+
+        self.spin_pv_cap_size = ScrubSpinBox()
+        self.spin_pv_cap_size.setRange(60, 220)
+        self.spin_pv_cap_size.setSingleStep(5)
+        self.spin_pv_cap_size.setSuffix(" %")
+
+        self.cmb_pv_cap_weight = QComboBox()
+        self.cmb_pv_cap_weight.addItem("Thường (Regular)", "normal")
+        self.cmb_pv_cap_weight.addItem("Vừa (Medium)", "medium")
+        self.cmb_pv_cap_weight.addItem("Bán đậm (Mặc định)", "semibold")
+        self.cmb_pv_cap_weight.addItem("Đậm (Bold)", "bold")
+
+        self.chk_pv_cap_italic = AppleSwitch()
+
+        self.btn_pv_cap_text_color = QPushButton("#FFFFFF")
+        self._pv_cap_text_color = "#FFFFFF"
+        self.btn_pv_cap_text_color.clicked.connect(lambda: self._pick_pv_caption_color("text"))
+
+        self.spin_pv_cap_text_opacity = ScrubSpinBox()
+        self.spin_pv_cap_text_opacity.setRange(20, 100)
+        self.spin_pv_cap_text_opacity.setSingleStep(5)
+        self.spin_pv_cap_text_opacity.setSuffix(" %")
+
+        self.chk_pv_cap_bg = AppleSwitch()
+        self.btn_pv_cap_bg_color = QPushButton("#0C0C10")
+        self._pv_cap_bg_color = "#0C0C10"
+        self.btn_pv_cap_bg_color.clicked.connect(lambda: self._pick_pv_caption_color("bg"))
+
+        self.spin_pv_cap_bg_opacity = ScrubSpinBox()
+        self.spin_pv_cap_bg_opacity.setRange(0, 100)
+        self.spin_pv_cap_bg_opacity.setSingleStep(5)
+        self.spin_pv_cap_bg_opacity.setSuffix(" %")
+
+        self.spin_pv_cap_bg_radius = ScrubSpinBox()
+        self.spin_pv_cap_bg_radius.setRange(0, 24)
+        self.spin_pv_cap_bg_radius.setSuffix(" px")
+
+        self.chk_pv_cap_outline = AppleSwitch()
+        self.btn_pv_cap_outline_color = QPushButton("#000000")
+        self._pv_cap_outline_color = "#000000"
+        self.btn_pv_cap_outline_color.clicked.connect(lambda: self._pick_pv_caption_color("outline"))
+
+        self.spin_pv_cap_outline_width = ScrubSpinBox()
+        self.spin_pv_cap_outline_width.setRange(1, 6)
+        self.spin_pv_cap_outline_width.setSuffix(" px")
+
+        self.chk_pv_cap_shadow = AppleSwitch()
+
+        self.cmb_pv_cap_pos = QComboBox()
+        self.cmb_pv_cap_pos.addItem("Dưới cùng", "bottom")
+        self.cmb_pv_cap_pos.addItem("Giữa màn hình", "middle")
+        self.cmb_pv_cap_pos.addItem("Trên cùng", "top")
+
+        self.spin_pv_cap_margin = ScrubSpinBox()
+        self.spin_pv_cap_margin.setRange(2, 30)
+        self.spin_pv_cap_margin.setSuffix(" %")
+
+        self.spin_pv_cap_width = ScrubSpinBox()
+        self.spin_pv_cap_width.setRange(40, 95)
+        self.spin_pv_cap_width.setSingleStep(2)
+        self.spin_pv_cap_width.setSuffix(" %")
+
+        self.btn_pv_cap_reset = QPushButton("Đặt lại kiểu mặc định")
+        self.btn_pv_cap_reset.clicked.connect(self._reset_pv_caption_style)
+
+        self._add_group(lay, "", [
+            self._row("Phông chữ", "Chọn phông chữ hiển thị trên khung xem và toàn màn hình.", self.cmb_pv_cap_font),
+            self._row("Cỡ chữ (%)", "Tỉ lệ phóng to / thu nhỏ chữ theo kích thước video.", self.spin_pv_cap_size),
+            self._row("Độ đậm chữ", "Độ dày nét chữ phụ đề.", self.cmb_pv_cap_weight),
+            self._row("Màu chữ", "Bấm để chọn màu chữ phụ đề.", self.btn_pv_cap_text_color),
+            self._row("Độ mờ chữ (%)", "Độ đậm/trong suốt của chữ (20–100%).", self.spin_pv_cap_text_opacity),
+            self._row("Màu nền hộp", "Bấm để chọn màu khung nền phía sau phụ đề.", self.btn_pv_cap_bg_color),
+            self._row("Độ mờ nền (%)", "Độ mờ của khung nền (0% = trong suốt hoàn toàn).", self.spin_pv_cap_bg_opacity),
+            self._row("Bo góc nền", "Độ bo tròn bốn góc của khung nền phụ đề.", self.spin_pv_cap_bg_radius),
+            self._row("Màu viền chữ", "Màu đường viền bao quanh nét chữ.", self.btn_pv_cap_outline_color),
+            self._row("Độ dày viền chữ", "Độ dày đường viền (1–6 px) khi bật Viền chữ.", self.spin_pv_cap_outline_width),
+            self._row("Vị trí hiển thị", "Đặt phụ đề ở dưới cùng, giữa, hoặc trên cùng video.", self.cmb_pv_cap_pos),
+            self._row("Khoảng cách mép (%)", "Khoảng lề so với cạnh trên/dưới vùng video.", self.spin_pv_cap_margin),
+            self._row("Chiều rộng tối đa (%)", "Giới hạn bề ngang hộp phụ đề trước khi tự xuống dòng.", self.spin_pv_cap_width),
+            self._row("Hiện phụ đề trên khung xem", "Bật hoặc tắt lớp phụ đề nổi khi xem thường và toàn màn hình.", self.chk_pv_cap_enabled),
+            self._row("Chữ nghiêng", "Bật kiểu chữ in nghiêng cho phụ đề.", self.chk_pv_cap_italic),
+            self._row("Nền hộp phụ đề", "Bật/tắt khung nền bo góc phía sau chữ.", self.chk_pv_cap_bg),
+            self._row("Viền chữ (Outline)", "Thêm đường viền quanh chữ để dễ đọc khi tắt nền.", self.chk_pv_cap_outline),
+            self._row("Đổ bóng chữ", "Thêm bóng đổ nhẹ tăng độ tương phản trên nền sáng.", self.chk_pv_cap_shadow),
+            self._row("Kiểu phụ đề mặc định", "Khôi phục toàn bộ thông số hiển thị phụ đề về ban đầu.", self.btn_pv_cap_reset),
+        ])
+
+        for sig in (
+            self.chk_pv_cap_enabled.toggled,
+            self.cmb_pv_cap_font.currentIndexChanged,
+            self.spin_pv_cap_size.valueChanged,
+            self.cmb_pv_cap_weight.currentIndexChanged,
+            self.chk_pv_cap_italic.toggled,
+            self.spin_pv_cap_text_opacity.valueChanged,
+            self.chk_pv_cap_bg.toggled,
+            self.spin_pv_cap_bg_opacity.valueChanged,
+            self.spin_pv_cap_bg_radius.valueChanged,
+            self.chk_pv_cap_outline.toggled,
+            self.spin_pv_cap_outline_width.valueChanged,
+            self.chk_pv_cap_shadow.toggled,
+            self.cmb_pv_cap_pos.currentIndexChanged,
+            self.spin_pv_cap_margin.valueChanged,
+            self.spin_pv_cap_width.valueChanged,
+        ):
+            sig.connect(self._update_pv_caption_preview)
+
         lay.addStretch(1)
         return page
+
+    @staticmethod
+    def _set_color_button(btn: QPushButton, hex_color: str) -> None:
+        pix = QPixmap(14, 14)
+        pix.fill(QColor(hex_color))
+        btn.setIcon(pix)
+        btn.setIconSize(QSize(14, 14))
+        btn.setText(hex_color.upper())
+
+    def _pick_pv_caption_color(self, target: str) -> None:
+        cur = {
+            "text": self._pv_cap_text_color,
+            "bg": self._pv_cap_bg_color,
+            "outline": self._pv_cap_outline_color,
+        }[target]
+        chosen = QColorDialog.getColor(QColor(cur), self, "Chọn màu phụ đề")
+        if not chosen.isValid():
+            return
+        hex_val = chosen.name().upper()
+        if target == "text":
+            self._pv_cap_text_color = hex_val
+            self._set_color_button(self.btn_pv_cap_text_color, hex_val)
+        elif target == "bg":
+            self._pv_cap_bg_color = hex_val
+            self._set_color_button(self.btn_pv_cap_bg_color, hex_val)
+        else:
+            self._pv_cap_outline_color = hex_val
+            self._set_color_button(self.btn_pv_cap_outline_color, hex_val)
+        self._update_pv_caption_preview()
+
+    def _collect_pv_caption_style(self) -> dict:
+        return self.manager._coerce("preview_caption_style", {
+            "enabled": self.chk_pv_cap_enabled.isChecked(),
+            "font_family": str(self.cmb_pv_cap_font.currentData() or ""),
+            "font_size_pct": int(self.spin_pv_cap_size.value()),
+            "font_weight": str(self.cmb_pv_cap_weight.currentData() or "semibold"),
+            "italic": self.chk_pv_cap_italic.isChecked(),
+            "text_color": self._pv_cap_text_color,
+            "text_opacity": int(self.spin_pv_cap_text_opacity.value()),
+            "bg_enabled": self.chk_pv_cap_bg.isChecked(),
+            "bg_color": self._pv_cap_bg_color,
+            "bg_opacity": int(self.spin_pv_cap_bg_opacity.value()),
+            "bg_radius": int(self.spin_pv_cap_bg_radius.value()),
+            "outline_enabled": self.chk_pv_cap_outline.isChecked(),
+            "outline_color": self._pv_cap_outline_color,
+            "outline_width": int(self.spin_pv_cap_outline_width.value()),
+            "shadow_enabled": self.chk_pv_cap_shadow.isChecked(),
+            "position": str(self.cmb_pv_cap_pos.currentData() or "bottom"),
+            "margin_v_pct": int(self.spin_pv_cap_margin.value()),
+            "max_width_pct": int(self.spin_pv_cap_width.value()),
+        })
+
+    def _apply_pv_caption_values(self, st: dict) -> None:
+        st = self.manager._coerce("preview_caption_style", st)
+        widgets = (
+            self.chk_pv_cap_enabled, self.cmb_pv_cap_font, self.spin_pv_cap_size,
+            self.cmb_pv_cap_weight, self.chk_pv_cap_italic, self.spin_pv_cap_text_opacity,
+            self.chk_pv_cap_bg, self.spin_pv_cap_bg_opacity, self.spin_pv_cap_bg_radius,
+            self.chk_pv_cap_outline, self.spin_pv_cap_outline_width, self.chk_pv_cap_shadow,
+            self.cmb_pv_cap_pos, self.spin_pv_cap_margin, self.spin_pv_cap_width,
+        )
+        for w in widgets:
+            w.blockSignals(True)
+        try:
+            self.chk_pv_cap_enabled.setChecked(bool(st["enabled"]))
+            f_idx = self.cmb_pv_cap_font.findData(st["font_family"])
+            self.cmb_pv_cap_font.setCurrentIndex(max(0, f_idx))
+            self.spin_pv_cap_size.setValue(int(st["font_size_pct"]))
+            self.cmb_pv_cap_weight.setCurrentIndex(max(0, self.cmb_pv_cap_weight.findData(st["font_weight"])))
+            self.chk_pv_cap_italic.setChecked(bool(st["italic"]))
+            self._pv_cap_text_color = str(st["text_color"])
+            self._set_color_button(self.btn_pv_cap_text_color, self._pv_cap_text_color)
+            self.spin_pv_cap_text_opacity.setValue(int(st["text_opacity"]))
+            self.chk_pv_cap_bg.setChecked(bool(st["bg_enabled"]))
+            self._pv_cap_bg_color = str(st["bg_color"])
+            self._set_color_button(self.btn_pv_cap_bg_color, self._pv_cap_bg_color)
+            self.spin_pv_cap_bg_opacity.setValue(int(st["bg_opacity"]))
+            self.spin_pv_cap_bg_radius.setValue(int(st["bg_radius"]))
+            self.chk_pv_cap_outline.setChecked(bool(st["outline_enabled"]))
+            self._pv_cap_outline_color = str(st["outline_color"])
+            self._set_color_button(self.btn_pv_cap_outline_color, self._pv_cap_outline_color)
+            self.spin_pv_cap_outline_width.setValue(int(st["outline_width"]))
+            self.chk_pv_cap_shadow.setChecked(bool(st["shadow_enabled"]))
+            self.cmb_pv_cap_pos.setCurrentIndex(max(0, self.cmb_pv_cap_pos.findData(st["position"])))
+            self.spin_pv_cap_margin.setValue(int(st["margin_v_pct"]))
+            self.spin_pv_cap_width.setValue(int(st["max_width_pct"]))
+        finally:
+            for w in widgets:
+                w.blockSignals(False)
+        self._update_pv_caption_preview()
+
+    def _update_pv_caption_preview(self) -> None:
+        if not hasattr(self, "_pv_caption_preview"):
+            return
+        bg_on = self.chk_pv_cap_bg.isChecked()
+        self.btn_pv_cap_bg_color.setEnabled(bg_on)
+        self.spin_pv_cap_bg_opacity.setEnabled(bg_on)
+        self.spin_pv_cap_bg_radius.setEnabled(bg_on)
+        out_on = self.chk_pv_cap_outline.isChecked()
+        self.btn_pv_cap_outline_color.setEnabled(out_on)
+        self.spin_pv_cap_outline_width.setEnabled(out_on)
+        self.spin_pv_cap_margin.setEnabled(str(self.cmb_pv_cap_pos.currentData() or "bottom") != "middle")
+        self._pv_caption_preview.set_style(self._collect_pv_caption_style())
+
+    def _reset_pv_caption_style(self) -> None:
+        self._apply_pv_caption_values(dict(DEFAULT_PREVIEW_CAPTION_STYLE))
 
     def _page_ai(self) -> QWidget:
         """Trang Cấu hình AI: tách riêng từng loại model (STT, VAD, Aligner/MMS, LLM)."""
@@ -2340,6 +2643,7 @@ class SystemSettingsDialog(QDialog):
         if idx == 0:
             self.chk_show_clip_names.setChecked(getattr(cfg, "show_clip_names_on_waveform", True))
             self.chk_show_info_toasts.setChecked(getattr(cfg, "show_info_toasts", False))
+            self._apply_pv_caption_values(self.manager.get_preview_caption_style())
         elif idx == AI_PAGE_INDEX:
             if hasattr(self, "chk_ai_mms_enabled"):
                 rc = self.manager.get_rechunk_config(has_audio=True, vad_available=True, mms_available=True)
@@ -2647,6 +2951,7 @@ class SystemSettingsDialog(QDialog):
         if self._page_built[0]:
             cfg.show_clip_names_on_waveform = self.chk_show_clip_names.isChecked()
             cfg.show_info_toasts = self.chk_show_info_toasts.isChecked()
+            cfg.preview_caption_style = self._collect_pv_caption_style()
         if self._page_built[AI_PAGE_INDEX]:
             vad_payload = self.manager._coerce("stt_vad_config", self._collect_ai_vad_payload())
             cfg.stt_vad_config = vad_payload

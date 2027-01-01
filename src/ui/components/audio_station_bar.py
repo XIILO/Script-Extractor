@@ -330,6 +330,12 @@ class AudioStationBar(QFrame):
 
         ctrl_bar.addWidget(self.btn_zoom_out)
         ctrl_bar.addWidget(self.btn_zoom_in)
+        ctrl_bar.addSpacing(4)
+        self.btn_fullscreen = QPushButton()
+        self.btn_fullscreen.setIcon(get_icon("fullscreen", "#48484a", 14))
+        self.btn_fullscreen.setFixedSize(28, 28)
+        self.btn_fullscreen.setToolTip("Toàn màn hình khung xem (F / F11)")
+        ctrl_bar.addWidget(self.btn_fullscreen)
         ctrl_bar.addStretch(1)
 
         self.lbl_wave_status = QLabel("", self.toolbox_card)

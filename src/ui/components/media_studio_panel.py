@@ -111,8 +111,19 @@ class MediaStudioPanel(QFrame):
         self.audio_station.caption_dropped.connect(self.caption_dropped.emit)
         self.audio_station.caption_track_focused.connect(self.caption_track_focused.emit)
         self.video_preview.files_dropped.connect(self.preview_files_dropped.emit)
+        if hasattr(self.audio_station, "btn_fullscreen"):
+            self.audio_station.btn_fullscreen.clicked.connect(self.video_preview.toggle_fullscreen)
+            self.video_preview.fullscreen_changed.connect(self._sync_fullscreen_button)
         if timeline_canvas:
             timeline_canvas.track_state_changed.connect(self._refresh_subtitle_preview_visibility)
+
+    def _sync_fullscreen_button(self, is_fullscreen: bool):
+        btn = getattr(self.audio_station, "btn_fullscreen", None)
+        if btn is None:
+            return
+        from src.ui.icons import get_icon
+        btn.setIcon(get_icon("fullscreen_exit" if is_fullscreen else "fullscreen", "#48484a", 14))
+        btn.setToolTip("Thoát toàn màn hình (F / Esc)" if is_fullscreen else "Toàn màn hình khung xem (F / F11)")
 
     def _on_timeline_layout_changed(self, *_args):
         # Cache khoảng clip đang phát đã cũ sau khi clip đổi chỗ

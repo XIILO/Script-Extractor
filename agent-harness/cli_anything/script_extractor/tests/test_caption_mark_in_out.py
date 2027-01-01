@@ -603,3 +603,68 @@ def test_narrow_caption_block_always_renders_cut_preview_divider():
         canvas.deleteLater()
         app.processEvents()
 
+
+def test_snapped_caption_transition_keeps_baseline_and_single_line_wrapping():
+    """Chuyển giao giữa các caption snap nhau không được ép ngắt dòng sai hay làm nhảy trục dọc trên preview."""
+    from src.ui.components.media_studio_panel import MediaStudioPanel
+    from src.ui.components.video_preview import VideoPreviewWidget
+
+    app = _get_app()
+    vp = VideoPreviewWidget()
+    studio = MediaStudioPanel()
+    try:
+        vp.resize(800, 450)
+        vp.show()
+        app.processEvents()
+
+        # 1. Trạng thái không có video / âm thanh (_subtitle_label): câu 1 dòng dài vừa khung không bị bẻ thành 2 dòng
+        rects_nonvideo = []
+        for t in ("Hi", "Đây là một câu phụ đề dài hơn khá nhiều", "Ngắn"):
+            vp.set_subtitle_text(t)
+            app.processEvents()
+            assert vp._subtitle_label.isVisible()
+            rects_nonvideo.append(vp._subtitle_label.geometry())
+
+        assert rects_nonvideo[1].width() > rects_nonvideo[0].width()
+        assert rects_nonvideo[0].y() == rects_nonvideo[1].y() == rects_nonvideo[2].y()
+        assert rects_nonvideo[0].height() == rects_nonvideo[1].height() == rects_nonvideo[2].height()
+
+        vp.set_subtitle_text("Dòng một\nDòng hai")
+        app.processEvents()
+        two_line = vp._subtitle_label.geometry()
+        assert abs(two_line.bottom() - rects_nonvideo[0].bottom()) <= 1
+
+        # 2. Trạng thái video GPU (_SubtitleOverlay) qua MediaStudioPanel với các caption snap sát nhau
+        studio.resize(800, 450)
+        studio.video_preview.set_has_video(True, "snap_demo.mp4")
+        studio.show()
+        studio.set_subtitle_blocks([
+            (0, 1000, "Hi"),
+            (1000, 2000, "Đây là một câu phụ đề dài hơn khá nhiều"),
+            (2000, 3000, "Ngắn"),
+        ])
+        app.processEvents()
+
+        video_rects = []
+        for ms, expected in (
+            (500, "Hi"),
+            (999, "Hi"),
+            (1000, "Đây là một câu phụ đề dài hơn khá nhiều"),
+            (1999, "Đây là một câu phụ đề dài hơn khá nhiều"),
+            (2000, "Ngắn"),
+        ):
+            studio.seek(ms)
+            app.processEvents()
+            assert studio.video_preview._current_text == expected
+            assert studio.video_preview._sub_overlay.isVisible()
+            video_rects.append(studio.video_preview._sub_overlay.geometry())
+
+        assert all(r.y() == video_rects[0].y() and r.height() == video_rects[0].height() for r in video_rects)
+    finally:
+        vp.close()
+        vp.deleteLater()
+        studio.close()
+        studio.deleteLater()
+        app.processEvents()
+
+

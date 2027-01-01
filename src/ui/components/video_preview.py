@@ -3,28 +3,144 @@ import os
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
+    QMenu,
     QStackedLayout,
     QWidget,
 )
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QRect, QRectF, QSize, QTimer
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QTextOption
+from PySide6.QtCore import Qt, Signal, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QTextOption
 from src.core.logger import logger
+from src.core.system_settings import DEFAULT_PREVIEW_CAPTION_STYLE, SystemSettingsManager
 from src.ui.components.resize_veil import (
     DWM_APPLY_DELAY_MS,
     DWM_RELEASE_FADE_MS,
     DwmSurfaceGuard,
     ResizeVeil,
 )
+from src.ui.icons import get_icon
 from src.ui.theme_manager import theme
+
+_FONT_WEIGHT_MAP = {
+    "normal": QFont.Weight.Normal,
+    "medium": QFont.Weight.Medium,
+    "semibold": QFont.Weight.DemiBold,
+    "bold": QFont.Weight.Bold,
+}
+
+
+def normalize_preview_caption_style(style: dict | None) -> dict:
+    """Chuẩn hoá dict cấu hình hiển thị phụ đề trên khung xem & toàn màn hình."""
+    return SystemSettingsManager._coerce("preview_caption_style", style if isinstance(style, dict) else {})
+
+
+def apply_caption_font_style(font: QFont, style: dict, video_h: int, *, is_fullscreen: bool = False) -> tuple[QFont, float, float]:
+    """Tính QFont + (pad_x, pad_y) từ cấu hình người dùng và chiều cao vùng hình."""
+    out = QFont(font)
+    family = str(style.get("font_family", "") or "").strip()
+    if family:
+        out.setFamily(family)
+    out.setWeight(_FONT_WEIGHT_MAP.get(str(style.get("font_weight", "semibold")), QFont.Weight.DemiBold))
+    out.setItalic(bool(style.get("italic", False)))
+    max_base = 52.0 if is_fullscreen else 22.0
+    base_px = max(11.0, min(max_base, float(max(40, video_h)) * 0.032))
+    pct = max(60, min(220, int(style.get("font_size_pct", 100) or 100)))
+    px = max(9.0, min(96.0, base_px * (pct / 100.0)))
+    out.setPixelSize(int(round(px)))
+    pad_x = round(px * 0.65)
+    pad_y = round(px * 0.25)
+    return out, float(pad_x), float(pad_y)
+
+
+def caption_bg_qcolor(style: dict) -> QColor:
+    if not style.get("bg_enabled", True):
+        return QColor(0, 0, 0, 0)
+    col = QColor(str(style.get("bg_color", "#0C0C10") or "#0C0C10"))
+    if not col.isValid():
+        col = QColor("#0C0C10")
+    op = max(0, min(100, int(style.get("bg_opacity", 55) or 0)))
+    col.setAlpha(int(round(op * 255.0 / 100.0)))
+    return col
+
+
+def caption_fg_qcolor(style: dict) -> QColor:
+    col = QColor(str(style.get("text_color", "#FFFFFF") or "#FFFFFF"))
+    if not col.isValid():
+        col = QColor("#FFFFFF")
+    op = max(20, min(100, int(style.get("text_opacity", 96) or 96)))
+    col.setAlpha(int(round(op * 255.0 / 100.0)))
+    return col
+
+
+def paint_styled_caption(
+    p: QPainter,
+    box_rect: QRectF,
+    lines: list[str],
+    font: QFont,
+    pad_y: float,
+    style: dict,
+) -> None:
+    """Hàm vẽ phụ đề dùng chung giữa _SubtitleOverlay (Preview/Fullscreen) và khung xem thử trong Cài đặt."""
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.TextAntialiasing, True)
+
+    bg_col = caption_bg_qcolor(style)
+    if bg_col.alpha() > 0:
+        r = box_rect.adjusted(0.5, 0.5, -0.5, -0.5)
+        raw_radius = float(max(0, int(style.get("bg_radius", 6) or 0)))
+        radius = min(raw_radius, r.height() / 2.0)
+        bg = QPainterPath()
+        bg.addRoundedRect(r, radius, radius)
+        p.fillPath(bg, bg_col)
+
+    p.setFont(font)
+    fm = QFontMetricsF(font)
+    line_h = fm.height()
+    fg = caption_fg_qcolor(style)
+    use_shadow = bool(style.get("shadow_enabled", True))
+    use_outline = bool(style.get("outline_enabled", False))
+    outline_w = max(1, min(6, int(style.get("outline_width", 2) or 2)))
+    outline_col = QColor(str(style.get("outline_color", "#000000") or "#000000"))
+    if not outline_col.isValid():
+        outline_col = QColor("#000000")
+    outline_col.setAlpha(fg.alpha())
+
+    y = box_rect.top() + pad_y
+    if use_outline:
+        ascent = fm.ascent()
+        pen_outline = QPen(outline_col, float(outline_w) * 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        for ln in lines:
+            txt_w = fm.horizontalAdvance(ln)
+            tx = box_rect.left() + (box_rect.width() - txt_w) / 2.0
+            baseline = y + ascent + (line_h - (ascent + fm.descent())) / 2.0
+            if use_shadow:
+                sp = QPainterPath()
+                sp.addText(QPointF(tx, baseline + 1.5), font, ln)
+                p.fillPath(sp, QColor(0, 0, 0, min(170, fg.alpha())))
+            path = QPainterPath()
+            path.addText(QPointF(tx, baseline), font, ln)
+            p.strokePath(path, pen_outline)
+            p.fillPath(path, fg)
+            y += line_h
+    else:
+        opt = QTextOption(Qt.AlignHCenter | Qt.AlignVCenter)
+        opt.setWrapMode(QTextOption.NoWrap)
+        shadow = QColor(0, 0, 0, min(170, fg.alpha()))
+        for ln in lines:
+            row = QRectF(box_rect.left(), y, box_rect.width(), line_h)
+            if use_shadow:
+                p.setPen(shadow)
+                p.drawText(row.translated(0, 1), ln, opt)
+            p.setPen(fg)
+            p.drawText(row, ln, opt)
+            y += line_h
 
 
 class _SubtitleOverlay(QWidget):
     """
-    Phụ đề nổi trên Video Preview. QVideoWidget là bề mặt GPU vẽ đè mọi widget con cùng cấp, nên lớp này là cửa sổ
-    Tool trong suốt (owned bởi cửa sổ chính): luôn nằm trên video, không nhận chuột/focus, thu nhỏ theo cửa sổ chính.
-    Kiểu chữ: cỡ chữ theo chiều cao vùng hình, nền tối mờ bo góc nhẹ, chữ trắng có bóng mảnh.
+    Phụ đề nổi trên Video Preview & Toàn màn hình. QVideoWidget là bề mặt GPU vẽ đè mọi widget con cùng cấp,
+    nên lớp này là cửa sổ Tool trong suốt (owned bởi cửa sổ đỉnh hiện tại): luôn nằm trên video, không nhận chuột/focus.
     """
 
     MAX_WIDTH_RATIO = 0.78
@@ -32,49 +148,113 @@ class _SubtitleOverlay(QWidget):
     BG_COLOR = QColor(12, 12, 16, 135)
 
     def __init__(self, owner: QWidget):
-        super().__init__(owner, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowTransparentForInput
-                         | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        super().__init__(owner, self._tool_flags(is_fullscreen=False))
+        self._apply_transparent_attrs()
         self._text = ""
+        self._style = dict(DEFAULT_PREVIEW_CAPTION_STYLE)
+        self._is_fullscreen = False
         self._font = QFont(self.font())
-        self._font.setWeight(QFont.Weight.Medium)
+        self._font.setWeight(QFont.Weight.DemiBold)
         self._pad_x = 10.0
         self._pad_y = 4.0
         self._lines: list[str] = []
 
-    def set_text(self, text: str):
-        self._text = text
+    @staticmethod
+    def _tool_flags(*, is_fullscreen: bool):
+        flags = (
+            Qt.Tool
+            | Qt.FramelessWindowHint
+            | Qt.WindowTransparentForInput
+            | Qt.WindowDoesNotAcceptFocus
+            | Qt.NoDropShadowWindowHint
+        )
+        if is_fullscreen:
+            flags |= Qt.WindowStaysOnTopHint
+        return flags
+
+    def _apply_transparent_attrs(self) -> None:
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def sync_owner_window(self, owner: QWidget, *, is_fullscreen: bool) -> None:
+        """Gắn lại cửa sổ Tool với HWND đỉnh mới sau khi đổi chế độ toàn màn hình / cửa sổ thường."""
+        self._is_fullscreen = bool(is_fullscreen)
+        target_flags = self._tool_flags(is_fullscreen=self._is_fullscreen)
+        if self.parentWidget() is not owner or self.windowFlags() != target_flags:
+            was_vis = self.isVisible()
+            self.setParent(owner, target_flags)
+            self._apply_transparent_attrs()
+            if was_vis:
+                self.show()
+
+    def set_style(self, style: dict) -> None:
+        self._style = normalize_preview_caption_style(style)
+        self.BG_COLOR = caption_bg_qcolor(self._style)
+        self.MAX_WIDTH_RATIO = max(0.40, min(0.95, int(self._style.get("max_width_pct", 78)) / 100.0))
+        self.BOTTOM_MARGIN_RATIO = max(0.02, min(0.30, int(self._style.get("margin_v_pct", 6)) / 100.0))
         self.update()
 
-    def place(self, video_rect_global: QRect):
-        """Đặt khối chữ ở đáy vùng hình thật (đã trừ viền đen letterbox), căn giữa."""
-        if not self._text or video_rect_global.width() < 40 or video_rect_global.height() < 40:
+    def set_text(self, text: str):
+        self._text = text
+        if self.isVisible():
+            self.update()
+
+    def place(self, video_rect_global: QRect, text: str | None = None):
+        """Đặt khối chữ trên vùng hình thật (đã trừ viền đen letterbox), căn giữa theo vị trí đã chọn."""
+        if text is not None:
+            self._text = text
+        if not self._style.get("enabled", True) or not self._text or video_rect_global.width() < 40 or video_rect_global.height() < 40:
             self.hide()
             return
         vh = video_rect_global.height()
         self._scale_to(vh)
         fm = QFontMetricsF(self._font)
-        max_text_w = video_rect_global.width() * self.MAX_WIDTH_RATIO - 2 * self._pad_x
+        max_w_ratio = max(0.40, min(0.95, int(self._style.get("max_width_pct", 78)) / 100.0))
+        max_text_w = max(40.0, video_rect_global.width() * max_w_ratio - 2 * self._pad_x)
         self._lines = self._wrap(self._text, fm, max_text_w)
         line_h = fm.height()
-        text_w = max(fm.horizontalAdvance(ln) for ln in self._lines)
+        outline_extra = (
+            float(max(1, min(6, int(self._style.get("outline_width", 2) or 2)))) * 2.0
+            if self._style.get("outline_enabled", False)
+            else 0.0
+        )
+        text_w = max(fm.horizontalAdvance(ln) for ln in self._lines) + outline_extra
         box_w = int(text_w + 2 * self._pad_x + 2)
-        box_h = int(line_h * len(self._lines) + 2 * self._pad_y + 1)
+        box_h = int(line_h * len(self._lines) + 2 * self._pad_y + outline_extra * 0.5 + 1)
         x = video_rect_global.center().x() - box_w // 2
-        y = video_rect_global.bottom() - int(vh * self.BOTTOM_MARGIN_RATIO) - box_h
-        self.setGeometry(x, y, box_w, box_h)
-        if not self.isVisible():
+        margin_px = int(vh * (max(2, min(30, int(self._style.get("margin_v_pct", 6)))) / 100.0))
+        pos = str(self._style.get("position", "bottom") or "bottom")
+        if pos == "top":
+            y = video_rect_global.top() + margin_px
+        elif pos == "middle":
+            y = video_rect_global.center().y() - box_h // 2
+        else:
+            y = video_rect_global.bottom() - margin_px - box_h
+        target = QRect(x, y, box_w, box_h)
+        if self.isVisible():
+            if self.geometry() != target:
+                self.setUpdatesEnabled(False)
+                try:
+                    self.setGeometry(target)
+                finally:
+                    self.setUpdatesEnabled(True)
+            self.raise_()
+            self.repaint()
+        else:
+            self.setGeometry(target)
             self.show()
-        self.update()
+            self.raise_()
+            self.repaint()
 
     def _scale_to(self, video_h: int):
-        """Cỡ chữ và đệm theo chiều cao vùng hình."""
-        px = max(11.0, min(22.0, video_h * 0.032))
-        self._font.setPixelSize(int(round(px)))
-        self._pad_x = round(px * 0.65)
-        self._pad_y = round(px * 0.25)
+        """Cỡ chữ và đệm theo chiều cao vùng hình và tuỳ chọn người dùng."""
+        self._font, self._pad_x, self._pad_y = apply_caption_font_style(
+            self.font(),
+            self._style,
+            video_h,
+            is_fullscreen=self._is_fullscreen,
+        )
 
     @staticmethod
     def _wrap(text: str, fm: QFontMetricsF, max_w: float) -> list[str]:
@@ -93,31 +273,10 @@ class _SubtitleOverlay(QWidget):
         return lines or [""]
 
     def paintEvent(self, event):
-        if not self._text:
+        if not self._text or not self._style.get("enabled", True):
             return
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        p.setRenderHint(QPainter.TextAntialiasing, True)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        radius = min(6.0, r.height() / 4.0)
-        bg = QPainterPath()
-        bg.addRoundedRect(r, radius, radius)
-        p.fillPath(bg, self.BG_COLOR)
-        p.setFont(self._font)
-        fm = QFontMetricsF(self._font)
-        line_h = fm.height()
-        opt = QTextOption(Qt.AlignHCenter | Qt.AlignVCenter)
-        opt.setWrapMode(QTextOption.NoWrap)
-        y = self._pad_y
-        shadow = QColor(0, 0, 0, 170)
-        fg = QColor(255, 255, 255, 240)
-        for ln in self._lines:
-            row = QRectF(0, y, r.width(), line_h)
-            p.setPen(shadow)
-            p.drawText(row.translated(0, 1), ln, opt)
-            p.setPen(fg)
-            p.drawText(row, ln, opt)
-            y += line_h
+        paint_styled_caption(p, QRectF(self.rect()), self._lines, self._font, self._pad_y, self._style)
         p.end()
 
 
@@ -125,20 +284,29 @@ class VideoPreviewWidget(QWidget):
     """
     Khung Xem Trước Video Studio (Direct3D 11 / RHI GPU QVideoWidget):
     - Video được QMediaPlayer đẩy trực tiếp lên bề mặt phần cứng GPU qua QVideoWidget (không qua QGraphicsScene CPU).
-    - Overlay phụ đề chỉ dùng một QLabel nhẹ, chỉ cập nhật khi câu thoại đổi (0% CPU/GIL trong lúc phát).
+    - Overlay phụ đề dùng _SubtitleOverlay đồng bộ cấu hình chữ/nền/vị trí trên cả khung xem và chế độ Toàn màn hình.
     """
 
     files_dropped = Signal(list)
     subtitle_double_clicked = Signal(object)  # QRect toàn cục của vùng phụ đề đang hiển thị
+    fullscreen_changed = Signal(bool)
+    caption_settings_requested = Signal()
+    caption_visibility_toggled = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._is_fullscreen = False
+        self._fs_deactivated_by_os = False
+        self._fullscreen_transitioning = False
         self._has_video = False
         self._is_blank = False
         self._has_received_frame = False
         self._current_text = ""
         self._video_file_name = ""
+        try:
+            self._caption_style = SystemSettingsManager().get_preview_caption_style()
+        except Exception:
+            self._caption_style = dict(DEFAULT_PREVIEW_CAPTION_STYLE)
 
         self.setObjectName("videoPreviewFrame")
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
@@ -200,7 +368,7 @@ class VideoPreviewWidget(QWidget):
         # Overlay phụ đề nổi phía trên video
         self._subtitle_label = QLabel(self)
         self._subtitle_label.setAlignment(Qt.AlignCenter)
-        self._subtitle_label.setWordWrap(True)
+        self._subtitle_label.setWordWrap(False)
         self._subtitle_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._subtitle_label.setStyleSheet(
             "background-color: rgba(10, 10, 14, 215); "
@@ -213,10 +381,15 @@ class VideoPreviewWidget(QWidget):
         )
         self._subtitle_label.hide()
         self._sub_overlay = _SubtitleOverlay(self)
+        self._sub_overlay.set_style(self._caption_style)
         self._sub_overlay.hide()
+        self._apply_subtitle_label_style()
         self._transition_opacity: float | None = None
         self._subtitle_editing = False
         self._watched_window = None
+        self._fs_reposition_timer = QTimer(self)
+        self._fs_reposition_timer.setSingleShot(True)
+        self._fs_reposition_timer.timeout.connect(self._reposition_after_fullscreen)
         if self.video_sink is not None:
             self.video_sink.videoSizeChanged.connect(self._place_sub_overlay)
 
@@ -278,16 +451,107 @@ class VideoPreviewWidget(QWidget):
         if self._drop_overlay.isVisible():
             self._drop_overlay.setGeometry(0, 0, w, h)
             self._drop_overlay.raise_()
-        if self._subtitle_label.isVisible():
-            max_w = max(200, int(w * 0.85))
-            self._subtitle_label.setMaximumWidth(max_w)
-            self._subtitle_label.adjustSize()
-            bw = min(max_w, self._subtitle_label.width())
-            bh = self._subtitle_label.height()
-            bx = max(0, (w - bw) // 2)
-            by = max(8, h - bh - 22)
-            self._subtitle_label.setGeometry(bx, by, bw, bh)
-            self._subtitle_label.raise_()
+        if self._subtitle_label.isVisible() and self._current_text:
+            self._place_subtitle_label()
+
+    def _place_subtitle_label(self):
+        """Tính vị trí & cỡ khung _subtitle_label theo đúng phép đo _SubtitleOverlay, cập nhật nguyên tử tránh nhảy dòng."""
+        if not self._current_text or not self._caption_style.get("enabled", True):
+            self._subtitle_label.hide()
+            return
+        w = max(1, self.width())
+        h = max(1, self.height())
+        if getattr(self, "_last_label_h", -1) != h:
+            self._last_label_h = h
+            self._apply_subtitle_label_style()
+        style = self._caption_style
+        pad_x = int(getattr(self, "_label_pad_x", 14))
+        pad_y = int(getattr(self, "_label_pad_y", 6))
+        border_px = int(getattr(self, "_label_border_px", 1))
+        font = getattr(self, "_label_font", self.font())
+        max_w_ratio = max(0.40, min(0.95, int(style.get("max_width_pct", 78)) / 100.0))
+        max_w = max(200, int(w * max_w_ratio))
+        max_text_w = max(40.0, float(max_w - 2 * pad_x - 2 * border_px))
+        fm = QFontMetricsF(font)
+        lines = _SubtitleOverlay._wrap(self._current_text, fm, max_text_w)
+        wrapped = "\n".join(lines)
+        text_w = max(fm.horizontalAdvance(ln) for ln in lines)
+        bw = min(max_w, max(24, int(text_w + 2 * pad_x + 2 * border_px + 2)))
+        bh = int(fm.height() * len(lines) + 2 * pad_y + 2 * border_px + 2)
+        bx = max(0, (w - bw) // 2)
+        margin_px = max(8, int(h * (max(2, min(30, int(style.get("margin_v_pct", 6)))) / 100.0)))
+        pos = str(style.get("position", "bottom") or "bottom")
+        if pos == "top":
+            by = margin_px
+        elif pos == "middle":
+            by = max(8, (h - bh) // 2)
+        else:
+            by = max(8, h - bh - margin_px)
+        lbl = self._subtitle_label
+        target = QRect(bx, by, bw, bh)
+        lbl.setUpdatesEnabled(False)
+        try:
+            lbl.setMaximumWidth(max_w)
+            if lbl.text() != wrapped:
+                lbl.setText(wrapped)
+            if lbl.geometry() != target:
+                lbl.setGeometry(target)
+            if not lbl.isVisible():
+                lbl.show()
+            lbl.raise_()
+        finally:
+            lbl.setUpdatesEnabled(True)
+        lbl.repaint()
+
+    def _apply_subtitle_label_style(self):
+        """Đồng bộ QSS cho _subtitle_label (trạng thái audio/nền đen) theo cấu hình phụ đề hiện tại."""
+        style = self._caption_style
+        font, px, py = apply_caption_font_style(self.font(), style, max(320, self.height()), is_fullscreen=self._is_fullscreen)
+        px_size = max(12, font.pixelSize())
+        self._label_font = QFont(font)
+        self._label_font.setPixelSize(px_size)
+        self._label_pad_x = max(10, int(px) + 4)
+        self._label_pad_y = max(4, int(py) + 2)
+        fg = caption_fg_qcolor(style)
+        bg = caption_bg_qcolor(style)
+        self._label_border_px = 1 if bg.alpha() > 0 else 0
+        radius = min(14, max(0, int(style.get("bg_radius", 6) or 0)))
+        border = "1px solid rgba(255, 255, 255, 45)" if bg.alpha() > 0 else "none"
+        weight_css = {
+            "normal": "400",
+            "medium": "500",
+            "semibold": "600",
+            "bold": "700",
+        }.get(str(style.get("font_weight", "semibold")), "600")
+        italic_css = "italic" if style.get("italic", False) else "normal"
+        fam_css = f"font-family: '{font.family()}'; " if style.get("font_family") else ""
+        self._subtitle_label.setStyleSheet(
+            f"background-color: rgba({bg.red()}, {bg.green()}, {bg.blue()}, {bg.alpha()}); "
+            f"color: rgba({fg.red()}, {fg.green()}, {fg.blue()}, {fg.alpha()}); "
+            f"border: {border}; "
+            f"border-radius: {radius}px; "
+            f"padding: {self._label_pad_y}px {self._label_pad_x}px; "
+            f"{fam_css}"
+            f"font-size: {px_size}px; "
+            f"font-weight: {weight_css}; "
+            f"font-style: {italic_css};"
+        )
+
+    def get_caption_style(self) -> dict:
+        return dict(self._caption_style)
+
+    def set_caption_style(self, style: dict) -> None:
+        self._caption_style = normalize_preview_caption_style(style)
+        self._sub_overlay.set_style(self._caption_style)
+        self._apply_subtitle_label_style()
+        self._apply_subtitle()
+
+    def _reposition_after_fullscreen(self):
+        if self._resize_suspended:
+            return
+        self._apply_subtitle_label_style()
+        self._layout_overlays()
+        self._apply_subtitle()
 
     AUTO_RESIZE_SETTLE_MS = 90
 
@@ -431,6 +695,10 @@ class VideoPreviewWidget(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if getattr(self, "_fullscreen_transitioning", False):
+            self._layout_overlays()
+            self._place_sub_overlay()
+            return
         if self._resize_suspended:
             if self._suspend_pending_cover:
                 # Kích thước đã đổi thật (ví dụ giật mạnh viền cửa sổ OS): chuyển ngay sang _freeze_veil để QVideoWidget không bị resize
@@ -537,6 +805,14 @@ class VideoPreviewWidget(QWidget):
             et = event.type()
             if et in (QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.WindowStateChange, QEvent.LayoutRequest):
                 self._place_sub_overlay()
+            elif et == QEvent.WindowActivate:
+                self._fs_deactivated_by_os = False
+                if not self._resize_suspended:
+                    self._apply_subtitle()
+            elif et == QEvent.WindowDeactivate:
+                if self._is_fullscreen:
+                    self._fs_deactivated_by_os = True
+                    self._sub_overlay.hide()
             elif et == QEvent.Hide:
                 self._cleanup_resize_suspend()
                 self._sub_overlay.hide()
@@ -577,11 +853,13 @@ class VideoPreviewWidget(QWidget):
         overlay = getattr(self, "_sub_overlay", None)
         if overlay is None:
             return
-        if self._resize_suspended or self._subtitle_editing:
+        if self._resize_suspended or self._subtitle_editing or not self._caption_style.get("enabled", True):
             overlay.hide()
             return
         on_video = self._stack.currentIndex() == 1
-        if not (self._current_text and on_video and self.isVisible() and not self.window().isMinimized()):
+        top_win = self.window()
+        win_hidden = top_win is None or top_win.isMinimized() or (self._is_fullscreen and self._fs_deactivated_by_os)
+        if not (self._current_text and on_video and self.isVisible() and not win_hidden):
             overlay.hide()
             return
         alpha = getattr(self, "_transition_opacity", None)
@@ -592,8 +870,7 @@ class VideoPreviewWidget(QWidget):
         if abs(overlay.windowOpacity() - target_op) > 1e-3:
             overlay.setWindowOpacity(target_op)
         r = self._video_rect()
-        overlay.set_text(self._current_text)
-        overlay.place(QRect(self.mapToGlobal(r.topLeft()), r.size()))
+        overlay.place(QRect(self.mapToGlobal(r.topLeft()), r.size()), text=self._current_text)
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
@@ -637,18 +914,61 @@ class VideoPreviewWidget(QWidget):
             self.toggle_fullscreen()
 
     def toggle_fullscreen(self) -> bool:
-        if self._is_fullscreen:
-            self.setWindowFlags(Qt.Widget)
-            self.showNormal()
-            self._is_fullscreen = False
-        else:
-            self.setWindowFlags(Qt.Window)
-            self.showFullScreen()
-            self._is_fullscreen = True
-        self._layout_overlays()
-        self._watch_top_window()
-        self._place_sub_overlay()
+        self._fs_reposition_timer.stop()
+        self._cleanup_resize_suspend()
+        self._fullscreen_transitioning = True
+        self._fs_deactivated_by_os = False
+        try:
+            if self._is_fullscreen:
+                self.setWindowFlags(Qt.Widget)
+                self.showNormal()
+                self.show()
+                self._is_fullscreen = False
+                top = self.window()
+                if top is not None and top is not self:
+                    top.activateWindow()
+            else:
+                self.setWindowFlags(Qt.Window)
+                self.showFullScreen()
+                self.activateWindow()
+                self.setFocus()
+                self._is_fullscreen = True
+            self._sub_overlay.sync_owner_window(self, is_fullscreen=self._is_fullscreen)
+            self._apply_subtitle_label_style()
+            self._layout_overlays()
+            self._watch_top_window()
+            self._apply_subtitle()
+            self._fs_reposition_timer.start(50)
+        finally:
+            self._fullscreen_transitioning = False
+        self.fullscreen_changed.emit(self._is_fullscreen)
         return self._is_fullscreen
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        fs_label = "Thoát toàn màn hình (F / Esc)" if self._is_fullscreen else "Toàn màn hình (F)"
+        fs_icon = "fullscreen_exit" if self._is_fullscreen else "fullscreen"
+        menu.addAction(get_icon(fs_icon, theme.get("text_main"), 14), fs_label, self.toggle_fullscreen)
+
+        act_toggle_sub = menu.addAction("Hiện phụ đề trên khung xem")
+        act_toggle_sub.setCheckable(True)
+        act_toggle_sub.setChecked(bool(self._caption_style.get("enabled", True)))
+
+        def _on_toggle_sub(checked: bool):
+            updated = dict(self._caption_style)
+            updated["enabled"] = bool(checked)
+            self.set_caption_style(updated)
+            self.caption_visibility_toggled.emit(bool(checked))
+
+        act_toggle_sub.toggled.connect(_on_toggle_sub)
+        menu.addSeparator()
+        menu.addAction(
+            get_icon("sliders", theme.get("text_main"), 14),
+            "Cài đặt hiển thị phụ đề...",
+            self.caption_settings_requested.emit,
+        )
+        menu.exec(event.globalPos())
+        event.accept()
 
     def dump_panoramic_diagnostics(self):
         diag = [
@@ -681,19 +1001,30 @@ class VideoPreviewWidget(QWidget):
     def subtitle_edit_box(self, text: str) -> tuple[QRect, QFont, QColor, int, int, int]:
         """(khung toàn cục, font, nền, bo góc, đệm ngang, đệm dọc) của phụ đề nếu nội dung là `text`.
 
-        Cùng cỡ chữ, tâm và mép đáy với phụ đề đang hiện (_SubtitleOverlay trên video, QLabel trên trang nền)."""
+        Cùng cỡ chữ, tâm và vị trí với phụ đề đang hiện (_SubtitleOverlay trên video, QLabel trên trang nền)."""
+        style = self._caption_style
+        margin_ratio = max(2, min(30, int(style.get("margin_v_pct", 6)))) / 100.0
+        pos = str(style.get("position", "bottom") or "bottom")
+        radius = min(14, max(0, int(style.get("bg_radius", 6) or 0)))
         if self._stack.currentIndex() == 1:
             area, ov = self._video_rect(), self._sub_overlay
+            ov.set_style(style)
             ov._scale_to(area.height())
-            font, bg, radius, pad_x, pad_y = QFont(ov._font), ov.BG_COLOR, 6, int(ov._pad_x), int(ov._pad_y)
+            font, bg, pad_x, pad_y = QFont(ov._font), caption_bg_qcolor(style), int(ov._pad_x), int(ov._pad_y)
+            if bg.alpha() <= 0:
+                bg = QColor(12, 12, 16, 150)
             max_w = int(area.width() * ov.MAX_WIDTH_RATIO)
-            bottom = area.bottom() - int(area.height() * ov.BOTTOM_MARGIN_RATIO)
         else:
             area = self.rect()
+            self._apply_subtitle_label_style()
             self._subtitle_label.ensurePolished()
-            font, bg, radius, pad_x, pad_y = QFont(self._subtitle_label.font()), QColor(10, 10, 14, 215), 8, 19, 8
-            max_w = max(200, int(area.width() * 0.85))
-            bottom = area.height() - 21
+            font, px_f, py_f = apply_caption_font_style(self.font(), style, max(320, area.height()), is_fullscreen=self._is_fullscreen)
+            bg = caption_bg_qcolor(style)
+            if bg.alpha() <= 0:
+                bg = QColor(10, 10, 14, 180)
+            pad_x, pad_y = max(10, int(px_f) + 4), max(4, int(py_f) + 2)
+            max_w_ratio = max(0.40, min(0.95, int(style.get("max_width_pct", 78)) / 100.0))
+            max_w = max(200, int(area.width() * max_w_ratio))
         fm = QFontMetricsF(font)
         max_text_w = max(40, max_w - 2 * pad_x)
         paras = text.split("\n")
@@ -701,7 +1032,14 @@ class VideoPreviewWidget(QWidget):
         text_w = min(max_text_w, max(24, max(int(fm.horizontalAdvance(p)) for p in paras))) + 3
         rows = sum(len(_SubtitleOverlay._wrap(p, fm, max_text_w)) for p in paras)
         w, h = text_w + 2 * pad_x, int(fm.height() * rows) + 2 * pad_y + 1
-        top_left = QPoint(area.center().x() - w // 2, bottom - h)
+        margin_px = int(area.height() * margin_ratio)
+        if pos == "top":
+            top_y = area.top() + margin_px
+        elif pos == "middle":
+            top_y = area.center().y() - h // 2
+        else:
+            top_y = area.bottom() - margin_px - h
+        top_left = QPoint(area.center().x() - w // 2, top_y)
         return QRect(self.mapToGlobal(top_left), QSize(w, h)), font, bg, radius, pad_x, pad_y
 
     def mouseDoubleClickEvent(self, event):
@@ -723,7 +1061,7 @@ class VideoPreviewWidget(QWidget):
         Trên trang video, QVideoWidget là bề mặt GPU vẽ đè mọi widget anh em (QLabel overlay bị che kín dù isVisible):
         dùng cửa sổ nổi _SubtitleOverlay. Trang placeholder / nền đen không có bề mặt GPU nên dùng QLabel.
         """
-        if self._resize_suspended or self._subtitle_editing:
+        if self._resize_suspended or self._subtitle_editing or not self._caption_style.get("enabled", True):
             self._sub_overlay.hide()
             self._subtitle_label.hide()
             return
@@ -732,9 +1070,7 @@ class VideoPreviewWidget(QWidget):
         self._watch_top_window()
         self._place_sub_overlay()
         if text and not on_video:
-            self._subtitle_label.setText(text)
-            self._subtitle_label.show()
-            self._layout_overlays()
+            self._place_subtitle_label()
         else:
             self._subtitle_label.hide()
 

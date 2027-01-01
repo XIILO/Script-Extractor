@@ -255,6 +255,8 @@ class AppWindow(QMainWindow):
         self.media_studio.caption_dropped.connect(self._on_caption_dropped_to_timeline)
         self.media_studio.caption_track_focused.connect(self._on_caption_track_focused)
         self.media_studio.blocks_moved_to_track.connect(self._on_blocks_moved_to_track)
+        self.media_studio.video_preview.caption_settings_requested.connect(self._open_preview_caption_settings)
+        self.media_studio.video_preview.caption_visibility_toggled.connect(self._on_preview_caption_visibility_toggled)
         self._last_focused_caption_track = self.media_studio.timeline_sequence.caption_main
 
         # Trang 0 - Media Pool. Cấu hình AI đã chuyển vào hộp thoại Cài đặt
@@ -2717,10 +2719,13 @@ class AppWindow(QMainWindow):
         from src.ui.theme_manager import theme
         cfg = SystemSettingsManager().settings
         media_io.set_temp_cleanup_enabled(cfg.auto_cleanup_temp_files)
-        if hasattr(self, "media_studio") and hasattr(self.media_studio, "audio_station"):
-            canvas = getattr(self.media_studio.audio_station, "timeline_canvas", None)
-            if canvas:
-                canvas.set_show_clip_names(getattr(cfg, "show_clip_names_on_waveform", True))
+        if hasattr(self, "media_studio"):
+            if hasattr(self.media_studio, "audio_station"):
+                canvas = getattr(self.media_studio.audio_station, "timeline_canvas", None)
+                if canvas:
+                    canvas.set_show_clip_names(getattr(cfg, "show_clip_names_on_waveform", True))
+            if hasattr(self.media_studio, "video_preview"):
+                self.media_studio.video_preview.set_caption_style(SystemSettingsManager().get_preview_caption_style())
         if getattr(self, "_settings_old_shortcuts", None) != dict(cfg.shortcuts or {}):
             self._apply_all_shortcuts()
         if not cfg.show_info_toasts:
@@ -2796,6 +2801,19 @@ class AppWindow(QMainWindow):
                 self.sidebar_nav.set_button_checked(idx, False)
         finally:
             self.content_stack.setUpdatesEnabled(True)
+
+    def _open_preview_caption_settings(self):
+        vp = getattr(getattr(self, "media_studio", None), "video_preview", None)
+        if vp is not None and getattr(vp, "_is_fullscreen", False):
+            vp.toggle_fullscreen()
+        self._open_system_settings_dialog(0)
+
+    def _on_preview_caption_visibility_toggled(self, enabled: bool):
+        from src.core.system_settings import SystemSettingsManager
+        mgr = SystemSettingsManager()
+        style = mgr.get_preview_caption_style()
+        style["enabled"] = bool(enabled)
+        mgr.save_preview_caption_style(style)
 
     def _toggle_config_overlay(self):
         from src.ui.components.system_settings_dialog import AI_PAGE_INDEX

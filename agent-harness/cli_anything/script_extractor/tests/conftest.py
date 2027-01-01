@@ -87,11 +87,27 @@ def _destroy_settings_dialogs_deterministically():
 def _no_blocking_modal_dialogs(monkeypatch):
     """
     Hộp thoại xác nhận modal (vd "Lưu dự án trước khi thoát?" khi đóng cửa sổ có clip) sẽ treo test chờ người bấm.
-    Chặn tại gốc: bật hộp thoại thì lỗi ngay thay vì treo. Test nào cần thì tự monkeypatch lại.
+    Chặn tại gốc không cho mở hộp thoại: trả giá trị thoát an toàn rồi báo lỗi ở teardown (tránh ném exception
+    bên trong C++ closeEvent gây access violation). Test nào cần thì tự monkeypatch lại.
     """
     from src.ui.components.themed_confirm_dialog import ThemedConfirmDialog
 
-    def _fail(cls, parent=None, *, title="", **kw):
-        raise AssertionError(f"Test bật hộp thoại modal '{title}' (sẽ treo chờ người bấm): hãy monkeypatch nó trong test")
+    triggered: list[str] = []
 
-    monkeypatch.setattr(ThemedConfirmDialog, "ask_confirm", classmethod(_fail))
+    def _block(default_ret):
+        def _handler(cls, parent=None, *, title="", **kw):
+            triggered.append(title or "<modal>")
+            return default_ret
+        return classmethod(_handler)
+
+    monkeypatch.setattr(ThemedConfirmDialog, "ask_confirm", _block(False))
+    monkeypatch.setattr(ThemedConfirmDialog, "ask_save", _block(ThemedConfirmDialog.DISCARD))
+    monkeypatch.setattr(ThemedConfirmDialog, "ask_info", _block(None))
+    monkeypatch.setattr(ThemedConfirmDialog, "ask_warning", _block(None))
+    monkeypatch.setattr(ThemedConfirmDialog, "ask_error", _block(None))
+    monkeypatch.setattr(ThemedConfirmDialog, "ask_update", _block(ThemedConfirmDialog.CANCEL))
+    yield
+    if triggered:
+        raise AssertionError(
+            f"Test bật hộp thoại modal {triggered!r} (sẽ treo chờ người bấm): hãy monkeypatch nó trong test"
+        )
